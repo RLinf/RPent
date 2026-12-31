@@ -141,12 +141,17 @@ def is_codex_code_episode(
     try:
         arguments = task["config"]["data"]["arguments"]
         policy_mode = arguments["policy_mode"]
+        planner_arg = arguments.get("planner")
         context_strategy = arguments.get("context_strategy")
     except (KeyError, TypeError, AttributeError):
         return False
     if isinstance(context_strategy, str):
         context_strategy = context_strategy.strip()
-    if policy_mode != "code" or context_strategy not in (None, "", "default"):
+    if (
+        policy_mode != "code"
+        or planner_arg not in (None, "", "codex")
+        or context_strategy not in (None, "", "default")
+    ):
         return False
     found = False
     for planner in planners:

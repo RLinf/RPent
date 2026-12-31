@@ -12,20 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tool-call gate and single-cell submission validation."""
+"""Tool-call gate and single-cell submission validation for Codex Lento."""
 
 from __future__ import annotations
 
 import threading
+from collections.abc import Mapping
 from typing import Any
 
 from rpent.code_policy.runtime import MAX_SOURCE_BYTES
 from rpent.code_policy.toolkit import FINISHED_ERROR, CodePolicyTools
-from rpent.planner.context.types import (
-    PYTHON_TOOL_NAME,
-    ToolCallPart,
-    ToolResultPart,
-)
+from rpent.planner.codex_lento.history import PYTHON_TOOL_NAME
 
 DEFAULT_MAX_SUBMISSION_RETRIES = 3
 
@@ -175,30 +172,16 @@ class _ToolGate:
             self.accepted_cell = dict(accepted)
             return dict(accepted)
 
-    def handle(self, call: ToolCallPart) -> tuple[ToolResultPart, bool]:
-        """Validate one model tool call. Returns ``(result_part, end_turn)``."""
-        if call.name != PYTHON_TOOL_NAME:
-            return (
-                ToolResultPart(
-                    call_id=call.call_id,
-                    name=call.name,
-                    content={"error": f"unknown tool: {call.name}"},
-                    is_error=True,
-                ),
-                False,
-            )
+    def submit_call(
+        self, name: str, arguments: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], bool, bool]:
+        """Validate one MCP tool call. Returns ``(content, is_error, end_turn)``."""
+        if name != PYTHON_TOOL_NAME:
+            return {"error": f"unknown tool: {name}"}, True, False
 
-        receipt = self._submit_python(dict(call.arguments))
+        receipt = self._submit_python(dict(arguments))
         accepted = bool(receipt.get("accepted"))
         finished = self._policy_tools.finish_result is not None
         if accepted or finished:
             self.close()
-        return (
-            ToolResultPart(
-                call_id=call.call_id,
-                name=call.name,
-                content=receipt,
-                is_error=not accepted,
-            ),
-            accepted or finished,
-        )
+        return receipt, not accepted, accepted or finished

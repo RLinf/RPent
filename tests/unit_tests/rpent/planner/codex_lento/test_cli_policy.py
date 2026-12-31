@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for ``rpent.cli.policy`` and ``build_context_planner``."""
+"""Unit tests for ``rpent.cli.policy`` and ``build_planner('codex_lento', ...)``."""
 
 from __future__ import annotations
 
@@ -23,24 +23,25 @@ from types import SimpleNamespace
 import pytest
 
 from rpent.cli.policy import (
+    CODEX_LENTO_DEFAULT_CODE_MAX_CALLS,
+    CODEX_LENTO_DEFAULT_CODE_TIMEOUT_S,
+    CODEX_LENTO_DEFAULT_MAX_TURNS,
     DEFAULT_CODE_MAX_CALLS,
     DEFAULT_CODE_TIMEOUT_S,
     DEFAULT_MAX_TURNS,
     configure_policy,
+    effective_policy_mode,
     planner_policy,
     resolve_policy_options,
 )
 from rpent.code_policy.toolkit import CodePolicyTools
-from rpent.planner.base import build_context_planner
-from rpent.planner.context.types import (
-    DEFAULT_MAX_CELLS,
-    DEFAULT_STATELESS_CODE_MAX_CALLS,
-    DEFAULT_STATELESS_CODE_TIMEOUT_S,
+from rpent.dashboard.events import NullDashboardEventSink
+from rpent.planner.base import build_planner
+from rpent.planner.codex_lento import (
+    CodexLentoCodePolicyTools,
+    CodexLentoPlanner,
+    CodexLentoRuntime,
 )
-from rpent.planner.stateless.model_backends.api import ApiBackend
-from rpent.planner.stateless.model_backends.codex import CodexTextBackend
-from rpent.planner.stateless.planner import StatelessPlanner
-from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
 from rpent.robots.robot_spec import RunConfig
 
 from .conftest import DummyRobotToolkit
@@ -49,8 +50,7 @@ from .conftest import DummyRobotToolkit
 def _args(**overrides: object) -> Namespace:
     defaults: dict[str, object] = {
         "planner": "api",
-        "policy_mode": "tools",
-        "context_strategy": "default",
+        "policy_mode": None,
         "max_turns": None,
         "code_timeout_s": None,
         "code_max_calls": None,
@@ -80,38 +80,37 @@ def _robot(
 
 
 def test_resolve_policy_options_defaults_and_overrides() -> None:
-    # Default strategy defaults.
-    default_cfg = resolve_policy_options(
-        _args(planner="api", policy_mode="tools"), _robot()
+    # Default policy mode depends on planner when --policy-mode is omitted.
+    assert effective_policy_mode(_args(planner="api")) == "tools"
+    assert effective_policy_mode(_args(planner="codex_lento")) == "code"
+    assert (
+        effective_policy_mode(_args(planner="codex_lento", policy_mode="tools"))
+        == "tools"
     )
-    assert default_cfg.context_strategy == "default" and default_cfg.strategy is None
-    assert default_cfg.max_turns == DEFAULT_MAX_TURNS
-    assert default_cfg.code_timeout_s == DEFAULT_CODE_TIMEOUT_S
-    assert default_cfg.code_max_calls == DEFAULT_CODE_MAX_CALLS
-    assert default_cfg.reasoning_effort == "high"
 
-    # reconstructed_history defaults on codex.
-    rh = resolve_policy_options(
-        _args(
-            planner="codex",
-            policy_mode="code",
-            context_strategy="reconstructed_history",
-        ),
-        _robot(),
-    )
-    assert rh.context_strategy == "reconstructed_history" and rh.strategy is not None
-    assert rh.max_turns == DEFAULT_MAX_CELLS
-    assert rh.code_timeout_s == DEFAULT_STATELESS_CODE_TIMEOUT_S
-    assert rh.code_max_calls == DEFAULT_STATELESS_CODE_MAX_CALLS
-    assert rh.reasoning_effort == "high"
-    assert rh.codex_sandbox == "read-only"
+    # API defaults.
+    api_cfg = resolve_policy_options(_args(planner="api"), _robot())
+    assert api_cfg.policy_mode == "tools"
+    assert api_cfg.max_turns == DEFAULT_MAX_TURNS
+    assert api_cfg.code_timeout_s == DEFAULT_CODE_TIMEOUT_S
+    assert api_cfg.code_max_calls == DEFAULT_CODE_MAX_CALLS
+    assert api_cfg.reasoning_effort == "high"
+    assert api_cfg.codex_sandbox is None
 
-    # Explicit overrides win over strategy defaults.
+    # codex_lento defaults: implicit code mode, read-only sandbox, high effort.
+    lento = resolve_policy_options(_args(planner="codex_lento"), _robot())
+    assert lento.policy_mode == "code"
+    assert lento.max_turns == CODEX_LENTO_DEFAULT_MAX_TURNS
+    assert lento.code_timeout_s == CODEX_LENTO_DEFAULT_CODE_TIMEOUT_S
+    assert lento.code_max_calls == CODEX_LENTO_DEFAULT_CODE_MAX_CALLS
+    assert lento.reasoning_effort == "high"
+    assert lento.codex_sandbox == "read-only"
+
+    # Explicit overrides win over codex_lento defaults.
     over = resolve_policy_options(
         _args(
-            planner="codex",
+            planner="codex_lento",
             policy_mode="code",
-            context_strategy="reconstructed_history",
             max_turns=25,
             code_timeout_s=90.0,
             code_max_calls=10,
@@ -131,25 +130,12 @@ def test_resolve_policy_options_defaults_and_overrides() -> None:
 def test_resolve_policy_options_validation_errors() -> None:
     bad_cases = [
         (
-            _args(policy_mode="tools", context_strategy="reconstructed_history"),
-            "requires --policy-mode code",
+            _args(planner="codex_lento", policy_mode="tools"),
+            "only supports --policy-mode code",
         ),
         (
-            _args(
-                planner="claude_code",
-                policy_mode="code",
-                context_strategy="reconstructed_history",
-            ),
-            "only supported for api and codex",
-        ),
-        (
-            _args(
-                planner="api",
-                policy_mode="code",
-                context_strategy="reconstructed_history",
-                explore=True,
-            ),
-            "cannot be used with --explore",
+            _args(planner="codex_lento", explore=True),
+            "--explore is not supported with --planner codex_lento",
         ),
         (
             _args(planner="codex", policy_mode="tools", context_window=32000),
@@ -158,24 +144,19 @@ def test_resolve_policy_options_validation_errors() -> None:
         (_args(max_turns=0), "--max-turns must be greater than 0"),
         (_args(code_timeout_s=-1.0), "--code-timeout-s must be finite"),
         (_args(code_max_calls=0), "--code-max-calls must be greater than 0"),
-        (_args(context_strategy="unknown"), "Unsupported context strategy"),
     ]
     for ns, pattern in bad_cases:
         with pytest.raises(ValueError, match=pattern):
             resolve_policy_options(ns, _robot())
 
-    # Operator-gated robots reject stateless --context-strategy.
+    # Operator-gated robots reject codex_lento.
     with pytest.raises(ValueError, match="operator-gated robot"):
         resolve_policy_options(
-            _args(
-                planner="api",
-                policy_mode="code",
-                context_strategy="reconstructed_history",
-            ),
+            _args(planner="codex_lento"),
             _robot(supports_human_interactive_exploration=True),
         )
 
-    # configure_policy with policy=None still resolves reconstructed_history defaults.
+    # configure_policy with policy=None still resolves codex_lento defaults.
     cfg = configure_policy(
         RunConfig(
             recipe_tag="test",
@@ -184,15 +165,14 @@ def test_resolve_policy_options_validation_errors() -> None:
             prompt_vars={},
             use_memory=False,
         ),
-        _args(
-            planner="api", policy_mode="code", context_strategy="reconstructed_history"
-        ),
+        _args(planner="codex_lento"),
         policy=None,
     )
+    assert cfg.prompt_vars["planner"] == "codex_lento"
     assert cfg.prompt_vars["execution_limits"] == {
-        "timeout_s": DEFAULT_STATELESS_CODE_TIMEOUT_S,
-        "max_act_calls": DEFAULT_STATELESS_CODE_MAX_CALLS,
-        "max_cells": DEFAULT_MAX_CELLS,
+        "timeout_s": CODEX_LENTO_DEFAULT_CODE_TIMEOUT_S,
+        "max_act_calls": CODEX_LENTO_DEFAULT_CODE_MAX_CALLS,
+        "max_cells": CODEX_LENTO_DEFAULT_MAX_TURNS,
     }
 
 
@@ -260,12 +240,10 @@ def test_resolve_policy_options_validates_pydantic_monty_version_range(
             resolve_policy_options(_args(policy_mode="code"), _robot())
 
 
-def test_configure_policy_and_planner_policy_select_stateless_tools(
+def test_configure_policy_and_planner_policy_select_codex_lento_tools(
     tmp_path: Path,
 ) -> None:
-    args = _args(
-        planner="api", policy_mode="code", context_strategy="reconstructed_history"
-    )
+    args = _args(planner="codex_lento")
     policy = resolve_policy_options(args, _robot())
 
     cfg = configure_policy(
@@ -281,8 +259,11 @@ def test_configure_policy_and_planner_policy_select_stateless_tools(
     )
     assert cfg.use_memory is False
     assert "memory_dir" not in cfg.prompt_vars
-    assert cfg.prompt_vars["context_strategy"] == "reconstructed_history"
-    assert cfg.prompt_vars["execution_limits"]["max_cells"] == DEFAULT_MAX_CELLS
+    assert cfg.prompt_vars["planner"] == "codex_lento"
+    assert (
+        cfg.prompt_vars["execution_limits"]["max_cells"]
+        == CODEX_LENTO_DEFAULT_MAX_TURNS
+    )
 
     from rpent.utils.logging import get_output_dir, init_output_dir
 
@@ -293,42 +274,35 @@ def test_configure_policy_and_planner_policy_select_stateless_tools(
         pvars,
     ):
         assert get_output_dir() == tmp_path / "run"
-        assert isinstance(wrapped, StatelessCodePolicyTools)
+        assert isinstance(wrapped, CodexLentoCodePolicyTools)
         assert "code_policy_api" in pvars
         assert "robo.move" in pvars["code_policy_api"]
         assert "robo.observe" not in pvars["code_policy_api"]
     assert get_output_dir() == tmp_path / "outer"
 
-    # Default code mode still yields plain CodePolicyTools.
-    default_args = _args(planner="api", policy_mode="code", context_strategy="default")
-    default_policy = resolve_policy_options(default_args, _robot())
+    # Standard code mode on api still yields plain CodePolicyTools.
+    api_args = _args(planner="api", policy_mode="code")
+    api_policy = resolve_policy_options(api_args, _robot())
     with planner_policy(
-        robot, default_args, tmp_path / "default", {}, policy=default_policy
-    ) as (wrapped_default, _):
-        assert get_output_dir() == tmp_path / "default"
-        assert type(wrapped_default) is CodePolicyTools
+        robot, api_args, tmp_path / "api_code", {}, policy=api_policy
+    ) as (wrapped_api, _):
+        assert get_output_dir() == tmp_path / "api_code"
+        assert type(wrapped_api) is CodePolicyTools
     assert get_output_dir() == tmp_path / "outer"
 
 
-def test_build_context_planner_assembles_api_and_codex_drivers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    api_driver = build_context_planner(
-        "api",
-        context_strategy="reconstructed_history",
-        model="openai:gpt-4o-mini",
-        context_window=64_000,
-    )
-    assert isinstance(api_driver, StatelessPlanner)
-    assert isinstance(api_driver.backend, ApiBackend)
-    assert api_driver.context_window == 64_000
-
-    codex_driver = build_context_planner(
-        "codex",
-        context_strategy="reconstructed_history",
+def test_build_planner_assembles_codex_lento(tmp_path: Path) -> None:
+    planner = build_planner(
+        "codex_lento",
+        output_dir=tmp_path,
+        recipe_tag="test",
+        robot_name="dummy",
         model="gpt-5.3-codex",
+        context_window=64_000,
+        dashboard_events=NullDashboardEventSink(),
     )
-    assert isinstance(codex_driver, StatelessPlanner)
-    assert isinstance(codex_driver.backend, CodexTextBackend)
-    assert codex_driver.backend.sandbox == "read-only"
+    assert isinstance(planner, CodexLentoPlanner)
+    assert isinstance(planner.runtime, CodexLentoRuntime)
+    assert planner.sandbox == "read-only"
+    assert planner.reasoning_effort == "high"
+    assert planner.context_window == 64_000

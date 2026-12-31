@@ -28,7 +28,9 @@ from rpent.utils.logging import get_logger
 logger = get_logger("codex")
 
 
-def import_codex_trace(state: EnvState, trace_root: Path) -> dict[str, Any]:
+def import_codex_trace(
+    state: EnvState, trace_root: Path, *, backend: str = "codex"
+) -> dict[str, Any]:
     """Import a settled native Codex trace and associate its tool executions."""
     stats = {
         "bundles": 0,
@@ -71,7 +73,9 @@ def import_codex_trace(state: EnvState, trace_root: Path) -> dict[str, Any]:
         events.sort(key=lambda event: event["seq"])
         stats["bundles"] += 1
 
-        planner_ids = _import_codex_planners(state, events, trace_file, stats)
+        planner_ids = _import_codex_planners(
+            state, events, trace_file, stats, backend=backend
+        )
         _import_codex_tools(
             state, events, planner_ids, tools_by_mcp_id, trace_file, stats
         )
@@ -82,7 +86,11 @@ def import_codex_trace(state: EnvState, trace_root: Path) -> dict[str, Any]:
 
 
 def finalize_codex_capture(
-    state: EnvState, trace_root: Path, *, skip_reason: str | None = None
+    state: EnvState,
+    trace_root: Path,
+    *,
+    skip_reason: str | None = None,
+    backend: str = "codex",
 ) -> dict[str, Any]:
     """Finish trace capture and resolve pending tool-call associations."""
     if skip_reason is not None:
@@ -91,7 +99,7 @@ def finalize_codex_capture(
         missing = MissingInfo("capture_failed", skip_reason)
     else:
         try:
-            stats = import_codex_trace(state, trace_root)
+            stats = import_codex_trace(state, trace_root, backend=backend)
         except Exception as exc:
             logger.exception("Codex trace import failed")
             stats = {"errors": [f"{type(exc).__name__}: {exc}"]}
@@ -215,6 +223,8 @@ def _import_codex_planners(
     events: list[dict[str, Any]],
     trace_file: Path,
     stats: dict[str, Any],
+    *,
+    backend: str = "codex",
 ) -> list[str]:
     """Import native model calls and return their planner IDs in registration order."""
     planners: dict[str, str] = {}
@@ -278,7 +288,7 @@ def _import_codex_planners(
                     }
                 )
             planners[inference_id] = state.register_planner(
-                backend="codex",
+                backend=backend,
                 request=request,
                 source_ids=source_ids,
                 started_at=timestamp if started else None,

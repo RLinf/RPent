@@ -212,13 +212,13 @@ def test_one_shot_isolation_does_not_persist_locals_or_functions(policy):
 def test_pre_cancelled_cell_does_not_overwrite_prior_artifact_or_duplicate_id(
     tmp_path, monkeypatch
 ):
-    from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
+    from rpent.planner.codex_lento.policy_tools import CodexLentoCodePolicyTools
 
-    with _policy_ctx(tmp_path, monkeypatch, provider_cls=StatelessCodePolicyTools) as (
+    with _policy_ctx(tmp_path, monkeypatch, provider_cls=CodexLentoCodePolicyTools) as (
         provider,
         _,
     ):
-        assert isinstance(provider, StatelessCodePolicyTools)
+        assert isinstance(provider, CodexLentoCodePolicyTools)
         provider.begin_turn(1)
         assert _run(provider, "memo['k'] = 'first'")["outcome"] == "completed"
         cp_dir = tmp_path / "code_policy"

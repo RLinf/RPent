@@ -311,8 +311,20 @@ def test_layout_main_returns_nonzero_on_violation(tmp_path, capsys):
     assert "1 layout violation(s)" in captured.err
 
 
-def test_check_imports_forbids_pydantic_ai_in_tools_sim_and_robots(tmp_path):
+def test_check_imports_forbids_pydantic_ai_in_tools_code_policy_sim_and_robots(
+    tmp_path,
+):
     _write(tmp_path, "rpent/tools/bad.py", "from pydantic_ai import Tool\n")
+    _write(
+        tmp_path,
+        "rpent/code_policy/bad.py",
+        "from pydantic_ai import ModelMessage\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/code_policy/bad_harness.py",
+        "import pydantic_ai_harness\n",
+    )
     _write(
         tmp_path,
         "components/sim/alpha/env_server.py",
@@ -330,6 +342,16 @@ def test_check_imports_forbids_pydantic_ai_in_tools_sim_and_robots(tmp_path):
     )
     _write(
         tmp_path,
+        "rpent/planner/rollout/bad.py",
+        "from pydantic_ai.models.openai import OpenAIChatModel\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/planner/rollout/bad_harness.py",
+        "import pydantic_ai_harness\n",
+    )
+    _write(
+        tmp_path,
         "rpent/session/planner_capture.py",
         "from pydantic_ai import ModelRetry\n",
     )
@@ -337,8 +359,34 @@ def test_check_imports_forbids_pydantic_ai_in_tools_sim_and_robots(tmp_path):
     messages = {f.message for f in layout.check_imports(tmp_path)}
     assert messages == {
         "rpent/tools/ must not import pydantic_ai",
+        "rpent/code_policy/ must not import pydantic_ai",
+        "rpent/planner/rollout/ must not import pydantic_ai",
         "sim 'alpha' must not import pydantic_ai",
         "robot 'alpha' must not import pydantic_ai",
+    }
+
+
+def test_check_imports_enforces_planner_cli_and_rollout_boundaries(tmp_path):
+    _write(
+        tmp_path,
+        "rpent/planner/other.py",
+        "import rpent.cli\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/planner/rollout/bad_sdk.py",
+        "from pydantic_ai.models.openai import OpenAIChatModel\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/planner/rollout/bad_harness.py",
+        "import pydantic_ai_harness\n",
+    )
+
+    messages = {f.message for f in layout.check_imports(tmp_path)}
+    assert messages == {
+        "rpent/planner/ must not import rpent.cli",
+        "rpent/planner/rollout/ must not import pydantic_ai",
     }
 
 

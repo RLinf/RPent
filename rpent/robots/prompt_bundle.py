@@ -30,9 +30,9 @@ from rpent.prompt.utils import PromptNode, format_prompt
 PromptFactory = Callable[..., PromptNode]
 
 
-def uses_custom_context(variables: Mapping[str, object] | None) -> bool:
-    """Return whether this prompt uses a non-default context strategy."""
-    return (variables or {}).get("context_strategy") not in (None, "", "default")
+def uses_codex_lento_prompt(variables: Mapping[str, object] | None) -> bool:
+    """Return whether this prompt uses the ``codex_lento`` stateless code prompt."""
+    return (variables or {}).get("planner") == "codex_lento"
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ class PromptBundle:
             execution_limits = raw_limits if isinstance(raw_limits, Mapping) else None
             base_prompt = (
                 stateless_system_prompt(execution_limits=execution_limits)
-                if uses_custom_context(vars_map)
+                if uses_codex_lento_prompt(vars_map)
                 else code_policy_system_prompt()
             )
             prompt = {

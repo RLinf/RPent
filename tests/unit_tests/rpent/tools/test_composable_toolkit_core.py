@@ -663,7 +663,7 @@ def test_image_delivery_cancel_in_get_env_state_and_observation_readers(
 ) -> None:
     """Verify 4-value image delivery, ToolCancelled during get_env_state, combined image reconciliation, and read_observation."""
     from rpent.memory import MemoryManager
-    from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
+    from rpent.planner.codex_lento.policy_tools import CodexLentoCodePolicyTools
     from rpent.utils.logging import scoped_output_dir
 
     png_a = b"\x89PNG\r\n\x1a\n" + b"a" * 20
@@ -835,14 +835,14 @@ def test_image_delivery_cancel_in_get_env_state_and_observation_readers(
     tk_none.close()
     tk_tool_only.close()
 
-    # StatelessCodePolicyTools never exposes unlocked tools outside python.
+    # CodexLentoCodePolicyTools never exposes unlocked tools outside python.
     @tool(readonly=True, lock_group=None, observation_mode="none")
     def ext__ping() -> ToolResult:
         return ToolResult(data={"pong": True})
 
     tk_stateless = Toolkit(memory=None)
     tk_stateless.add_tool(ext__ping)
-    scp = StatelessCodePolicyTools(tk_stateless, output_dir=tmp_path / "stateless")
+    scp = CodexLentoCodePolicyTools(tk_stateless, output_dir=tmp_path / "stateless")
     assert [t.name for t in scp.list_tools()] == ["python"]
     scp.close()
     tk_stateless.close()
@@ -853,7 +853,7 @@ def test_finish_scheduling_annotations_and_http_mcp_server_bridge() -> None:
     """CommonTools.finish waits on robot writes, advertises readOnlyHint=False, and HttpMcpServer/CodexBridge publish accurate annotations."""
     from mcp.types import ListToolsRequest
 
-    from rpent.planner.stateless.model_backends._codex_runtime import _BridgeToolkit
+    from rpent.planner.codex_lento.codex_runtime import _BridgeToolkit
 
     tk = Toolkit(memory=None, include_common_tools=True)
     finish_decl = tk.get_tool("finish")

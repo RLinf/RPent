@@ -17,7 +17,7 @@
 Runs a streaming multi-turn tool-calling loop directly against any
 OpenAI-compatible client (such as ``AsyncOpenAI`` pointed at vLLM, SGLang,
 OpenAI, or an RL trainer's ``SessionServer``) without depending on
-``pydantic-ai``.
+``pydantic_ai``.
 """
 
 from __future__ import annotations
@@ -42,26 +42,25 @@ from rpent.planner.base import (
     run_blocking_with_cancel,
     run_planner_loop,
 )
-from rpent.planner.context.adapters import request_to_openai_messages
-from rpent.planner.context.prefix_compaction import (
+from rpent.planner.rollout.compaction import (
     DEFAULT_PREFIX_COMPACTION,
     RETRY_FEEDBACK_PREFIX,
+    ImagePart,
     PrefixCompactionConfig,
     PrefixCompactionStrategy,
+    RolloutCompaction,
+    RolloutItem,
+    RolloutPart,
+    RolloutRequest,
+    TextPart,
+    ThinkingPart,
+    TokenBudget,
+    ToolCallPart,
+    ToolResultPart,
     file_id_for,
     next_prompt_tokens,
     placeholder_image_url,
-)
-from rpent.planner.context.strategy import BaseCompactionStrategy, Request, TokenBudget
-from rpent.planner.context.types import (
-    ImagePart,
-    Item,
-    Part,
-    TextPart,
-    ThinkingPart,
-    ToolCallPart,
-    ToolResultPart,
-    infer_image_media_type,
+    request_to_openai_messages,
 )
 from rpent.planner.rollout.validation import (
     DEFAULT_MAX_PARALLEL_READ_CALLS,
@@ -69,6 +68,7 @@ from rpent.planner.rollout.validation import (
     validate_tool_calls_batch,
 )
 from rpent.planner.stop import build_stop_info
+from rpent.utils.image import infer_image_media_type
 from rpent.utils.templates import substitute
 
 if TYPE_CHECKING:
@@ -86,6 +86,8 @@ TAGGED_TOOL_IMAGE_ENVELOPE: tuple[str, str] = (
     "<tool_response>\n",
     "\n</tool_response>",
 )
+
+_NORMAL_FINISH_REASONS = frozenset({"stop", "tool_calls", "function_call"})
 
 
 class RolloutModelError(RuntimeError):
@@ -124,9 +126,6 @@ def _context_overflow(body: object) -> bool:
             "maximum context length",
         )
     )
-
-
-_NORMAL_FINISH_REASONS = frozenset({"stop", "tool_calls", "function_call"})
 
 
 def _rejected_response(finish_reason: str | None) -> str | None:
@@ -170,7 +169,7 @@ def _parse_tool_arguments(raw: Any) -> dict[str, Any]:
 
 def _frame_parts(
     tag: str, attributes: str, image: bytes, *, media_type: str | None = None
-) -> list[Part]:
+) -> list[RolloutPart]:
     fid = file_id_for(image)
     return [
         TextPart(f'<{tag} {attributes} file_id="{fid}">'),
@@ -184,7 +183,7 @@ def _opening_item(
     initial_observation_text: str,
     initial_images: Sequence[bytes],
     initial_image_cameras: Sequence[str],
-) -> Item:
+) -> RolloutItem:
     text = (
         f"{user_message}\n\n{initial_observation_text}"
         if initial_observation_text
@@ -192,7 +191,7 @@ def _opening_item(
     )
     images = tuple(map(bytes, initial_images))
     if not images:
-        return Item(role="user", parts=(TextPart(text),))
+        return RolloutItem(role="user", parts=(TextPart(text),))
     if len(initial_image_cameras) == len(images):
         cameras = [str(c) for c in initial_image_cameras]
     else:
@@ -208,10 +207,10 @@ def _opening_item(
             ]
         else:
             cameras = [f"cam_{i}" for i in range(len(images))]
-    parts: list[Part] = [TextPart(text + "\n")]
+    parts: list[RolloutPart] = [TextPart(text + "\n")]
     for image, camera in zip(images, cameras, strict=True):
         parts.extend(_frame_parts("observation", f'step="0" camera="{camera}"', image))
-    return Item(role="user", parts=tuple(parts))
+    return RolloutItem(role="user", parts=tuple(parts))
 
 
 def _assistant_item(
@@ -219,8 +218,8 @@ def _assistant_item(
     content: str | None,
     reasoning_content: str | None,
     tool_calls: Sequence[dict[str, Any]] | None,
-) -> Item:
-    parts: list[Part] = []
+) -> RolloutItem:
+    parts: list[RolloutPart] = []
     if isinstance(reasoning_content, str) and reasoning_content.strip():
         parts.append(ThinkingPart(reasoning_content.strip()))
     if isinstance(content, str) and content.strip():
@@ -236,7 +235,7 @@ def _assistant_item(
                 raw_arguments=raw_args if isinstance(raw_args, str) else None,
             )
         )
-    return Item(role="assistant", parts=tuple(parts))
+    return RolloutItem(role="assistant", parts=tuple(parts))
 
 
 def _tool_return_item(
@@ -247,7 +246,7 @@ def _tool_return_item(
     images: Sequence[bytes],
     image_envelope: tuple[str, str],
     image_metadata: Sequence[CameraMetadata] = (),
-) -> Item:
+) -> RolloutItem:
     frames = tuple(map(bytes, images))
     ids = [file_id_for(image) for image in frames]
     payload = json.dumps(
@@ -255,7 +254,7 @@ def _tool_return_item(
         separators=(",", ":"),
         ensure_ascii=False,
     )
-    parts: list[Part] = [
+    parts: list[RolloutPart] = [
         ToolResultPart(
             call_id=tool_call_id, name=tool_name, content=payload, is_error=False
         )
@@ -276,20 +275,20 @@ def _tool_return_item(
             )
         if close_tag:
             parts.append(TextPart(close_tag))
-    return Item(role="tool", parts=tuple(parts))
+    return RolloutItem(role="tool", parts=tuple(parts))
 
 
-def _retry_item(feedback: str, pending_calls: Sequence[tuple[str, str]]) -> Item:
+def _retry_item(feedback: str, pending_calls: Sequence[tuple[str, str]]) -> RolloutItem:
     text = f"{RETRY_FEEDBACK_PREFIX}{feedback}\n\nFix the errors and try again."
     if pending_calls:
-        return Item(
+        return RolloutItem(
             role="tool",
             parts=tuple(
                 ToolResultPart(call_id=cid, name=name, content=text, is_error=True)
                 for cid, name in pending_calls
             ),
         )
-    return Item(role="user", parts=(TextPart(text),))
+    return RolloutItem(role="user", parts=(TextPart(text),))
 
 
 @dataclass
@@ -302,13 +301,13 @@ class _RolloutHistory:
     initial_observation_text: str = ""
     initial_images: Sequence[bytes] = ()
     initial_image_cameras: Sequence[str] = ()
-    compaction: BaseCompactionStrategy | PrefixCompactionConfig | None = (
+    compaction: RolloutCompaction | PrefixCompactionConfig | None = (
         DEFAULT_PREFIX_COMPACTION
     )
     tool_image_envelope: tuple[str, str] = DEFAULT_TOOL_IMAGE_ENVELOPE
     count_text: Callable[[str], int] | None = None
     count_image_tokens: Callable[[bytes], int] | None = None
-    items: list[Item] = field(default_factory=list)
+    items: list[RolloutItem] = field(default_factory=list)
     compaction_count: int = 0
 
     def __post_init__(self) -> None:
@@ -323,7 +322,7 @@ class _RolloutHistory:
         self._count_image_tokens = effective_count_image_tokens
 
         if self.compaction is None:
-            self._strategy: BaseCompactionStrategy | None = None
+            self._strategy: RolloutCompaction | None = None
         elif isinstance(self.compaction, PrefixCompactionConfig):
             self._strategy = PrefixCompactionStrategy(
                 self.compaction,
@@ -338,11 +337,11 @@ class _RolloutHistory:
                 count_text=self._count_text,
                 count_image_tokens_fn=self._count_image_tokens,
             )
-        elif isinstance(self.compaction, BaseCompactionStrategy):
+        elif isinstance(self.compaction, RolloutCompaction):
             self._strategy = self.compaction
         else:
             raise TypeError(
-                "compaction must be a BaseCompactionStrategy, PrefixCompactionConfig, or None; "
+                "compaction must be a RolloutCompaction, PrefixCompactionConfig, or None; "
                 f"got {type(self.compaction).__name__}"
             )
         self._image_data_urls: dict[tuple[bytes, str | None], str] = {}
@@ -356,14 +355,14 @@ class _RolloutHistory:
                 )
             ]
 
-    def to_request(self) -> Request:
-        return Request(system=self.system_prompt, items=tuple(self.items))
+    def to_request(self) -> RolloutRequest:
+        return RolloutRequest(system=self.system_prompt, items=tuple(self.items))
 
     def _encode_image_url(self, part: ImagePart) -> str:
         key = (part.data, part.media_type)
         url = self._image_data_urls.get(key)
         if url is None:
-            media_type = part.media_type or "image/png"
+            media_type = part.media_type or infer_image_media_type(part.data)
             b64 = base64.b64encode(part.data).decode("ascii")
             url = f"data:{media_type};base64,{b64}"
             self._image_data_urls[key] = url
@@ -726,7 +725,7 @@ class RolloutPlanner(Planner):
     """Streaming programmatic/RL rollout planner with KV-cache-friendly compaction.
 
     Targets any OpenAI-compatible ``AsyncOpenAI`` client (vLLM, SGLang, OpenAI,
-    or an RL trainer's ``SessionServer``) without depending on ``pydantic-ai``.
+    or an RL trainer's ``SessionServer``) without depending on ``pydantic_ai``.
     Interactive CLI steering (``input_queue`` / ``dashboard_interaction``) is
     not used by this lightweight backend.
     """
@@ -737,7 +736,7 @@ class RolloutPlanner(Planner):
         client: Any,
         model: str,
         max_tokens: int = 8192,
-        compaction: BaseCompactionStrategy
+        compaction: RolloutCompaction
         | PrefixCompactionConfig
         | None = DEFAULT_PREFIX_COMPACTION,
         reasoning_effort: str | None = None,

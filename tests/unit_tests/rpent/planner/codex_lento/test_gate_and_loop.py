@@ -12,14 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Contract tests for ``_ToolGate`` and ``StatelessPlanner`` loop semantics."""
+"""Contract tests for ``_ToolGate`` and ``CodexLentoPlanner`` loop semantics."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import queue
+import sys
+import threading
+import time
+import types
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager as _contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,13 +35,22 @@ import pytest
 from rpent.code_policy.runtime import MAX_SOURCE_BYTES
 from rpent.dashboard.events import TranscriptEvent, UsageEvent
 from rpent.planner.base import PlannerCancellation
-from rpent.planner.context.types import ToolCallPart
-from rpent.planner.stateless._types import BackendTurnResult
-from rpent.planner.stateless.gate import _ToolGate, validate_program
-from rpent.planner.stateless.planner import StatelessPlanner
-from rpent.tools.base import ToolResult
+from rpent.planner.codex_lento._watchers import (
+    _start_input_queue_watcher,
+    _stop_watcher,
+)
+from rpent.planner.codex_lento.codex_runtime import CodexLentoRuntime
+from rpent.planner.codex_lento.gate import _ToolGate, validate_program
+from rpent.planner.codex_lento.planner import CodexLentoPlanner
+from rpent.planner.codex_lento.retry import CodexTurnResult
+from rpent.tools.base import ToolResult, tool
 
-from .conftest import DummyRobotToolkit, ScriptedBackend, make_policy_tools
+from .conftest import (
+    DummyRobotToolkit,
+    ScriptedRuntime,
+    install_fake_codex,
+    make_policy_tools,
+)
 
 
 class _RecordingSink:
@@ -68,33 +85,34 @@ def test_validate_program_and_tool_gate_single_cell_invariants(
         gate.begin_turn(turn=1, next_cell_index=1)
 
         # Unknown tool is rejected without closing gate.
-        unknown, end = gate.handle(ToolCallPart("c0", "unknown", {}))
-        assert unknown.is_error and end is False
+        unknown, is_err, end = gate.submit_call("unknown", {})
+        assert is_err and end is False and "unknown tool" in unknown["error"]
 
         # Syntax error is rejected and keeps gate open.
-        bad_res, end = gate.handle(ToolCallPart("c1", "python", {"code": "if:"}))
-        assert bad_res.is_error and end is False and gate.accepted_cell is None
+        bad_res, is_err, end = gate.submit_call("python", {"code": "if:"})
+        assert is_err and end is False and gate.accepted_cell is None
+        assert bad_res["accepted"] is False
 
         # Valid submission closes the gate and ends turn; second call is rejected.
-        ok_res, end = gate.handle(ToolCallPart("c2", "python", {"code": "x = 1"}))
-        assert not ok_res.is_error and end is True
+        ok_res, is_err, end = gate.submit_call("python", {"code": "x = 1"})
+        assert not is_err and end is True and ok_res["accepted"] is True
         assert gate.accepted_code == "x = 1"
 
-        dup_res, end2 = gate.handle(ToolCallPart("c3", "python", {"code": "x = 2"}))
-        assert dup_res.is_error and end2 is False
+        dup_res, is_err2, end2 = gate.submit_call("python", {"code": "x = 2"})
+        assert is_err2 and end2 is False and dup_res["accepted"] is False
     finally:
         tools.close()
 
 
-def test_driver_multi_turn_finish_usage_events_and_stats(
+def test_planner_multi_turn_finish_usage_events_and_stats(
     unsandboxed_worker: Path,
 ) -> None:
     robot = DummyRobotToolkit()
     tools = make_policy_tools(unsandboxed_worker / "happy", robot)
     sink = _RecordingSink()
-    backend = ScriptedBackend(
+    runtime = ScriptedRuntime(
         [
-            BackendTurnResult(
+            CodexTurnResult(
                 code="memo['dx'] = 0.1\nrobo.move(dx=0.2)",
                 input_tokens=100,
                 cached_input_tokens=20,
@@ -102,7 +120,7 @@ def test_driver_multi_turn_finish_usage_events_and_stats(
                 requests=1,
                 assistant_text="first move",
             ),
-            BackendTurnResult(
+            CodexTurnResult(
                 code="robo.move(dx=memo['dx'])\nrobo.finish(status='done', summary='all set')",
                 input_tokens=150,
                 cached_input_tokens=80,
@@ -112,8 +130,8 @@ def test_driver_multi_turn_finish_usage_events_and_stats(
         ]
     )
     try:
-        driver = StatelessPlanner(backend, dashboard_events=sink)
-        res = driver.solve(
+        planner = CodexLentoPlanner(runtime=runtime, dashboard_events=sink)
+        res = planner.solve(
             system_prompt="Rules.",
             user_message="Move and finish.",
             toolkit=tools,
@@ -122,7 +140,7 @@ def test_driver_multi_turn_finish_usage_events_and_stats(
     finally:
         tools.close()
 
-    assert backend.closed is True
+    assert runtime.closed is True
     assert robot.moves == [0.2, 0.1]
     assert res.stop_reason == "finish"
     assert res.finish_result == {
@@ -131,6 +149,7 @@ def test_driver_multi_turn_finish_usage_events_and_stats(
         "summary": "all set",
     }
     assert res.error is None
+    assert res.stats["backend"] == "codex_lento"
     assert res.stats["cells_executed"] == 2
     assert res.stats["act_calls"] == 3
     assert res.stats["input_tokens"] == 250
@@ -143,14 +162,14 @@ def test_driver_multi_turn_finish_usage_events_and_stats(
     assert any(isinstance(e, TranscriptEvent) for e in sink.events)
 
 
-def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
+def test_planner_stop_reasons_budget_no_code_overflow_and_errors(
     unsandboxed_worker: Path,
 ) -> None:
     # 1. max_turns reached -> tool_limit.
     tools1 = make_policy_tools(unsandboxed_worker / "limit")
     try:
-        res1 = StatelessPlanner(
-            ScriptedBackend([BackendTurnResult(code="robo.move(dx=0.1)")] * 3)
+        res1 = CodexLentoPlanner(
+            runtime=ScriptedRuntime([CodexTurnResult(code="robo.move(dx=0.1)")] * 3)
         ).solve(system_prompt="Rules.", user_message="Go.", toolkit=tools1, max_turns=2)
     finally:
         tools1.close()
@@ -159,10 +178,9 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
     # 2. Repeated no_code exhausts max_no_code_retries -> no_code_budget.
     tools2 = make_policy_tools(unsandboxed_worker / "nocode")
     try:
-        res2 = StatelessPlanner(
-            ScriptedBackend(
-                [BackendTurnResult(status="no_code", assistant_text="just thinking")]
-                * 4
+        res2 = CodexLentoPlanner(
+            runtime=ScriptedRuntime(
+                [CodexTurnResult(status="no_code", assistant_text="just thinking")] * 4
             ),
             max_no_code_retries=1,
         ).solve(system_prompt="Rules.", user_message="Go.", toolkit=tools2, max_turns=5)
@@ -174,7 +192,7 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
     # 3. Context window exceeded before submit -> token_window_exceeded.
     tools3 = make_policy_tools(unsandboxed_worker / "window")
     try:
-        res3 = StatelessPlanner(ScriptedBackend([]), context_window=5).solve(
+        res3 = CodexLentoPlanner(runtime=ScriptedRuntime([]), context_window=5).solve(
             system_prompt="Very long system prompt " * 5,
             user_message="Task",
             toolkit=tools3,
@@ -184,12 +202,12 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
         tools3.close()
     assert res3.stop_reason == "token_window_exceeded" and res3.error is None
 
-    # 4. Invalid submission & non-retryable error & aclose failure.
+    # 4. Invalid submission & aclose failure.
     tools4 = make_policy_tools(unsandboxed_worker / "err")
     try:
-        res4 = StatelessPlanner(
-            ScriptedBackend(
-                [BackendTurnResult(status="invalid_submission", error="bad syntax")],
+        res4 = CodexLentoPlanner(
+            runtime=ScriptedRuntime(
+                [CodexTurnResult(status="invalid_submission", error="bad syntax")],
                 aclose_error=RuntimeError("close boom"),
             )
         ).solve(system_prompt="Rules.", user_message="Go.", toolkit=tools4, max_turns=3)
@@ -200,7 +218,7 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
     assert res4.stop_info["allow_new_session"] is False
 
 
-def test_driver_handles_native_finish_uncertain_state_and_cancellations(
+def test_planner_handles_native_finish_uncertain_state_and_cancellations(
     unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # 1. Native finish returned during observation halts before model call.
@@ -210,27 +228,27 @@ def test_driver_handles_native_finish_uncertain_state_and_cancellations(
         )
     )
     tools1 = make_policy_tools(unsandboxed_worker / "native", fin_robot)
-    backend1 = ScriptedBackend([])
+    runtime1 = ScriptedRuntime([])
     try:
-        res1 = StatelessPlanner(backend1).solve(
+        res1 = CodexLentoPlanner(runtime=runtime1).solve(
             system_prompt="Rules.", user_message="Go.", toolkit=tools1, max_turns=3
         )
     finally:
         tools1.close()
-    assert res1.stop_reason == "native_task_success" and backend1.requests_seen == []
+    assert res1.stop_reason == "native_task_success" and runtime1.turn_inputs_seen == []
 
     # 2. External PlannerCancellation & input_queue /interrupt cancel cleanly.
     tools2 = make_policy_tools(unsandboxed_worker / "cancel")
     in_q: queue.Queue[str | None] = queue.Queue()
     in_q.put("/interrupt")
 
-    async def _slow_turn(**kwargs: Any) -> BackendTurnResult:
+    async def _slow_turn(**kwargs: Any) -> CodexTurnResult:
         await asyncio.sleep(5.0)
-        return BackendTurnResult(code="x = 1")
+        return CodexTurnResult(code="x = 1")
 
-    backend2 = ScriptedBackend([_slow_turn])
+    runtime2 = ScriptedRuntime([_slow_turn])
     try:
-        res2 = StatelessPlanner(backend2).solve(
+        res2 = CodexLentoPlanner(runtime=runtime2).solve(
             system_prompt="Rules.",
             user_message="Go.",
             toolkit=tools2,
@@ -242,27 +260,29 @@ def test_driver_handles_native_finish_uncertain_state_and_cancellations(
         tools2.close()
     assert res2.stop_reason == "cancelled"
     assert res2.stop_info["process_interrupted"] is True
-    assert backend2.cancelled is True
+    assert runtime2.cancelled is True
 
     # 3. Wall budget exhausted halts deterministically without sleeping races.
     now = [100.0]
     monkeypatch.setattr(
-        "rpent.planner.stateless.planner.time.monotonic", lambda: now[0]
+        "rpent.planner.codex_lento.planner.time.monotonic", lambda: now[0]
     )
-    monkeypatch.setattr("rpent.planner.stateless.retry.time.monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        "rpent.planner.codex_lento.retry.time.monotonic", lambda: now[0]
+    )
 
-    def _advance_clock(**kwargs: Any) -> BackendTurnResult:
+    def _advance_clock(**kwargs: Any) -> CodexTurnResult:
         kwargs["tools"]._submit_python({"code": "x = 1"})
         now[0] += 5.0
-        return BackendTurnResult(code="x = 1")
+        return CodexTurnResult(code="x = 1")
 
     tools3 = make_policy_tools(unsandboxed_worker / "wall")
     try:
-        driver3 = StatelessPlanner(
-            ScriptedBackend([_advance_clock, BackendTurnResult(code="y = 2")]),
+        planner3 = CodexLentoPlanner(
+            runtime=ScriptedRuntime([_advance_clock, CodexTurnResult(code="y = 2")]),
             planner_timeout_s=1.0,
         )
-        res3 = driver3.solve(
+        res3 = planner3.solve(
             system_prompt="Rules.", user_message="Go.", toolkit=tools3, max_turns=5
         )
     finally:
@@ -270,31 +290,23 @@ def test_driver_handles_native_finish_uncertain_state_and_cancellations(
     assert res3.stop_reason == "wall_budget_exhausted"
 
 
-def test_driver_rejects_non_stateless_toolkit(unsandboxed_worker: Path) -> None:
+def test_planner_rejects_non_codex_lento_toolkit(unsandboxed_worker: Path) -> None:
     robot = DummyRobotToolkit()
-    with pytest.raises(TypeError, match="StatelessCodePolicyTools"):
-        StatelessPlanner(ScriptedBackend([])).solve(
+    with pytest.raises(TypeError, match="CodexLentoCodePolicyTools"):
+        CodexLentoPlanner(runtime=ScriptedRuntime([])).solve(
             system_prompt="Rules.", user_message="Go.", toolkit=robot, max_turns=1
         )
 
 
-def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
+def test_planner_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
     unsandboxed_worker: Path,
 ) -> None:
-    import threading
-    from types import SimpleNamespace
-
-    from rpent.planner.stateless._watchers import (
-        _start_input_queue_watcher,
-        _stop_watcher,
-    )
-
     # 1. Clean non-finish run reports total_input_tokens/total_output_tokens/turns_used.
     tools = make_policy_tools(unsandboxed_worker / "stats_parity")
     try:
-        backend = ScriptedBackend(
+        runtime = ScriptedRuntime(
             [
-                BackendTurnResult(
+                CodexTurnResult(
                     code="x = 1",
                     input_tokens=111,
                     cached_input_tokens=22,
@@ -303,7 +315,7 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
                 )
             ]
         )
-        res = StatelessPlanner(backend).solve(
+        res = CodexLentoPlanner(runtime=runtime).solve(
             system_prompt="Rules.", user_message="Go.", toolkit=tools, max_turns=1
         )
         assert res.stop_reason == "tool_limit"
@@ -342,8 +354,8 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
     uncertain_tools = make_policy_tools(unsandboxed_worker / "uncertain")
     try:
         uncertain_tools._execution_uncertain = True
-        uncertain_backend = ScriptedBackend([BackendTurnResult(code="x = 1")])
-        res_u = StatelessPlanner(uncertain_backend).solve(
+        uncertain_runtime = ScriptedRuntime([CodexTurnResult(code="x = 1")])
+        res_u = CodexLentoPlanner(runtime=uncertain_runtime).solve(
             system_prompt="Rules.",
             user_message="Go.",
             toolkit=uncertain_tools,
@@ -352,14 +364,12 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         assert res_u.stop_reason == "execution_state_unknown"
         assert res_u.stop_info["execution_certain"] is False
         assert res_u.stop_info["allow_new_session"] is False
-        assert uncertain_backend.requests_seen == []
+        assert uncertain_runtime.turn_inputs_seen == []
     finally:
         uncertain_tools.close()
 
     # 5. dashboard_interaction background watcher wakes asynchronously, claims interrupt,
     #    cancels an in-flight turn, completes interrupt, and seals.
-    import threading
-
     dash_events: list[str] = []
     interrupt_ready = threading.Event()
 
@@ -392,14 +402,14 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         def seal_interaction(self) -> None:
             dash_events.append("sealed")
 
-    async def _blocking_turn(**kwargs: Any) -> BackendTurnResult:
+    async def _blocking_turn(**kwargs: Any) -> CodexTurnResult:
         interrupt_ready.set()
         await asyncio.sleep(5.0)
-        return BackendTurnResult(code="x = 1")
+        return CodexTurnResult(code="x = 1")
 
     dash_tools = make_policy_tools(unsandboxed_worker / "dash_cancel")
     try:
-        res_d = StatelessPlanner(ScriptedBackend([_blocking_turn])).solve(
+        res_d = CodexLentoPlanner(runtime=ScriptedRuntime([_blocking_turn])).solve(
             system_prompt="Rules.",
             user_message="Go.",
             toolkit=dash_tools,
@@ -415,22 +425,24 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         ext_tools = make_policy_tools(unsandboxed_worker / "ext_cancel")
         ext_entered = asyncio.Event()
 
-        async def _wait_for_sigint(**kwargs: Any) -> BackendTurnResult:
+        async def _wait_for_sigint(**kwargs: Any) -> CodexTurnResult:
             ext_entered.set()
             await asyncio.sleep(10.0)
-            return BackendTurnResult(code="x = 1")
+            return CodexTurnResult(code="x = 1")
 
         async def _run_ext_cancel() -> None:
             aclose_entered = asyncio.Event()
             release_aclose = asyncio.Event()
 
-            class _SlowCloseBackend(ScriptedBackend):
+            class _SlowCloseRuntime(ScriptedRuntime):
                 async def aclose(self) -> None:
                     aclose_entered.set()
                     await release_aclose.wait()
                     await super().aclose()
 
-            ext_planner = StatelessPlanner(_SlowCloseBackend([_wait_for_sigint]))
+            ext_planner = CodexLentoPlanner(
+                runtime=_SlowCloseRuntime([_wait_for_sigint])
+            )
             task = asyncio.create_task(
                 ext_planner._solve(
                     prompt="Go.",
@@ -458,14 +470,13 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
     finally:
         dash_tools.close()
 
-    # 7. Truncated no-code retries propagate stop_reason='response_truncated'
-    # using fresh policy_tools so subtests 5/6 cannot contaminate state.
+    # 7. Truncated no-code retries propagate stop_reason='response_truncated'.
     trunc_tools = make_policy_tools(unsandboxed_worker / "trunc_retry")
     try:
-        trunc_res = StatelessPlanner(
-            ScriptedBackend(
+        trunc_res = CodexLentoPlanner(
+            runtime=ScriptedRuntime(
                 [
-                    BackendTurnResult(
+                    CodexTurnResult(
                         status="no_code",
                         error="truncated",
                         metadata={"no_code_reason": "response_truncated"},
@@ -500,8 +511,6 @@ def _patched_tools(root: Path):
 def test_cancel_drain_error_during_cell_preserves_cancelled(
     unsandboxed_worker: Path,
 ) -> None:
-    import threading
-
     with _patched_tools(unsandboxed_worker / "cell_cancel_drain_err") as tools:
         entered, release = threading.Event(), threading.Event()
         cancellation = PlannerCancellation()
@@ -524,8 +533,8 @@ def test_cancel_drain_error_during_cell_preserves_cancelled(
             tools.execute_tool = _blocking_exec  # type: ignore[method-assign]
             tools.cancel_active_and_wait = _failing_cancel  # type: ignore[method-assign]
             canceller.start()
-            res = StatelessPlanner(
-                ScriptedBackend([BackendTurnResult(code="x = 1")])
+            res = CodexLentoPlanner(
+                runtime=ScriptedRuntime([CodexTurnResult(code="x = 1")])
             ).solve(
                 system_prompt="Rules.",
                 user_message="Go.",
@@ -547,8 +556,6 @@ def test_cleanup_solve_marks_incomplete_when_cancel_active_and_wait_fails(
 ) -> None:
     dash_errors: list[tuple[str, str | None]] = []
 
-    from types import SimpleNamespace
-
     dash = SimpleNamespace(
         planner_activity="busy",
         task_replacement_requested=True,
@@ -567,7 +574,7 @@ def test_cleanup_solve_marks_incomplete_when_cancel_active_and_wait_fails(
             raise RuntimeError("drain boom")
 
         tools.cancel_active_and_wait = _failing_cancel  # type: ignore[method-assign]
-        planner = StatelessPlanner(ScriptedBackend([]))
+        planner = CodexLentoPlanner(runtime=ScriptedRuntime([]))
         state = planner._prepare_solve(policy_tools=tools, system_prompt="Rules.")
         state.interrupt_claimed = True
         asyncio.run(planner._cleanup_solve(state, tools, dash))  # type: ignore[arg-type]
@@ -584,9 +591,7 @@ def test_cleanup_solve_marks_incomplete_when_cancel_active_and_wait_fails(
 def test_execute_python_cell_safely_calls_on_cleanup_error_on_cancel_error(
     unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import threading
-
-    from rpent.planner.stateless import policy_tools as policy_tools_mod
+    from rpent.planner.codex_lento import policy_tools as policy_tools_mod
 
     with _patched_tools(unsandboxed_worker / "cell_drain_cancel") as tools:
         entered, release, errors = asyncio.Event(), threading.Event(), []
@@ -626,11 +631,6 @@ def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
     unsandboxed_worker: Path,
 ) -> None:
     """A readonly-interrupted cell halts cleanly via solve() without a second turn."""
-    import threading
-    import time
-    from concurrent.futures import ThreadPoolExecutor
-
-    from rpent.tools.base import tool
 
     class _BlockingReadonlyRobot(DummyRobotToolkit):
         def __init__(self) -> None:
@@ -649,10 +649,10 @@ def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
 
     robot = _BlockingReadonlyRobot()
     tools = make_policy_tools(unsandboxed_worker / "ro_interrupt", robot)
-    backend = ScriptedBackend(
+    runtime = ScriptedRuntime(
         [
-            BackendTurnResult(code="robo.wait_state()"),
-            BackendTurnResult(
+            CodexTurnResult(code="robo.wait_state()"),
+            CodexTurnResult(
                 code="robo.finish(status='done', summary='should not run')"
             ),
         ]
@@ -660,7 +660,7 @@ def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             fut = pool.submit(
-                StatelessPlanner(backend).solve,
+                CodexLentoPlanner(runtime=runtime).solve,
                 system_prompt="Rules.",
                 user_message="Go.",
                 toolkit=tools,
@@ -674,7 +674,245 @@ def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
         assert result.stop_reason == "cancelled"
         assert result.stop_info is not None
         assert result.stop_info["execution_certain"] is True
-        assert len(backend.requests_seen) == 1
+        assert len(runtime.turn_inputs_seen) == 1
         assert tools.finish_result is None
+    finally:
+        tools.close()
+
+
+def test_interrupted_cell_emits_single_tool_result_and_usage_event(
+    unsandboxed_worker: Path,
+) -> None:
+    class _BlockingReadonlyRobot(DummyRobotToolkit):
+        def __init__(self) -> None:
+            self.entered = threading.Event()
+            super().__init__()
+            self.add_tool(self.wait_state)
+
+        @tool(readonly=True)
+        def wait_state(self) -> ToolResult:
+            self.entered.set()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                self.raise_if_cancelled()
+                time.sleep(0.01)
+            raise RuntimeError("wait_state was not cancelled")
+
+    sink = _RecordingSink()
+    robot = _BlockingReadonlyRobot()
+    tools = make_policy_tools(unsandboxed_worker / "cell_cancel_emit", robot)
+    cancellation = PlannerCancellation()
+    planner = CodexLentoPlanner(
+        runtime=ScriptedRuntime([CodexTurnResult(code="robo.wait_state()")]),
+        dashboard_events=sink,
+    )
+
+    def _cancel_when_entered() -> None:
+        if robot.entered.wait(timeout=5.0):
+            cancellation.cancel()
+
+    canceller = threading.Thread(target=_cancel_when_entered, daemon=True)
+    try:
+        canceller.start()
+        res = planner.solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools,
+            max_turns=2,
+            cancellation=cancellation,
+        )
+        assert res.stop_reason == "cancelled"
+        assert res.stats["tool_calls"] == 1
+        tool_results = [
+            ev
+            for ev in sink.events
+            if isinstance(ev, TranscriptEvent)
+            and ev.payload.get("type") == "tool_result"
+        ]
+        usage_events = [ev for ev in sink.events if isinstance(ev, UsageEvent)]
+        assert len(tool_results) == 1
+        assert usage_events
+        assert usage_events[-1].tool_calls == 1
+    finally:
+        canceller.join(timeout=2.0)
+        tools.close()
+
+
+def test_internal_cancel_during_codex_turn_preserves_usage_and_cleanup(
+    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:  # pragma: no cover
+        import tomli as tomllib
+
+    monkeypatch.setenv("CODEX_HOME", str(unsandboxed_worker / "clean_codex_home"))
+    usage_emitted = threading.Event()
+    recorded: dict[str, list[Any]] = {}
+
+    def _resolve_mcp_url() -> str:
+        cfg = recorded["configs"][-1]
+        for override in cfg.config_overrides or ():
+            if isinstance(override, str) and override.startswith("mcp_servers="):
+                parsed = tomllib.loads(override)
+                return str(parsed["mcp_servers"]["rpent"]["url"])
+        raise AssertionError("Codex config did not include rpent mcp_servers override")
+
+    def _post_invalid_python_mcp_call(mcp_url: str, req_id: int) -> dict[str, Any]:
+        payload = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {"name": "python", "arguments": {"code": "def bad(:"}},
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            mcp_url,
+            data=payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=5) as resp:
+            assert resp.status == 200
+            return json.loads(resp.read().decode("utf-8"))
+
+    class _SlowUsageTurn:
+        async def interrupt(self) -> None:
+            raise TimeoutError("interrupt timed out")
+
+        async def stream(self):
+            yield types.SimpleNamespace(
+                method="thread/tokenUsage/updated",
+                payload={
+                    "tokenUsage": {
+                        "last": {
+                            "inputTokens": 23,
+                            "cachedInputTokens": 5,
+                            "outputTokens": 13,
+                        }
+                    }
+                },
+            )
+            # Submit 3 invalid cells over the real loopback MCP endpoint so Codex
+            # hits the retry cap and sets cleanup_incomplete=True when interrupt()
+            # times out, then block in post-interrupt drain until internal cancel.
+            mcp_url = _resolve_mcp_url()
+            for req_id in range(1, 4):
+                body = await asyncio.to_thread(
+                    _post_invalid_python_mcp_call, mcp_url, req_id
+                )
+                result_text = json.dumps(body)
+                assert "SyntaxError" in result_text, (
+                    f"expected SyntaxError from invalid MCP submission, got {body!r}"
+                )
+                yield types.SimpleNamespace(
+                    method="item/completed",
+                    payload={
+                        "item": {
+                            "type": "mcpToolCall",
+                            "server": "rpent",
+                            "tool": "python",
+                            "status": "completed",
+                            "arguments": {"code": "def bad(:"},
+                        }
+                    },
+                )
+            # Reaching the next stream step proves codex already ran
+            # _safe_interrupt() and set state.cleanup_incomplete = True.
+            yield types.SimpleNamespace(method="item/delta", payload={})
+            usage_emitted.set()
+            await asyncio.sleep(10.0)
+
+    recorded.update(install_fake_codex(monkeypatch, lambda *a: _SlowUsageTurn()))
+    sink = _RecordingSink()
+    tools = make_policy_tools(unsandboxed_worker / "codex_cancel_workdir")
+    cancellation = PlannerCancellation()
+    runtime = CodexLentoRuntime(cwd=unsandboxed_worker / "codex_cwd")
+    planner = CodexLentoPlanner(runtime=runtime, dashboard_events=sink)
+
+    def _cancel_after_usage() -> None:
+        if usage_emitted.wait(timeout=5.0):
+            cancellation.cancel()
+
+    canceller = threading.Thread(target=_cancel_after_usage, daemon=True)
+    try:
+        canceller.start()
+        res = planner.solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools,
+            max_turns=2,
+            cancellation=cancellation,
+        )
+        assert res.stop_reason == "cancelled"
+        assert res.stop_info is not None
+        assert res.stop_info["cleanup_complete"] is False
+        assert res.stop_info["allow_new_session"] is False
+        assert res.stats["input_tokens"] == 23
+        assert res.stats["output_tokens"] == 13
+        usage_events = [ev for ev in sink.events if isinstance(ev, UsageEvent)]
+        assert usage_events
+        assert usage_events[-1].inp == 23
+        assert usage_events[-1].out == 13
+    finally:
+        canceller.join(timeout=2.0)
+        asyncio.run(runtime.aclose())
+        tools.close()
+
+
+def test_cell_cancelled_before_start_emits_tool_result_and_usage_event(
+    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling an accepted cell before a record exists still pairs tool_result."""
+    from rpent.planner.codex_lento import planner as planner_module
+
+    sink = _RecordingSink()
+    tools = make_policy_tools(unsandboxed_worker / "cell_cancel_before_start")
+    cancellation = PlannerCancellation()
+    planner = CodexLentoPlanner(
+        runtime=ScriptedRuntime([CodexTurnResult(code="x = 1")]),
+        dashboard_events=sink,
+    )
+
+    async def _cancel_before_cell_starts(*args: Any, **kwargs: Any) -> Any:
+        cancellation.cancel()
+        await asyncio.sleep(0)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        planner_module, "_execute_python_cell_safely", _cancel_before_cell_starts
+    )
+    try:
+        res = planner.solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools,
+            max_turns=2,
+            cancellation=cancellation,
+        )
+        assert res.stop_reason == "cancelled"
+        assert res.stats["tool_calls"] == 0
+        tool_calls = [
+            ev
+            for ev in sink.events
+            if isinstance(ev, TranscriptEvent) and ev.payload.get("type") == "tool_call"
+        ]
+        tool_results = [
+            ev
+            for ev in sink.events
+            if isinstance(ev, TranscriptEvent)
+            and ev.payload.get("type") == "tool_result"
+        ]
+        usage_events = [ev for ev in sink.events if isinstance(ev, UsageEvent)]
+        assert len(tool_calls) == 1
+        assert len(tool_results) == 1
+        assert "cancelled during cell execution" in tool_results[0].payload["result"]
+        assert usage_events
+        assert usage_events[-1].tool_calls == 0
     finally:
         tools.close()

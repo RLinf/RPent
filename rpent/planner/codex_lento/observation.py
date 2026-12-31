@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Read-only observation snapshot collection for stateless planner turns."""
+"""Read-only observation snapshot collection for Codex Lento planner turns."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from rpent.code_policy.toolkit import CodePolicyTools
-from rpent.planner.context.types import (
-    ImagePart,
+from rpent.planner.codex_lento.history import (
+    ObservationImage,
     ObservationSnapshot,
     sanitize_json_value,
 )
@@ -38,12 +38,16 @@ from rpent.tools.toolkit import Toolkit
 _IMAGE_KEYS = frozenset({"image", "images"})
 
 
-def _image_part(index: int, raw: bytes, meta: CameraMetadata) -> ImagePart:
+def _observation_image(
+    index: int, raw: bytes, meta: CameraMetadata
+) -> ObservationImage:
     if meta.has_label:
-        return ImagePart(data=raw, metadata=meta)
+        return ObservationImage(data=raw, metadata=meta)
     fallback = f"Current camera: camera_{index}"
     label = f"{fallback} {meta.label}" if meta.label else fallback
-    return ImagePart(data=raw, media_type=meta.media_type, label=label, metadata=meta)
+    return ObservationImage(
+        data=raw, media_type=meta.media_type, label=label, metadata=meta
+    )
 
 
 def extract_observation(
@@ -53,14 +57,14 @@ def extract_observation(
     env_state: EnvState | None = None,
     max_images: int = MAX_IMAGES,
     max_total_image_bytes: int = MAX_IMAGE_BYTES,
-) -> tuple[dict[str, Any], list[ImagePart], int | None]:
-    """Extract normalized state dict, labeled image parts, and step index from a tool result."""
+) -> tuple[dict[str, Any], list[ObservationImage], int | None]:
+    """Extract normalized state dict, labeled images, and step index from a tool result."""
     obs_state, step_idx = _observation_state(result, env_state)
     turn_images = (
         []
         if no_images
         else [
-            _image_part(index, raw, meta)
+            _observation_image(index, raw, meta)
             for index, (raw, meta) in enumerate(
                 select_images(
                     result.iter_images(fallback_step=step_idx),
@@ -157,7 +161,7 @@ def collect_observation(
     return ObservationSnapshot(
         state=obs_state,
         images=tuple(
-            _image_part(index, raw, meta)
+            _observation_image(index, raw, meta)
             for index, (raw, meta) in enumerate(res.iter_images())
         ),
         step_index=step_idx,

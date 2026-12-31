@@ -68,7 +68,7 @@ Reference: ``robots/libero/robot_spec.py``.
 Planner
 -------
 
-Most users pick a built-in ``api``, ``claude_code``, ``codex``, ``gemini_cli``, or ``opencode`` planner — see
+Most users pick a built-in ``api``, ``claude_code``, ``codex``, ``codex_lento``, ``gemini_cli``, or ``opencode`` planner — see
 :doc:`../guides/configure_planner`. Only **custom planners** need
 ``rpent.planner.base.Planner``:
 
@@ -91,72 +91,55 @@ Contract: adapt the declarations from ``toolkit.list_tools()`` for the model; di
 
 .. _planner-context:
 
-Planner Context
----------------
+Dedicated Planner Context & Compaction
+--------------------------------------
 
-Pydantic AI, OpenAI Chat Completions, and Codex each expect a different input
-format. To avoid writing the same history construction or compaction logic once
-per SDK, ``rpent/planner/context/`` defines a backend-neutral ``Request``
-contract translated by per-backend adapters. With ``--context-strategy default``,
-``load_strategy`` returns ``None`` and leaves history management to each planner
-SDK.
+Interactive planners (``api``, ``claude_code``, ``codex``, ``gemini_cli``,
+``opencode``) manage conversation history inside their own SDK or CLI loop.
+Specialized execution modes are implemented directly as standalone ``Planner``
+subclasses rather than through a shared cross-planner context layer:
 
-Pick the base class that matches how your planner manages history:
+- ``rpent/planner/codex_lento/`` (``--planner codex_lento``):
+  ``CodexLentoPlanner`` owns single-cell reconstructed-history execution for
+  Codex (implicitly selecting ``code`` policy mode). Each turn,
+  ``HistoryStore`` and ``render_codex_turn_input`` render structured cell
+  records and the latest observation images directly into Codex SDK turn input
+  (see :ref:`code-as-policy-stateless`).
+- ``rpent/planner/rollout/`` (:ref:`rollout-planner`): ``RolloutPlanner`` runs
+  multi-turn programmatic and RL rollouts directly over OpenAI Chat Completions
+  streaming (``AsyncOpenAI``, without depending on ``pydantic_ai``). Prefix
+  compaction is self-contained in ``rpent/planner/rollout/compaction.py`` and
+  re-exported from ``rpent.planner.rollout`` (``PrefixCompactionConfig``,
+  ``PrefixCompactionStrategy``, ``DEFAULT_PREFIX_COMPACTION``,
+  ``RolloutCompaction``, ``RolloutRequest``, ``RolloutItem``).
 
-- ``BaseContextStrategy``: rebuilds a fresh ``Request`` from structured
-  execution history each turn via ``build_request``, suited to stateless
-  long-horizon runs (for example, ``ReconstructedHistoryStrategy``, which powers
-  :ref:`code-as-policy-stateless`).
-- ``BaseCompactionStrategy``: compacts an existing multi-turn ``Request`` via
-  ``compact_request`` when approaching a ``TokenBudget``, suited to multi-turn
-  tool-call loops with reasoning traces (for example,
-  ``PrefixCompactionStrategy`` in ``rpent/planner/context/prefix_compaction.py``, used
-  by :ref:`rollout-planner`). ``compact_request`` accepts optional
-  server-measured ``current_tokens``; when retrying after a backend
-  context-overflow error, pass ``force=True`` to bypass threshold checks and
-  force a compaction pass. ``compact_request`` returns a new ``Request``
-  when it trims the input, or ``None`` when no compaction is needed.
+.. dropdown:: RolloutCompaction protocol and prefix compaction details
 
-Before sending a request, call ``validate_request`` to verify tool pairing and
-``max_input_tokens``, then translate it with ``request_to_pydantic_ai``,
-``request_to_openai_messages`` (used by :ref:`rollout-planner`), or
-``CodexTextBackend``.
+   Custom rollout compaction policies implement the ``RolloutCompaction``
+   protocol from ``rpent.planner.rollout``:
 
-.. dropdown:: Request structure, pairing rules, and adapter details
+   .. code-block:: python
 
-   A ``Request(system, items)`` carries ordered ``Item`` entries, each with a
-   role and a tuple of typed ``Part`` values:
+      class RolloutCompaction(Protocol):
+          name: str
 
-   .. list-table::
-      :header-rows: 1
-      :widths: 16 38 46
+          def compact_request(
+              self,
+              request: RolloutRequest,
+              *,
+              budget: int | None = None,
+              current_tokens: int | None = None,
+              force: bool = False,
+          ) -> RolloutRequest | None: ...
 
-      * - Role
-        - Allowed ``Part`` types
-        - Pairing and structural rules
-      * - ``user``
-        - ``TextPart``, ``ImagePart``
-        - Carries user prompts and observation images.
-      * - ``assistant``
-        - ``TextPart``, ``ThinkingPart``, ``ToolCallPart``
-        - ``call_id`` values must be unique within an ``Item``. When setting ``ToolCallPart.raw_arguments`` for verbatim replay, callers are responsible for keeping it valid JSON that matches ``arguments``.
-      * - ``tool``
-        - ``ToolResultPart``, ``TextPart``, ``ImagePart``
-        - Must include at least one ``ToolResultPart``; every ``ToolResultPart`` must match a pending ``ToolCallPart`` (both ``call_id`` and ``name``) from the preceding ``assistant`` ``Item``.
-
-   All pending ``ToolCallPart`` IDs must be answered before the next ``user``
-   or ``assistant`` ``Item``, and ``Request.items`` must end on ``user`` or
-   ``tool``. ``validate_request`` raises ``InvalidRequestError`` on structural
-   or pairing violations and ``InputTokenBudgetExceeded`` when
-   ``estimate_request_tokens`` exceeds ``max_input_tokens``.
-
-   ``request_to_pydantic_ai`` coalesces consecutive ``tool`` items into one
-   ``ModelRequest``. ``request_to_openai_messages`` emits all ``role="tool"``
-   messages for consecutive ``tool`` items before any trailing ``role="user"``
-   image or text message, and serializes ``ThinkingPart`` into
-   ``reasoning_content`` for DeepSeek- and vLLM-style endpoints.
-   ``CodexTextBackend`` flattens text, thinking, tool calls, tool results, and
-   images into its turn input.
+   ``compact_request`` accepts optional server-measured ``current_tokens``; when
+   retrying after an HTTP 400 context-overflow error, ``RolloutPlanner`` passes
+   ``force=True`` to bypass normal threshold checks and force a compaction pass.
+   It returns a compacted ``RolloutRequest`` when trimming occurs, or ``None``
+   when no compaction is needed. ``PrefixCompactionStrategy`` replaces older
+   images with deterministic ``placeholder_image_url`` markers and trims older
+   reasoning traces before sliding turns so prompt prefixes stay KV-cache
+   friendly while preserving tool-call and retry pairing.
 
 Toolkit
 -------

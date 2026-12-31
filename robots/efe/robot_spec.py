@@ -105,23 +105,17 @@ def _prepare_prompt_vars(
     """
     from robots.efe.toolkit import tool_capabilities
     from rpent.planner.base import resolve_codex_sandbox
-    from rpent.planner.context.strategy import load_strategy
 
     variables = tool_capabilities(
         runtime_kwargs["client"],
         enable_skills=config.prompt_vars["skills"],
     )
-    raw_strategy = getattr(args, "context_strategy", None)
-    strategy = load_strategy(
-        raw_strategy.strip() if isinstance(raw_strategy, str) else "default"
-    )
     effective_sandbox = resolve_codex_sandbox(
         args.planner,
         args.codex_sandbox,
-        strategy,
     )
     variables["restricted_shell"] = (
-        args.planner == "codex" and effective_sandbox != "full-access"
+        args.planner in ("codex", "codex_lento") and effective_sandbox != "full-access"
     )
     return variables
 
@@ -236,7 +230,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         if args.output_dir is not None
         else get_repo_root() / "logs" / f"{datetime.now():%Y%m%d-%H:%M:%S}_{tag}"
     )
-    if args.planner == "codex":
+    if args.planner in ("codex", "codex_lento"):
         codex_home = (output_dir / "codex-home").resolve()
         codex_home.mkdir(parents=True, exist_ok=True)
         os.environ["CODEX_HOME"] = str(codex_home)

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Stateless code-policy toolkit wrapper and cell execution helpers."""
+"""Codex Lento code-policy toolkit wrapper and cell execution helpers."""
 
 from __future__ import annotations
 
@@ -28,21 +28,21 @@ from rpent.code_policy.runtime import (
 )
 from rpent.code_policy.toolkit import OPERATOR_TOOLS, CodePolicyTools
 from rpent.planner.base import _wait_for_cleanup, cancel_and_wait
-from rpent.planner.context.types import (
-    DEFAULT_STATELESS_CODE_MAX_CALLS,
-    DEFAULT_STATELESS_CODE_TIMEOUT_S,
-    PYTHON_TOOL_NAME,
-    CellRecord,
-)
-from rpent.planner.stateless.gate import (
+from rpent.planner.codex_lento.gate import (
     PYTHON_TOOL_DESCRIPTION,
     PYTHON_TOOL_SCHEMA,
+)
+from rpent.planner.codex_lento.history import (
+    DEFAULT_CODEX_LENTO_CODE_MAX_CALLS,
+    DEFAULT_CODEX_LENTO_CODE_TIMEOUT_S,
+    PYTHON_TOOL_NAME,
+    CellRecord,
 )
 from rpent.tools.base import ToolResult
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
 
-logger = get_logger("stateless.policy_tools")
+logger = get_logger("codex_lento.policy_tools")
 
 _OUTCOME_TO_STOP_REASON: dict[CellOutcome, str] = {
     CellOutcome.TIMED_OUT: "timed_out",
@@ -63,16 +63,16 @@ def _format_exception(exc: CellException | None) -> str | None:
     return f"{header}\n{tb}" if tb else header
 
 
-class StatelessCodePolicyTools(CodePolicyTools):
-    """Configure ``CodePolicyTools`` for stateless turns and emit ``CellRecord``."""
+class CodexLentoCodePolicyTools(CodePolicyTools):
+    """Configure ``CodePolicyTools`` for Codex Lento turns and emit ``CellRecord``."""
 
     def __init__(
         self,
         toolkit: Toolkit,
         *,
         output_dir: Path,
-        timeout_s: float = DEFAULT_STATELESS_CODE_TIMEOUT_S,
-        max_calls: int = DEFAULT_STATELESS_CODE_MAX_CALLS,
+        timeout_s: float = DEFAULT_CODEX_LENTO_CODE_TIMEOUT_S,
+        max_calls: int = DEFAULT_CODEX_LENTO_CODE_MAX_CALLS,
         include_images: bool = True,
         exclude_tools: Collection[str] | None = None,
     ) -> None:
@@ -106,7 +106,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
             return self._last_cell_record
 
     def begin_turn(self, turn: int | None = None) -> None:
-        """Reset per-turn cell tracking for a new stateless planner turn."""
+        """Reset per-turn cell tracking for a new Codex Lento planner turn."""
         with self._scheduler.condition:
             self._turn = self._turn + 1 if turn is None else turn
             self._cell_recorded = False
@@ -205,7 +205,7 @@ async def _execute_python_cell_safely(
             try:
                 await cancel_and_wait(policy_tools.cancel_active_and_wait)
             except Exception as exc:
-                logger.warning("Stateless policy tools drain failed: %s", exc)
+                logger.warning("Codex Lento policy tools drain failed: %s", exc)
                 if on_cleanup_error is not None:
                     on_cleanup_error()
             except BaseException:

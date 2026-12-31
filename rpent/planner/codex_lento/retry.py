@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Transient-error classification and bounded turn retries for stateless planners."""
+"""Transient-error classification and bounded turn retries for Codex Lento."""
 
 from __future__ import annotations
 
@@ -25,14 +25,13 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from rpent.planner.stateless._types import BackendTurnResult
 from rpent.utils.logging import get_logger
 
-logger = get_logger("stateless.retry")
+logger = get_logger("codex_lento.retry")
 
 DEFAULT_TURN_RETRIES = 3
 DEFAULT_RETRY_BACKOFFS_S: tuple[float, ...] = (2.0, 5.0, 10.0)
-DEFAULT_TURN_TIMEOUT_S = 180.0
+DEFAULT_TURN_TIMEOUT_S = 300.0
 DEFAULT_MIN_ATTEMPT_BUDGET_S = 30.0
 
 _TRANSIENT_HTTP_STATUSES = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
@@ -94,10 +93,22 @@ _TRANSIENT_TOKENS = (
 )
 
 
-def is_response_truncation(exc: BaseException) -> bool:
-    """Return True for a response cut off at max_tokens before any output arrived."""
-    msg = str(exc).lower()
-    return "token limit" in msg and "before any response was generated" in msg
+@dataclass(frozen=True)
+class CodexTurnResult:
+    """Structured transport outcome of a single Codex Lento turn."""
+
+    code: str | None = None
+    status: str = "completed"
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_output_tokens: int = 0
+    requests: int = 0
+    error: str | None = None
+    retryable: bool = False
+    assistant_text: str | None = None
+    elapsed_s: float = 0.0
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 def is_context_window_error(error: Any) -> bool:
@@ -190,8 +201,6 @@ def is_non_retryable_error(error: Any) -> bool:
     """Return True when ``error`` is explicitly classified as permanent/non-retryable."""
     if error is None:
         return False
-    if isinstance(error, BaseException) and is_response_truncation(error):
-        return True
     text = str(error)
     status = _extract_http_status(error, text)
     if status in _NON_RETRYABLE_HTTP_STATUSES:
@@ -330,12 +339,12 @@ async def wait_with_stop(
 
 
 async def run_turn_with_retries(
-    submit_attempt: Callable[[float | None], Awaitable[BackendTurnResult]],
+    submit_attempt: Callable[[float | None], Awaitable[CodexTurnResult]],
     *,
     budget: _RetryBudget,
     turn: int,
     has_executed_cells: bool = False,
-) -> tuple[BackendTurnResult | None, str | None, str | None, int]:
+) -> tuple[CodexTurnResult | None, str | None, str | None, int]:
     """Run ``submit_attempt(attempt_timeout_s)`` with bounded transient-error retries."""
     retries_used = 0
     attempt = 0
@@ -347,7 +356,7 @@ async def run_turn_with_retries(
             turn=turn, attempt_index=attempt
         )
         if wall_detail is not None:
-            logger.warning("Stateless turn stopping cleanly: %s", wall_detail)
+            logger.warning("Codex Lento turn stopping cleanly: %s", wall_detail)
             reason = (
                 "retry_wall_budget_exhausted"
                 if attempt > 1
@@ -373,7 +382,7 @@ async def run_turn_with_retries(
                 f"episode wall budget {budget.wall_timeout_s:g}s exhausted during "
                 f"turn {turn} attempt {attempt} (remaining={max(0.0, rem_after):.1f}s)"
             )
-            logger.warning("Stateless turn stopping cleanly: %s", detail)
+            logger.warning("Codex Lento turn stopping cleanly: %s", detail)
             reason = (
                 "retry_wall_budget_exhausted"
                 if (attempt > 1 or not has_executed_cells)
@@ -388,12 +397,12 @@ async def run_turn_with_retries(
         if (
             wall_retry_detail := budget.check_retry_wall_budget(backoff_s, turn=turn)
         ) is not None:
-            logger.warning("Stateless turn stopping cleanly: %s", wall_retry_detail)
+            logger.warning("Codex Lento turn stopping cleanly: %s", wall_retry_detail)
             return None, "retry_wall_budget_exhausted", wall_retry_detail, retries_used
 
         retries_used += 1
         logger.warning(
-            "Stateless turn %d transient failure on attempt %d (%s); retrying in %.2fs",
+            "Codex Lento turn %d transient failure on attempt %d (%s); retrying in %.2fs",
             turn,
             attempt,
             res.error or "error",

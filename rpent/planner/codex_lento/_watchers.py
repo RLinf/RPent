@@ -22,19 +22,18 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from rpent.utils.logging import get_logger
+from rpent.utils.terminal_input import QUIT_TOKENS
 
 if TYPE_CHECKING:
     from rpent.dashboard.interaction import DashboardInteractionPort
 
-logger = get_logger("stateless.planner")
+logger = get_logger("codex_lento.planner")
 
 _CANCEL_ONLY_TOKENS = frozenset({"/interrupt", "/stop", "/cancel"})
 
 
 def _cancel_tokens() -> frozenset[str]:
-    from rpent.cli.tui import QUIT_TOKENS as tui_quit_tokens
-
-    return _CANCEL_ONLY_TOKENS | tui_quit_tokens
+    return _CANCEL_ONLY_TOKENS | QUIT_TOKENS
 
 
 def _start_input_queue_watcher(
@@ -62,14 +61,14 @@ def _start_input_queue_watcher(
                 on_cancel()
                 return
             logger.info(
-                "Stateless mode ignores interactive follow-up input %r; "
+                "Codex Lento mode ignores interactive follow-up input %r; "
                 "use /interrupt or EOF to cancel.",
                 item[:64],
             )
 
     thread = threading.Thread(
         target=_watch,
-        name="stateless-input-watcher",
+        name="codex-lento-input-watcher",
         daemon=True,
     )
     thread.start()
@@ -108,7 +107,7 @@ def _start_dashboard_interaction_watcher(
                     version, timeout=0.1
                 )
             except Exception as exc:
-                logger.warning("Stateless dashboard watcher failed: %s", exc)
+                logger.warning("Codex Lento dashboard watcher failed: %s", exc)
                 watcher_stop.wait(0.1)
 
     if _should_cancel():
@@ -117,7 +116,7 @@ def _start_dashboard_interaction_watcher(
 
     thread = threading.Thread(
         target=_watch,
-        name="stateless-dashboard-watcher",
+        name="codex-lento-dashboard-watcher",
         daemon=True,
     )
     thread.start()

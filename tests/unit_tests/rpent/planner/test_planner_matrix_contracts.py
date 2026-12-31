@@ -25,7 +25,6 @@ from rpent.cli.check_llm import _parser as build_check_llm_parser
 from rpent.code_policy import POLICY_MODES
 from rpent.planner.base import (
     CODEX_SANDBOX_CHOICES,
-    CONTEXT_PLANNERS,
     REASONING_EFFORTS,
     build_planner,
 )
@@ -34,11 +33,6 @@ from rpent.planner.check import (
     CHECK_PLANNERS,
     DEFAULT_TIMEOUT_S,
     EXTERNALLY_CONFIGURED_PLANNERS,
-)
-from rpent.planner.context.strategy import (
-    BUILTIN_CONTEXT_STRATEGIES,
-    BaseContextStrategy,
-    load_strategy,
 )
 from rpent.planner.stop import (
     _INCOMPLETE_DELIVERY_REASONS,
@@ -64,7 +58,6 @@ def _policy_args(**overrides: object) -> Namespace:
     defaults: dict[str, object] = {
         "planner": "api",
         "policy_mode": "tools",
-        "context_strategy": "default",
         "max_turns": None,
         "code_timeout_s": None,
         "code_max_calls": None,
@@ -93,27 +86,18 @@ def _dummy_robot(
     )
 
 
-def test_planner_registry_check_defaults_and_strategies_stay_aligned() -> None:
-    """Shared planner tuples, check timeouts, check-llm CLI, and strategies agree."""
+def test_planner_registry_and_check_defaults_stay_aligned() -> None:
+    """Shared planner tuples, check timeouts, and check-llm CLI agree."""
     assert len(CHECK_PLANNERS) == len(set(CHECK_PLANNERS))
     assert CHECK_PLANNERS == ("api", *EXTERNALLY_CONFIGURED_PLANNERS)
     assert set(ACP_PLANNERS) <= set(EXTERNALLY_CONFIGURED_PLANNERS)
-    assert set(CONTEXT_PLANNERS) <= set(CHECK_PLANNERS)
+    assert "codex_lento" in EXTERNALLY_CONFIGURED_PLANNERS
 
     assert set(DEFAULT_TIMEOUT_S) == set(CHECK_PLANNERS)
     assert all(timeout > 0 for timeout in DEFAULT_TIMEOUT_S.values())
 
     check_parser = build_check_llm_parser()
     assert _option_choices(check_parser, "--planner") == CHECK_PLANNERS
-
-    assert "default" in BUILTIN_CONTEXT_STRATEGIES
-    for strategy_name in BUILTIN_CONTEXT_STRATEGIES:
-        loaded = load_strategy(strategy_name)
-        if strategy_name == "default":
-            assert loaded is None
-        else:
-            assert isinstance(loaded, BaseContextStrategy)
-            assert loaded.name == strategy_name
 
     assert set(POLICY_MODES) == {"tools", "code"}
     assert "none" in REASONING_EFFORTS and "high" in REASONING_EFFORTS
@@ -156,7 +140,6 @@ def test_main_cli_choices_and_build_planner_rejection_match_registries(
 
     parser = _build_argparser()
     assert _option_choices(parser, "--planner") == ALL_CLI_PLANNERS
-    assert _option_choices(parser, "--context-strategy") == BUILTIN_CONTEXT_STRATEGIES
     assert _option_choices(parser, "--policy-mode") == POLICY_MODES
     assert _option_choices(parser, "--reasoning-effort") == REASONING_EFFORTS
     assert _option_choices(parser, "--codex-sandbox") == CODEX_SANDBOX_CHOICES
@@ -172,28 +155,27 @@ def test_main_cli_choices_and_build_planner_rejection_match_registries(
 
 
 @pytest.mark.parametrize("planner", ALL_CLI_PLANNERS)
-@pytest.mark.parametrize("policy_mode", POLICY_MODES)
-@pytest.mark.parametrize("context_strategy", BUILTIN_CONTEXT_STRATEGIES)
-def test_policy_resolution_matrix_across_all_planners_modes_and_strategies(
+@pytest.mark.parametrize("policy_mode", (None, *POLICY_MODES))
+def test_policy_resolution_matrix_across_all_planners_and_modes(
     planner: str,
-    policy_mode: str,
-    context_strategy: str,
+    policy_mode: str | None,
 ) -> None:
-    """Every (planner, policy_mode, context_strategy) cell matches RPent's contract."""
+    """Every (planner, policy_mode) cell matches RPent's contract."""
     from rpent.cli.policy import resolve_policy_options
 
     args = _policy_args(
         planner=planner,
         policy_mode=policy_mode,
-        context_strategy=context_strategy,
     )
     robot = _dummy_robot()
 
-    is_stateless = context_strategy != "default"
-    should_reject = (
-        (planner == "flash" and policy_mode == "code")
-        or (is_stateless and policy_mode != "code")
-        or (is_stateless and planner not in CONTEXT_PLANNERS)
+    effective_mode = (
+        policy_mode
+        if policy_mode is not None
+        else ("code" if planner == "codex_lento" else "tools")
+    )
+    should_reject = (planner == "flash" and effective_mode == "code") or (
+        planner == "codex_lento" and effective_mode != "code"
     )
     if should_reject:
         with pytest.raises(ValueError):
@@ -201,43 +183,32 @@ def test_policy_resolution_matrix_across_all_planners_modes_and_strategies(
         return
 
     resolved = resolve_policy_options(args, robot)
-    assert resolved.context_strategy == context_strategy
-    assert resolved.uses_stateless_loop is is_stateless
+    assert resolved.policy_mode == effective_mode
     if planner == "codex":
-        assert resolved.codex_sandbox == (
-            "read-only" if is_stateless else "full-access"
-        )
+        assert resolved.codex_sandbox == "full-access"
+    elif planner == "codex_lento":
+        assert resolved.codex_sandbox == "read-only"
     else:
         assert resolved.codex_sandbox is None
-    if is_stateless:
-        assert resolved.reasoning_effort == "high"
-    else:
-        assert resolved.reasoning_effort == ("high" if planner == "api" else "none")
+    assert resolved.reasoning_effort == (
+        "high" if planner in ("api", "codex_lento") else "none"
+    )
 
 
 @pytest.mark.parametrize("planner", ALL_CLI_PLANNERS)
 def test_context_window_override_gating_across_all_planners(planner: str) -> None:
-    """--context-window is allowed for api and stateless codex, and rejected elsewhere."""
+    """--context-window is allowed for api and codex_lento, and rejected elsewhere."""
     from rpent.cli.policy import resolve_policy_options
 
     robot = _dummy_robot()
-    default_args = _policy_args(
+    args = _policy_args(
         planner=planner,
-        policy_mode="tools",
-        context_strategy="default",
+        policy_mode=None,
         context_window=128000,
     )
-    if planner == "api":
-        assert resolve_policy_options(default_args, robot).context_strategy == "default"
+    if planner in ("api", "codex_lento"):
+        resolved = resolve_policy_options(args, robot)
+        assert resolved.policy_mode == ("code" if planner == "codex_lento" else "tools")
     else:
         with pytest.raises(ValueError, match="--context-window"):
-            resolve_policy_options(default_args, robot)
-
-    if planner in CONTEXT_PLANNERS:
-        stateless_args = _policy_args(
-            planner=planner,
-            policy_mode="code",
-            context_strategy="reconstructed_history",
-            context_window=128000,
-        )
-        assert resolve_policy_options(stateless_args, robot).uses_stateless_loop is True
+            resolve_policy_options(args, robot)

@@ -15,23 +15,25 @@ failure (details in :ref:`code-as-policy-sandbox`). In contrast, the default ``t
 issue multiple calls in one turn, but does not
 provide ``memo`` and cannot branch on one call's result before issuing the next.
 
-You can pair ``--policy-mode code`` with ``--context-strategy``:
+Two execution setups support Code as Policy:
 
-- ``--context-strategy default`` (default): planner-managed conversation loop across
-  CLI, ``--tui``, and :doc:`Dashboard <dashboard>` with ``api``,
-  ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``.
-- ``--context-strategy reconstructed_history``: one Python cell per turn with each
-  prompt rebuilt from structured execution history across CLI, ``--tui``, and
-  :doc:`Dashboard <dashboard>` with ``api`` and ``codex``
+- **Standard planners with ``--policy-mode code``**: planner-managed
+  conversation loop across CLI, ``--tui``, and :doc:`Dashboard <dashboard>` with
+  ``api``, ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``.
+- **Standalone ``--planner codex_lento``**: Codex-only reconstructed-history
+  planner that implicitly enables ``code`` mode (no ``--policy-mode code`` flag
+  required; passing ``--policy-mode tools`` raises an error), executing one
+  Python cell per turn with each prompt rebuilt from structured execution
+  history across CLI, ``--tui``, and :doc:`Dashboard <dashboard>`
   (see :ref:`code-as-policy-stateless`).
 
-``--policy-mode code`` (with any ``--context-strategy``) does not support task memory, action sequence
-export, ``--explore``, or ``--planner flash``; use the default ``tools`` mode
-when you need those features.
+Code as Policy mode (including ``--planner codex_lento``) does not support task
+memory, action sequence export, ``--explore``, or ``--planner flash``; use the
+default ``tools`` mode when you need those features.
 
-Under ``--context-strategy default``, tool images are returned in cell replies;
-under ``reconstructed_history``, only the latest observation images are
-attached. Pass ``--no-images`` to omit images in either strategy. See the
+With standard planners under ``--policy-mode code``, tool images are returned in
+cell replies; with ``--planner codex_lento``, only the latest observation images
+are attached. Pass ``--no-images`` to omit images in either mode. See the
 :doc:`CLI reference <cli>` for all options.
 
 Run a Task (LIBERO-PRO Example)
@@ -117,8 +119,8 @@ such as NumPy.
      - Cumulative ``sleep``: up to ``10 s`` per cell (capped at ``--code-timeout-s`` if shorter)
      - Output capture: ``24 KiB`` per stream (``stdout`` and ``stderr`` each; excess is marked ``\n[output truncated]``)
      - ``memo`` size: ``64 KiB`` (dict with string keys and standard JSON values, no ``NaN``/``Inf``)
-     - Cell timeout: ``--code-timeout-s`` (``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``). RPent enforces a per-cell wall-clock deadline that includes robot tool calls. Pure Python stops at the limit; an already-started robot tool call finishes normally (or via its own timeout or cancellation) before the cell ends as ``outcome: "timed_out"``.
-     - Robot call budget: ``--code-max-calls`` (``100`` in ``default``, ``32`` in ``reconstructed_history``)
+     - Cell timeout: ``--code-timeout-s`` (``120 s`` by default, ``600 s`` with ``--planner codex_lento``). RPent enforces a per-cell wall-clock deadline that includes robot tool calls. Pure Python stops at the limit; an already-started robot tool call finishes normally (or via its own timeout or cancellation) before the cell ends as ``outcome: "timed_out"``.
+     - Robot call budget: ``--code-max-calls`` (``100`` by default, ``32`` with ``--planner codex_lento``)
 
    - **External interruption**: Pressing ``Esc`` in :doc:`Dashboard <dashboard>` or running ``/interrupt`` in ``--tui`` cancels pure Python immediately and interrupts active robot tool calls.
    - **State rollback**: ``memo`` saves only when a cell finishes cleanly.
@@ -129,28 +131,30 @@ such as NumPy.
 
 .. _code-as-policy-stateless:
 
-Reconstructed History Context Strategy
---------------------------------------
+Reconstructed-History Codex Planner
+-----------------------------------
 
-Use ``--policy-mode code --context-strategy reconstructed_history`` for
-long-horizon tasks where raw tool logs and historical images bloat the
-conversation context. On every turn, RPent rebuilds a deterministic prompt from
-structured execution history so the prompt prefix stays stable for KV-cache
-reuse, while each Python cell runs in an isolated sandbox with
-transactional ``memo`` state persisted across turns.
+Use ``--planner codex_lento`` for long-horizon Codex tasks where raw tool logs
+and historical images bloat the conversation context. ``codex_lento`` implicitly
+selects ``code`` policy mode (no ``--policy-mode code`` flag needed; passing
+``--policy-mode tools`` fails fast). On every turn, RPent rebuilds a
+deterministic prompt from structured execution history and renders it directly
+to Codex SDK turn input so the prompt prefix stays stable for KV-cache reuse,
+while each Python cell runs in an isolated sandbox with transactional ``memo``
+state persisted across turns.
 
-How ``reconstructed_history`` differs from the default planner-managed loop
-(``--context-strategy default``):
+How ``--planner codex_lento`` differs from the standard planner-managed
+``--policy-mode code`` loop (including ``--planner codex --policy-mode code``):
 
-- **Supported planners and interactive modes:** Available with ``api`` and
-  ``codex`` (not supported for ``claude_code``, ``gemini_cli``, ``opencode``,
-  ``flash``, or operator-gated real robots). Works with ``--tui`` and
+- **Codex-only standalone planner and interactive modes:** Runs exclusively on
+  Codex (standard ``--planner codex`` is unchanged; ``codex_lento`` is not
+  supported for operator-gated real robots). Works with ``--tui`` and
   ``--dashboard`` for running and interrupting the initial task; in-run and
   post-run follow-up messages are disabled.
 - **One cell per turn:** At most one ``python(code=...)`` call is accepted per
-  turn; extra calls in the same turn are rejected. For ``codex``, each turn runs
-  on an ephemeral Codex thread with client-side Codex tools and host skills
-  disabled (see :ref:`planner-codex-isolation`).
+  turn; extra calls in the same turn are rejected. Each turn runs on an
+  ephemeral Codex thread with client-side Codex tools and host skills disabled
+  (see :ref:`planner-codex-isolation`).
 - **Structured history rebuild and token budget:** Each turn rebuilds a fresh
   prompt from the task instructions, prior Python cells with structured
   tool-call summaries, and the latest observation, omitting raw
@@ -158,27 +162,30 @@ How ``reconstructed_history`` differs from the default planner-managed loop
   also skips attaching the current turn's observation images (see *Prompt
   Structure and Token Budget* below).
 
-Example command on LIBERO-PRO with Codex:
+Example command on LIBERO-PRO with ``codex_lento``:
 
 .. code-block:: bash
 
    rpent --robot libero --libero-type pro \
      --suite libero_object_swap --task 2 --seed 0 \
-     --planner codex --policy-mode code --context-strategy reconstructed_history \
-     --output-dir ./runs/reconstructed-history
+     --planner codex_lento \
+     --output-dir ./runs/codex-lento
 
-.. dropdown:: ``reconstructed_history`` Default Overrides
+.. dropdown:: ``codex_lento`` Default Overrides
 
-   ``--context-strategy reconstructed_history`` adjusts several CLI defaults (explicit user
-   CLI flags always override):
+   ``--planner codex_lento`` adjusts several CLI defaults compared to standard
+   ``--policy-mode code`` runs (explicit user CLI flags always override):
 
-   .. list-table:: ``reconstructed_history`` default overrides
+   .. list-table:: ``codex_lento`` default overrides
       :header-rows: 1
       :widths: 30 25 45
 
       * - Option
-        - ``default``
-        - ``reconstructed_history``
+        - Standard ``--policy-mode code``
+        - ``--planner codex_lento``
+      * - ``--policy-mode``
+        - ``code`` (explicit)
+        - ``code`` (implicit; ``tools`` rejected)
       * - ``--max-turns``
         - ``100``
         - ``120``
@@ -189,17 +196,17 @@ Example command on LIBERO-PRO with Codex:
         - ``100``
         - ``32``
       * - ``--planner-timeout-s``
-        - Episode limit: ``CODEX_TIMEOUT_S`` (``codex`` only), ``CELL_TIMEOUT_S``, or ``1200``
-        - Same episode wall-clock limit. Per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex`` (overridable via ``RPENT_TURN_TIMEOUT_S``).
+        - Episode limit: ``CODEX_TIMEOUT_S`` (``codex``), ``CELL_TIMEOUT_S``, or ``1200``
+        - Same episode wall-clock limit (``CODEX_TIMEOUT_S``, ``CELL_TIMEOUT_S``, or ``1200``). Per-turn timeouts default to ``300`` s (overridable via ``RPENT_TURN_TIMEOUT_S``).
       * - ``--reasoning-effort``
         - ``high`` (``api``), ``none`` (``codex``)
-        - ``high`` (``api`` and ``codex``)
+        - ``high``
       * - ``--codex-sandbox``
-        - ``full-access``
+        - ``full-access`` (``codex``)
         - ``read-only``
       * - ``--context-window``
         - Model length, or 200K fallback (``api`` only)
-        - ``api``: detected model context length, or ``300000`` when unavailable; ``codex``: ``300000``
+        - ``300000``
 
 .. dropdown:: Prompt Structure and Token Budget
 
@@ -214,21 +221,19 @@ Example command on LIBERO-PRO with Codex:
      execution limits, remaining cell budget, and
      current observation images (unless ``--no-images`` is set).
 
-   The ``reconstructed_history`` strategy never truncates prior history. When the
-   rendered prompt exceeds ``--context-window`` (default ``300000`` for
-   ``codex``, or the detected model context length with a ``300000`` fallback
-   for ``api``), the run stops immediately with ``token_window_exceeded`` so
-   the prompt prefix and KV cache stay intact.
+   ``codex_lento`` never truncates prior history. When the rendered prompt
+   exceeds ``--context-window`` (default ``300000``), the run stops immediately
+   with ``token_window_exceeded`` so the prompt prefix and KV cache stay intact.
 
-To implement a custom context or compaction strategy, see :ref:`planner-context`.
+For details on how ``codex_lento`` rebuilds history and how standard planners
+compact conversation context, see :ref:`planner-context`.
 
 .. _code-as-policy-no-am:
 
 Run Without an Action Model
 ---------------------------
 
-Pass ``--policy-mode code --no-am`` (optionally with
-``--context-strategy reconstructed_history``) to
+Pass ``--policy-mode code --no-am`` (or ``--planner codex_lento --no-am``) to
 skip starting the action model and hide action-model tools (such as
 ``pi0_pick`` and ``pi0_doubled`` on LIBERO) while keeping perception and native
 controls available.
@@ -290,7 +295,7 @@ Troubleshoot a Run
   and ``code_policy/calls.jsonl``. Adjust limits with ``--code-timeout-s`` and
   ``--code-max-calls``; see :ref:`code-as-policy-sandbox` for defaults and
   timeout boundary behavior.
-- **Codex refuses to start due to host MCP servers** (``reconstructed_history``).
+- **Codex refuses to start due to host MCP servers** (``--planner codex_lento``).
   Remove ``[mcp_servers.rpent]`` and disable or remove any active extra
   ``mcp_servers`` from your Codex config, or isolate user config with a clean
   ``CODEX_HOME``. See :ref:`planner-codex-isolation` for the scanned config
@@ -302,7 +307,7 @@ Troubleshoot a Run
   tokens.
 - **Run ends without code or rejects extra tool calls**
   (``no_code_budget`` / ``model_returned_without_code``). Under
-  ``--context-strategy reconstructed_history``, RPent accepts at most one
+  ``--planner codex_lento``, RPent accepts at most one
   ``python(code=...)`` call per turn and rejects extra calls in the same turn.
   Inspect ``transcript_*.json`` to see the model replies: exhausting retries on
   invalid submissions ends with ``model_returned_without_code``, while

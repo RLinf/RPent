@@ -7,14 +7,14 @@ Code as Policy 模式
 
 每个代码单元在内置的 `pydantic-monty <https://github.com/pydantic/monty>`_ 沙箱（轻量级 Python 解释器沙箱）中独立执行，预加载机器人工具代理 ``robo`` 与 JSON 字典 ``memo``\ 。局部变量与函数不会跨单元保留，规划器可通过在 ``memo`` 中写入标准 JSON 值来跨单元传递状态；单元正常结束时保存，失败时回滚（详情见 :ref:`code-as-policy-sandbox`\ ）。相比之下，默认的 ``tools`` 模式也能在一轮里发出多个工具调用，但不提供 ``memo``\ ，也无法在同一轮里根据前一步结果动态调整后续动作。
 
-``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
+Code as Policy 模式支持两种运行方式：
 
-- ``--context-strategy default``\ （默认）：规划器自管理对话循环，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。
-- ``--context-strategy reconstructed_history``\ ：每轮执行一个 Python 代码单元，并按结构化执行历史重建提示词，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api`` 和 ``codex``\ （详见 :ref:`code-as-policy-stateless`\ ）。
+- **常规规划器搭配 ``--policy-mode code``**：由规划器自管理对话循环，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。
+- **独立规划器 ``--planner codex_lento``**：仅支持 Codex 的重建历史规划器，自动隐含 ``code`` 模式（无需再传 ``--policy-mode code``，显式传 ``--policy-mode tools`` 会直接报错），每轮执行一个 Python 代码单元并按结构化执行历史重建提示词，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持（详见 :ref:`code-as-policy-stateless`\ ）。
 
-``--policy-mode code``\ （无论搭配哪种 ``--context-strategy``\ ）均不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
+Code as Policy 模式（含 ``--planner codex_lento``）均不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
 
-``--context-strategy default`` 下工具返回的图像会随代码执行结果一并返回；``reconstructed_history`` 下仅附带最新观测图像。两种策略均可传入 ``--no-images`` 关闭图像。完整参数见 :doc:`命令行参考 <cli>`\ 。
+常规规划器在 ``--policy-mode code`` 下会将工具返回的图像随代码执行结果一并返回；``--planner codex_lento`` 下仅附带最新观测图像。两种方式均可传入 ``--no-images`` 关闭图像。完整参数见 :doc:`命令行参考 <cli>`\ 。
 
 运行任务（以 LIBERO-PRO 为例）
 ------------------------------
@@ -76,45 +76,48 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
      - 单单元累计 ``sleep``：最多 ``10 s``\ （若 ``--code-timeout-s`` 更短，则以其为上限）
      - 输出截断上限：``stdout`` 与 ``stderr`` 各 ``24 KiB``\ （超出部分标记为 ``\n[output truncated]``\ ）
      - ``memo`` 大小：``64 KiB``\ （键为字符串、值为标准 JSON 值的字典，不含 ``NaN``/``Inf``）
-     - 单元超时：``--code-timeout-s``\ （``default`` 策略下 ``120 s``\ ，``reconstructed_history`` 下 ``600 s``\ ）。RPent 按墙钟时间限制每个单元的总耗时，并计入机器人工具调用耗时。纯 Python 代码到达上限时立即停止；已开始的机器人工具调用会正常完成（或由自身超时、外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
-     - 机器人调用次数上限：``--code-max-calls``\ （``default`` 策略下 ``100`` 次，``reconstructed_history`` 下 ``32`` 次）
+     - 单元超时：``--code-timeout-s``\ （默认 ``120 s``\ ，``--planner codex_lento`` 下为 ``600 s``\ ）。RPent 按墙钟时间限制每个单元的总耗时，并计入机器人工具调用耗时。纯 Python 代码到达上限时立即停止；已开始的机器人工具调用会正常完成（或由自身超时、外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
+     - 机器人调用次数上限：``--code-max-calls``\ （默认 ``100`` 次，``--planner codex_lento`` 下为 ``32`` 次）
 
    - **外部中断**：在 :doc:`Dashboard <dashboard>` 中按 ``Esc`` 或在 ``--tui`` 中运行 ``/interrupt`` 会立即取消纯 Python 执行，并中断正在执行的机器人工具调用。
    - **状态回滚**：``memo`` 仅在单元正常结束时保存。若发生未捕获异常、``memo`` 值非法或超限、触发 ``--code-max-calls`` 上限（记录为 ``outcome: "call_limit"``\ ）、超时、取消或调用 ``robo.finish(...)``\ ，均保留上一份已保存的 ``memo``\ ；已执行的机器人动作不会回滚。
 
 .. _code-as-policy-stateless:
 
-重建历史上下文策略
-------------------
+重建历史 Codex 规划器
+---------------------
 
-在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache；同时每个代码单元在独立沙箱中执行，并通过事务性 ``memo`` 跨单元传递状态。
+在长程 Codex 任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。使用 ``--planner codex_lento`` 后，RPent 会自动隐含 ``code`` 策略模式（无需再传 ``--policy-mode code``，若显式传 ``--policy-mode tools`` 会立即报错），每轮根据结构化执行历史从零重建确定性提示词并直接渲染为 Codex SDK 输入，使提示词前缀保持稳定以复用 KV cache；同时每个代码单元在独立沙箱中执行，并通过事务性 ``memo`` 跨单元传递状态。
 
-与默认的规划器自管理对话循环（``--context-strategy default``）相比，``reconstructed_history`` 的主要差异如下：
+与常规规划器自管理对话循环的 ``--policy-mode code``\ （含 ``--planner codex --policy-mode code``）相比，``--planner codex_lento`` 的主要差异如下：
 
-- **适用规划器与交互模式：** 支持 ``api`` 和 ``codex``\ （不支持 ``claude_code``\ 、``gemini_cli``\ 、``opencode``\ 、``flash`` 及需人工确认的真机任务）。可搭配 ``--tui`` 和 ``--dashboard`` 启动并中断初始任务，但不支持运行中追加消息或任务结束后的多轮追问。
-- **每轮单个 Python 代码单元：** 每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。使用 ``codex`` 时，每轮在临时线程中运行，并禁用 Codex 客户端工具与宿主机 skills，详见 :ref:`planner-codex-isolation`\ 。
+- **仅支持 Codex 的独立规划器与交互模式：** 仅面向 Codex 运行（原有的 ``--planner codex`` 不受影响；``codex_lento`` 不支持需人工确认的真机任务）。可搭配 ``--tui`` 和 ``--dashboard`` 启动并中断初始任务，但不支持运行中追加消息或任务结束后的多轮追问。
+- **每轮单个 Python 代码单元：** 每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。每轮在临时 Codex 线程中运行，并禁用 Codex 客户端工具与宿主机 skills，详见 :ref:`planner-codex-isolation`\ 。
 - **按结构化历史重建提示词与上下文预算：** 每轮按任务说明、历史 Python 代码单元与结构化工具调用结果、最新观测从零拼装提示词，不携带原始 ``stdout``/``stderr`` 日志和历史图像。传入 ``--no-images`` 还会跳过每轮附带的当前观测图像，预算规则见下方“提示词结构与上下文预算”。
 
-在 LIBERO-PRO 上使用 Codex 的示例命令：
+在 LIBERO-PRO 上使用 ``codex_lento`` 的示例命令：
 
 .. code-block:: bash
 
    rpent --robot libero --libero-type pro \
      --suite libero_object_swap --task 2 --seed 0 \
-     --planner codex --policy-mode code --context-strategy reconstructed_history \
-     --output-dir ./runs/reconstructed-history
+     --planner codex_lento \
+     --output-dir ./runs/codex-lento
 
-.. dropdown:: ``reconstructed_history`` 默认参数覆盖
+.. dropdown:: ``codex_lento`` 默认参数覆盖
 
-   ``--context-strategy reconstructed_history`` 会调整以下默认参数（用户显式传入的 CLI 参数始终优先）：
+   与常规 ``--policy-mode code`` 相比，``--planner codex_lento`` 会调整以下默认参数（用户显式传入的 CLI 参数始终优先）：
 
-   .. list-table:: ``reconstructed_history`` 默认参数覆盖
+   .. list-table:: ``codex_lento`` 默认参数覆盖
       :header-rows: 1
       :widths: 30 25 45
 
       * - 参数
-        - ``default``
-        - ``reconstructed_history``
+        - 常规 ``--policy-mode code``
+        - ``--planner codex_lento``
+      * - ``--policy-mode``
+        - ``code``\ （显式指定）
+        - ``code``\ （自动隐含；拒绝 ``tools``）
       * - ``--max-turns``
         - ``100``
         - ``120``
@@ -125,17 +128,17 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
         - ``100``
         - ``32``
       * - ``--planner-timeout-s``
-        - 整回合超时：``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``CELL_TIMEOUT_S`` 或 ``1200``
-        - 整回合墙钟上限保持不变。单轮超时默认 ``api`` 为 ``180`` 秒、``codex`` 为 ``300`` 秒，可通过 ``RPENT_TURN_TIMEOUT_S`` 覆盖。
+        - 整回合超时：``CODEX_TIMEOUT_S``\ （``codex``）、``CELL_TIMEOUT_S`` 或 ``1200``
+        - 整回合墙钟上限保持不变（``CODEX_TIMEOUT_S``、``CELL_TIMEOUT_S`` 或 ``1200``）。单轮超时默认 ``300`` 秒，可通过 ``RPENT_TURN_TIMEOUT_S`` 覆盖。
       * - ``--reasoning-effort``
         - ``high``\ （``api``），``none``\ （``codex``）
-        - ``high``\ （``api`` 与 ``codex`` 均为 ``high``）
+        - ``high``
       * - ``--codex-sandbox``
-        - ``full-access``
+        - ``full-access``\ （``codex``）
         - ``read-only``
       * - ``--context-window``
         - 模型上下文长度，无法获取时回退至 200K（仅 ``api``）
-        - ``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``；``codex`` 默认 ``300000``
+        - ``300000``
 
 .. dropdown:: 提示词结构与上下文预算
 
@@ -145,16 +148,16 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
    - 历史代码单元与结果摘要：按执行顺序保留所有历史 Python 代码单元，以及每次 ``robo.*`` 工具调用的结构化返回结果（不含图像）。历史记录不重复写入环境状态，也不附带原始 ``stdout``/``stderr`` 日志。
    - ``CURRENT_CONTEXT``\ ：最新环境观测、当前 ``memo`` 状态、执行限制、剩余代码单元额度，以及未指定 ``--no-images`` 时的当前观测图像。
 
-   ``reconstructed_history`` 策略每轮重建提示词时不截断历史。一旦超出 ``--context-window``\ （``codex`` 默认 ``300000``\ ，``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``），运行即直接以 ``token_window_exceeded`` 中止，确保提示词前缀与 KV cache 保持不变。
+   ``codex_lento`` 每轮重建提示词时不截断历史。一旦超出 ``--context-window``\ （默认 ``300000``），运行即直接以 ``token_window_exceeded`` 中止，确保提示词前缀与 KV cache 保持不变。
 
-如需开发自定义上下文或压缩策略，见 :ref:`planner-context`\ 。
+关于 ``codex_lento`` 的历史重建方式以及常规规划器的上下文压缩机制，见 :ref:`planner-context`\ 。
 
 .. _code-as-policy-no-am:
 
 不使用动作模型运行任务
 ----------------------
 
-加上 ``--policy-mode code --no-am``\ （也可搭配 ``--context-strategy reconstructed_history``）后，RPent 不会启动动作模型服务，也会自动隐藏依赖动作模型的工具（例如 LIBERO 中的 ``pi0_pick`` 和 ``pi0_doubled``），只保留感知和原生控制工具。
+加上 ``--policy-mode code --no-am``\ （或 ``--planner codex_lento --no-am``）后，RPent 不会启动动作模型服务，也会自动隐藏依赖动作模型的工具（例如 LIBERO 中的 ``pi0_pick`` 和 ``pi0_doubled``），只保留感知和原生控制工具。
 
 ``--no-am`` 适用于 RPent 支持的多个仿真环境和真实机器人（各后端的环境、感知、操作员与安全说明请见对应指南）。
 
@@ -190,9 +193,9 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
 
 - **代码因沙箱或资源限制被拦截或失败。** 可查看 ``code_policy/cell_*.json`` 获取具体报错信息；允许导入的模块、``memo`` 规则与资源上限见 :ref:`code-as-policy-sandbox`\ 。
 - **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限；默认值与超时规则见 :ref:`code-as-policy-sandbox`\ 。
-- **Codex 因宿主机 MCP 配置拒绝启动**\ （``reconstructed_history``）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
+- **Codex 因宿主机 MCP 配置拒绝启动**\ （``--planner codex_lento``）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
 - **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
-- **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。``reconstructed_history`` 策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
+- **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。``--planner codex_lento`` 每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
 
 失败或中断时仅回滚该单元对 ``memo`` 的修改；已执行的机器人动作永不回滚，继续前请先检查机器人当前状态。
 

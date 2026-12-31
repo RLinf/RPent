@@ -228,7 +228,7 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         robot_name="demo_robot",
         planner="api",
         policy_mode="tools",
-        context_strategy="default",
+        _explicit_policy_mode=None,
         explore=False,
         no_am=False,
         no_images=True,
@@ -247,25 +247,24 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         record_trajectory=False,
         shared_mcp_servers=(),
     )
-    claimed_stateless = SimpleNamespace(
+    claimed_lento = SimpleNamespace(
         number=1,
         request={
-            "policy_mode": "code",
-            "context_strategy": "reconstructed_history",
+            "planner": "codex_lento",
             "planner_timeout_s": 90,
         },
-        output_dir=tmp_path / "to_reconstructed_history",
+        output_dir=tmp_path / "to_codex_lento",
     )
     dashboard._run_dashboard_task(
         args=standard_args,
         robot_spec=spec,
         state=state,
-        claimed=claimed_stateless,
+        claimed=claimed_lento,
         shared_runtime_kwargs={},
         unique_components=set(),
         session_root=tmp_path,
     )
-    assert captured_build[-1]["context_strategy"] == "reconstructed_history"
+    assert captured_build[-1]["planner_type"] == "codex_lento"
     assert captured_build[-1]["reasoning_effort"] == "low"
     assert captured_solve[-1]["max_turns"] == 50
     assert captured_configs[-1]["code_timeout_s"] == 120.0
@@ -273,26 +272,25 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     assert captured_finalize[-1].reasoning_effort == "low"
     assert captured_finalize[-1].max_turns == 50
     assert captured_finalize[-1].planner_timeout_s == 90
+    assert standard_args.planner == "api"
     assert standard_args.policy_mode == "tools"
-    assert standard_args.context_strategy == "default"
     assert standard_args.planner_timeout_s is None
 
-    # 2) reconstructed_history session with per-task overrides applies them without mutating base args.
-    stateless_args = argparse.Namespace(**vars(standard_args))
-    stateless_args.planner = "codex"
-    stateless_args.policy_mode = "code"
-    stateless_args.context_strategy = "reconstructed_history"
-    stateless_args.max_turns = 120
-    stateless_args.code_timeout_s = 600.0
-    stateless_args.code_max_calls = 32
-    stateless_args.reasoning_effort = "high"
+    # 2) codex_lento session with per-task overrides applies them without mutating base args.
+    lento_args = argparse.Namespace(**vars(standard_args))
+    lento_args.planner = "codex_lento"
+    lento_args.policy_mode = "code"
+    lento_args.max_turns = 120
+    lento_args.code_timeout_s = 600.0
+    lento_args.code_max_calls = 32
+    lento_args.reasoning_effort = "high"
     claimed_code = SimpleNamespace(
         number=2,
-        request={"policy_mode": "code", "context_strategy": "default"},
+        request={"planner": "codex", "policy_mode": "code"},
         output_dir=tmp_path / "to_code",
     )
     dashboard._run_dashboard_task(
-        args=stateless_args,
+        args=lento_args,
         robot_spec=spec,
         state=state,
         claimed=claimed_code,
@@ -300,14 +298,15 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         unique_components=set(),
         session_root=tmp_path,
     )
-    assert captured_build[-1]["context_strategy"] == "default"
+    assert captured_build[-1]["planner_type"] == "codex"
     assert captured_build[-1]["reasoning_effort"] == "high"
     assert captured_solve[-1]["max_turns"] == 120
     assert captured_configs[-1]["code_timeout_s"] == 600.0
     assert captured_configs[-1]["code_max_calls"] == 32
     assert captured_finalize[-1].reasoning_effort == "high"
     assert captured_finalize[-1].max_turns == 120
-    assert stateless_args.context_strategy == "reconstructed_history"
+    assert lento_args.planner == "codex_lento"
+    assert lento_args.policy_mode == "code"
 
 
 def test_validate_policy_options_rejects_flash_code_and_invalid_context_window():
@@ -340,25 +339,24 @@ def test_validate_policy_options_rejects_flash_code_and_invalid_context_window()
         )
 
     # Valid combinations pass without error.
-    codex_resolved = cli_policy.resolve_policy_options(
+    codex_lento_resolved = cli_policy.resolve_policy_options(
         argparse.Namespace(
-            planner="codex",
-            policy_mode="code",
-            context_strategy="reconstructed_history",
+            planner="codex_lento",
+            policy_mode=None,
             context_window=64000,
         ),
         robot,
     )
-    assert isinstance(codex_resolved, cli_policy.ResolvedPolicyConfig)
-    assert codex_resolved.context_strategy == "reconstructed_history"
-    assert codex_resolved.codex_sandbox == "read-only"
+    assert isinstance(codex_lento_resolved, cli_policy.ResolvedPolicyConfig)
+    assert codex_lento_resolved.policy_mode == "code"
+    assert codex_lento_resolved.codex_sandbox == "read-only"
 
     api_resolved = cli_policy.resolve_policy_options(
         argparse.Namespace(planner="api", policy_mode="tools", context_window=64000),
         robot,
     )
     assert isinstance(api_resolved, cli_policy.ResolvedPolicyConfig)
-    assert api_resolved.context_strategy == "default"
+    assert api_resolved.policy_mode == "tools"
     assert api_resolved.codex_sandbox is None
 
 
@@ -377,17 +375,15 @@ def test_task_config_snapshot_excludes_private_underscore_keys(tmp_path):
     )
     snapshot = task_config_snapshot(
         {
-            "planner": "api",
+            "planner": "codex_lento",
             "policy_mode": "code",
-            "context_strategy": "reconstructed_history",
             "_internal_flag": True,
         },
         run_config,
     )
     assert snapshot["arguments"] == {
-        "planner": "api",
+        "planner": "codex_lento",
         "policy_mode": "code",
-        "context_strategy": "reconstructed_history",
     }
     assert "_internal_flag" not in snapshot["arguments"]
 
@@ -435,3 +431,287 @@ def test_planner_policy_scopes_output_dir_for_subdirectory_runs(
         assert f"under {sub_dir}." in prompt_vars["code_policy_api"]
         assert f"under {outer_dir}." not in prompt_vars["code_policy_api"]
     assert rpent_logging.get_output_dir() == outer_dir
+
+
+def test_dashboard_task_override_codex_lento_to_claude_code_preserves_raw_memory_and_model(
+    tmp_path, monkeypatch
+):
+    import copy
+    from pathlib import Path
+
+    from rpent.cli import policy as cli_policy
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import PlannerResult
+    from rpent.robots.prompt_bundle import PromptBundle
+    from rpent.robots.robot_spec import RunConfig
+    from rpent.session import EnvState
+    from rpent.tools import Toolkit
+
+    monkeypatch.setenv("CODEX_MODEL", "gpt-5-codex")
+    monkeypatch.setattr(dashboard, "init_output_dir", lambda path, **kwargs: path)
+
+    captured_build = []
+    captured_finalize = []
+    captured_task_args = []
+    prepared_memory = []
+
+    class _FakePlanner:
+        def effective_system_prompt(self, base_prompt: str, toolkit=None) -> str:
+            del toolkit
+            return base_prompt
+
+        def solve(self, **kwargs):
+            del kwargs
+            return PlannerResult(
+                finish_result={"status": "success", "summary": "done"},
+                stop_reason="finish",
+            )
+
+    class _StubToolkit(Toolkit):
+        _capture_observations = False
+
+        def __init__(self, root: Path) -> None:
+            super().__init__(
+                dashboard_events=NullDashboardEventSink(),
+                state=EnvState(root),
+                memory=None,
+            )
+
+    monkeypatch.setattr(
+        dashboard,
+        "build_planner",
+        lambda planner_type, **kwargs: (
+            captured_build.append({"planner_type": planner_type, **kwargs})
+            or _FakePlanner()
+        ),
+    )
+    monkeypatch.setattr(
+        dashboard,
+        "get_toolkit",
+        lambda *args, **kwargs: _StubToolkit(tmp_path / "env"),
+    )
+
+    def _parse_config(a):
+        captured_task_args.append(copy.deepcopy(a))
+        return RunConfig(
+            recipe_tag="demo",
+            output_dir=Path(a.output_dir),
+            prompt_vars={},
+            task_desc={},
+            use_memory=True,
+        )
+
+    def _prepare_memory(a, cfg):
+        del cfg
+        prepared_memory.append((a.memory_profile, a.model))
+
+    spec = SimpleNamespace(
+        name="libero",
+        is_real_robot=False,
+        supports_exploration=False,
+        supports_human_interactive_exploration=False,
+        supports_no_am=False,
+        memory_repo_id="test/memory",
+        prepare_memory=_prepare_memory,
+        prompts=PromptBundle(
+            system=lambda _: "sys",
+            user=lambda _: "user",
+            code_system=lambda _: "code_sys",
+        ),
+        prepare_prompt_vars=None,
+        finalize_run=lambda ctx: captured_finalize.append(ctx),
+        parse_config=_parse_config,
+        init_runtime=lambda *args, **kwargs: ([], {}),
+    )
+    state = SimpleNamespace(
+        task_replacement_requested=False,
+        task_finalization_cancelled=False,
+        session_state="running",
+        operator_verdict=None,
+        operator=None,
+        emit=lambda event: None,
+        bind_toolkit=lambda tk: None,
+        unbind_toolkit=lambda tk: None,
+    )
+
+    # Simulate main.py setup for `--planner codex_lento --dashboard` with raw memory_profile=None, model=None.
+    args = _build_argparser().parse_args(
+        ["--robot", "libero", "--dashboard", "--planner", "codex_lento"]
+    )
+    args.robot_name = "libero"
+    args._explicit_policy_mode = args.policy_mode
+    args.policy_mode = cli_policy.resolve_policy_options(args, spec).policy_mode
+    raw_base_args = copy.deepcopy(args)
+    raw_base_args.memory_profile = raw_base_args.memory_profile or (
+        "local" if raw_base_args.explore else "hf"
+    )
+    cli_policy.apply_code_policy_mode_args(args)
+    args.shared_mcp_servers = ()
+    raw_base_args.shared_mcp_servers = ()
+    args._raw_base_args = raw_base_args
+
+    assert args.policy_mode == "code"
+    assert args.memory_profile == "local"
+    assert args.model == "gpt-5-codex"
+
+    claimed = SimpleNamespace(
+        number=1,
+        request={"planner": "claude_code"},
+        output_dir=tmp_path / "to_claude_code",
+    )
+    dashboard._run_dashboard_task(
+        args=args,
+        robot_spec=spec,
+        state=state,
+        claimed=claimed,
+        shared_runtime_kwargs={},
+        unique_components=set(),
+        session_root=tmp_path,
+    )
+
+    task_args = captured_task_args[-1]
+    assert task_args.policy_mode == "tools"
+    assert task_args.memory_profile == "hf"
+    assert task_args.model is None
+    assert prepared_memory == [("hf", None)]
+    assert captured_build[-1]["planner_type"] == "claude_code"
+    assert captured_build[-1]["model"] is None
+    assert captured_finalize[-1].planner == "claude_code"
+    assert captured_finalize[-1].model is None
+
+
+def test_dashboard_task_override_codex_to_codex_lento_applies_code_mode_normalization(
+    tmp_path, monkeypatch
+):
+    import copy
+    from pathlib import Path
+
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import PlannerResult
+    from rpent.robots.prompt_bundle import PromptBundle
+    from rpent.robots.robot_spec import RunConfig
+    from rpent.session import EnvState
+    from rpent.tools import Toolkit
+
+    monkeypatch.setenv("CODEX_MODEL", "gpt-5-codex")
+    monkeypatch.setattr(dashboard, "init_output_dir", lambda path, **kwargs: path)
+
+    captured_build = []
+    captured_finalize = []
+    captured_task_args = []
+
+    class _FakePlanner:
+        def effective_system_prompt(self, base_prompt: str, toolkit=None) -> str:
+            del toolkit
+            return base_prompt
+
+        def solve(self, **kwargs):
+            del kwargs
+            return PlannerResult(
+                finish_result={"status": "success", "summary": "done"},
+                stop_reason="finish",
+            )
+
+    class _StubToolkit(Toolkit):
+        _capture_observations = False
+
+        def __init__(self, root: Path) -> None:
+            super().__init__(
+                dashboard_events=NullDashboardEventSink(),
+                state=EnvState(root),
+                memory=None,
+            )
+
+    monkeypatch.setattr(
+        dashboard,
+        "build_planner",
+        lambda planner_type, **kwargs: (
+            captured_build.append({"planner_type": planner_type, **kwargs})
+            or _FakePlanner()
+        ),
+    )
+    monkeypatch.setattr(
+        dashboard,
+        "get_toolkit",
+        lambda *args, **kwargs: _StubToolkit(tmp_path / "env"),
+    )
+
+    def _parse_config(a):
+        captured_task_args.append(copy.deepcopy(a))
+        return RunConfig(
+            recipe_tag="demo",
+            output_dir=Path(a.output_dir),
+            prompt_vars={},
+            task_desc={},
+            use_memory=False,
+        )
+
+    spec = SimpleNamespace(
+        name="libero",
+        is_real_robot=False,
+        supports_exploration=False,
+        supports_human_interactive_exploration=False,
+        supports_no_am=False,
+        memory_repo_id="test/memory",
+        prepare_memory=None,
+        prompts=PromptBundle(
+            system=lambda _: "sys",
+            user=lambda _: "user",
+            code_system=lambda _: "code_sys",
+        ),
+        prepare_prompt_vars=None,
+        finalize_run=lambda ctx: captured_finalize.append(ctx),
+        parse_config=_parse_config,
+        init_runtime=lambda *args, **kwargs: ([], {}),
+    )
+    state = SimpleNamespace(
+        task_replacement_requested=False,
+        task_finalization_cancelled=False,
+        session_state="running",
+        operator_verdict=None,
+        operator=None,
+        emit=lambda event: None,
+        bind_toolkit=lambda tk: None,
+        unbind_toolkit=lambda tk: None,
+    )
+
+    # Simulate main.py setup for `--planner codex --dashboard` with raw memory_profile="hf", model=None.
+    args = _build_argparser().parse_args(
+        ["--robot", "libero", "--dashboard", "--planner", "codex"]
+    )
+    args.robot_name = "libero"
+    args._explicit_policy_mode = None
+    args.policy_mode = "tools"
+    args.memory_profile = "hf"
+    args.memory_dir = str(tmp_path / "prepared_mem")
+    args.shared_mcp_servers = ()
+    args._raw_base_args = copy.deepcopy(args)
+
+    claimed = SimpleNamespace(
+        number=1,
+        request={"planner": "codex_lento"},
+        output_dir=tmp_path / "to_codex_lento",
+    )
+    dashboard._run_dashboard_task(
+        args=args,
+        robot_spec=spec,
+        state=state,
+        claimed=claimed,
+        shared_runtime_kwargs={},
+        unique_components=set(),
+        session_root=tmp_path,
+    )
+
+    task_args = captured_task_args[-1]
+    assert task_args.policy_mode == "code"
+    assert task_args.memory_profile == "local"
+    assert task_args.memory_dir is None
+    assert task_args.model == "gpt-5-codex"
+    assert captured_build[-1]["planner_type"] == "codex_lento"
+    assert captured_build[-1]["model"] == "gpt-5-codex"
+    assert captured_finalize[-1].planner == "codex_lento"
+    assert captured_finalize[-1].model == "gpt-5-codex"
+    # Base session args remain unmutated.
+    assert args.memory_profile == "hf"
+    assert args.memory_dir == str(tmp_path / "prepared_mem")
+    assert args.model is None

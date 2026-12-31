@@ -22,12 +22,11 @@ import types
 
 import pytest
 
-from rpent.planner.stateless._types import BackendTurnResult
-from rpent.planner.stateless.retry import (
+from rpent.planner.codex_lento.retry import (
+    CodexTurnResult,
     _RetryBudget,
     classify_error,
     is_context_window_error,
-    is_response_truncation,
     retry_backoff_seconds,
     run_turn_with_retries,
     wait_with_stop,
@@ -53,9 +52,7 @@ def test_classify_error_and_special_predicates() -> None:
     ):
         assert classify_error(err) is True, f"expected retryable: {err!r}"
 
-    # Non-retryable HTTP, auth, quota, context-window, and truncation errors.
-    trunc = RuntimeError("Reached token limit before any response was generated")
-    assert is_response_truncation(trunc) is True
+    # Non-retryable HTTP, auth, quota, and context-window errors.
     assert is_context_window_error("maximum context length exceeded") is True
     assert is_context_window_error("rate limit exceeded") is False
 
@@ -65,7 +62,6 @@ def test_classify_error_and_special_predicates() -> None:
         _http_err(401, "unauthorized"),
         _http_err(403, "forbidden"),
         _http_err(404, "model not found"),
-        trunc,
         "invalid api key provided",
         "context_length_exceeded",
         "usage_limit_reached",
@@ -99,12 +95,12 @@ def test_run_turn_with_retries_succeeds_then_exhausts_and_honors_stop() -> None:
         # 1. Transient failures succeed on attempt 3.
         attempts = 0
 
-        async def _flaky(timeout_s: float | None) -> BackendTurnResult:
+        async def _flaky(timeout_s: float | None) -> CodexTurnResult:
             nonlocal attempts
             attempts += 1
             if attempts < 3:
-                return BackendTurnResult(status="error", error="503", retryable=True)
-            return BackendTurnResult(status="completed", code="x = 1")
+                return CodexTurnResult(status="error", error="503", retryable=True)
+            return CodexTurnResult(status="completed", code="x = 1")
 
         res, reason, detail, retries = await run_turn_with_retries(
             _flaky,
@@ -117,10 +113,10 @@ def test_run_turn_with_retries_succeeds_then_exhausts_and_honors_stop() -> None:
         # 2. Non-retryable error returns immediately without retrying.
         calls = 0
 
-        async def _fatal(timeout_s: float | None) -> BackendTurnResult:
+        async def _fatal(timeout_s: float | None) -> CodexTurnResult:
             nonlocal calls
             calls += 1
-            return BackendTurnResult(status="error", error="401", retryable=False)
+            return CodexTurnResult(status="error", error="401", retryable=False)
 
         res2, reason2, _, retries2 = await run_turn_with_retries(
             _fatal,
@@ -130,8 +126,8 @@ def test_run_turn_with_retries_succeeds_then_exhausts_and_honors_stop() -> None:
         assert reason2 is None and calls == 1 and retries2 == 0 and res2 is not None
 
         # 3. Max retries exhausted returns last error result.
-        async def _always_transient(timeout_s: float | None) -> BackendTurnResult:
-            return BackendTurnResult(status="error", error="429", retryable=True)
+        async def _always_transient(timeout_s: float | None) -> CodexTurnResult:
+            return CodexTurnResult(status="error", error="429", retryable=True)
 
         res3, reason3, _, retries3 = await run_turn_with_retries(
             _always_transient,
@@ -179,7 +175,9 @@ def test_run_turn_with_retries_wall_budget_exhaustion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = [100.0]
-    monkeypatch.setattr("rpent.planner.stateless.retry.time.monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        "rpent.planner.codex_lento.retry.time.monotonic", lambda: now[0]
+    )
 
     async def _run() -> None:
         budget = _RetryBudget(
@@ -192,9 +190,9 @@ def test_run_turn_with_retries_wall_budget_exhaustion(
 
         # Clamped wall timeout expires during attempt 1 -> wall_budget_exhausted
         # when prior cells exist, retry_wall_budget_exhausted when none executed.
-        async def _slow_timeout(timeout_s: float | None) -> BackendTurnResult:
+        async def _slow_timeout(timeout_s: float | None) -> CodexTurnResult:
             now[0] = 148.0  # remaining=2s <= min_attempt_budget_s=5s
-            return BackendTurnResult(
+            return CodexTurnResult(
                 status="error", error="TimeoutError: timed out", retryable=True
             )
 

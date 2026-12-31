@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared fixtures and fakes for stateless planner driver unit tests."""
+"""Shared fixtures and fakes for ``codex_lento`` planner unit tests."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ import asyncio
 import json
 import sys
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,10 +28,14 @@ from typing import Any
 import pytest
 
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.planner.context.strategy import Request
-from rpent.planner.stateless._types import BackendTurnResult
-from rpent.planner.stateless.gate import _ToolGate
-from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
+from rpent.planner.cancel import InternalCancelError, PlannerCancelController
+from rpent.planner.codex_lento.codex_runtime import (
+    DEFAULT_CODEX_LENTO_EFFORT,
+    SUBMISSION_TOOL_NAME,
+)
+from rpent.planner.codex_lento.gate import _ToolGate
+from rpent.planner.codex_lento.policy_tools import CodexLentoCodePolicyTools
+from rpent.planner.codex_lento.retry import CodexTurnResult
 from rpent.tools.base import ToolResult, tool
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import init_output_dir
@@ -47,7 +51,7 @@ TINY_PNG = (
 def _isolate_system_codex_configs(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ignore host ``/etc/codex/*.toml`` files during offline unit tests."""
     monkeypatch.setattr(
-        "rpent.planner.stateless.model_backends._codex_runtime._SYSTEM_CODEX_CONFIG_PATHS",
+        "rpent.planner.codex_lento.codex_runtime._SYSTEM_CODEX_CONFIG_PATHS",
         (),
     )
 
@@ -63,7 +67,7 @@ def unsandboxed_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 class DummyRobotToolkit(Toolkit):
-    """Minimal deterministic robot toolkit for stateless driver tests."""
+    """Minimal deterministic robot toolkit for Codex Lento planner tests."""
 
     _capture_observations = False
 
@@ -134,9 +138,9 @@ def make_policy_tools(
     timeout_s: float = 30.0,
     max_calls: int = 16,
     include_images: bool = True,
-) -> StatelessCodePolicyTools:
-    """Construct a ``StatelessCodePolicyTools`` around ``robot`` (or a fresh dummy)."""
-    return StatelessCodePolicyTools(
+) -> CodexLentoCodePolicyTools:
+    """Construct a ``CodexLentoCodePolicyTools`` around ``robot`` (or a fresh dummy)."""
+    return CodexLentoCodePolicyTools(
         robot if robot is not None else DummyRobotToolkit(),
         output_dir=tmp_path,
         timeout_s=timeout_s,
@@ -145,32 +149,33 @@ def make_policy_tools(
     )
 
 
-class ScriptedBackend:
-    """Configurable async ``Backend`` stub for ``StatelessPlanner`` unit tests."""
+class ScriptedRuntime:
+    """Configurable async runtime stub for ``CodexLentoPlanner`` unit tests."""
 
-    transport_name = "api"
-    submission_tool_name = "python"
+    submission_tool_name = SUBMISSION_TOOL_NAME
+    model = "scripted-model"
     model_name = "scripted-model"
+    reasoning_effort = DEFAULT_CODEX_LENTO_EFFORT
+    sandbox = "read-only"
 
     def __init__(
         self,
-        turns: list[BackendTurnResult | Callable[..., Any]],
+        turns: list[CodexTurnResult | Callable[..., Any]],
         *,
         aclose_error: Exception | None = None,
     ) -> None:
         self._turns = list(turns)
         self._aclose_error = aclose_error
-        self.requests_seen: list[Request] = []
+        self.system_prompts_seen: list[str | None] = []
+        self.turn_inputs_seen: list[list[dict[str, Any]]] = []
         self.timeouts_seen: list[float | None] = []
         self.cancelled = False
         self.closed = False
+        self._cancel_controller = PlannerCancelController()
         self.trace_stats: dict[str, Any] | None = None
 
     def extra_stats(self) -> dict[str, Any]:
         return {"codex_trace": self.trace_stats} if self.trace_stats is not None else {}
-
-    def adapt_system_prompt(self, system_prompt: str) -> str:
-        return system_prompt
 
     def attach_capture(self, env_state: Any, conversation_id: str) -> None:
         return None
@@ -178,26 +183,42 @@ class ScriptedBackend:
     async def submit_turn(
         self,
         *,
-        request: Request,
+        system_prompt: str | None,
+        turn_input: Sequence[dict[str, Any]],
         tools: _ToolGate,
         timeout_s: float | None = None,
-    ) -> BackendTurnResult:
-        self.requests_seen.append(request)
+    ) -> CodexTurnResult:
+        entries = list(turn_input)
+        self.system_prompts_seen.append(system_prompt)
+        self.turn_inputs_seen.append(entries)
         self.timeouts_seen.append(timeout_s)
         if not self._turns:
-            return BackendTurnResult(status="no_code")
+            return CodexTurnResult(status="no_code")
         item = self._turns.pop(0)
         if callable(item):
-            res = item(request=request, tools=tools, timeout_s=timeout_s)
-            if asyncio.iscoroutine(res):
-                res = await res
-            return res
+
+            async def _invoke_item() -> CodexTurnResult:
+                res = item(
+                    system_prompt=system_prompt,
+                    turn_input=entries,
+                    tools=tools,
+                    timeout_s=timeout_s,
+                )
+                if asyncio.iscoroutine(res):
+                    res = await res
+                return res
+
+            try:
+                return await self._cancel_controller.run(_invoke_item())
+            except InternalCancelError:
+                return CodexTurnResult(status="cancelled", error="cancelled")
         if item.code is not None and item.status == "completed":
             tools._submit_python({"code": item.code})
         return item
 
     def cancel(self) -> None:
         self.cancelled = True
+        self._cancel_controller.cancel_internal("cancelled")
 
     async def aclose(self) -> None:
         self.closed = True
@@ -264,6 +285,10 @@ def install_fake_codex(
     class _FakeImageInput:
         url: str
 
+    @dataclass
+    class _FakeLocalImageInput:
+        path: str
+
     fake_v2 = types.SimpleNamespace(
         ReasoningEffort=types.SimpleNamespace(
             none="none", low="low", medium="medium", high="high", xhigh="xhigh"
@@ -275,6 +300,7 @@ def install_fake_codex(
         CodexConfig=_FakeCodexConfig,
         TextInput=_FakeTextInput,
         ImageInput=_FakeImageInput,
+        LocalImageInput=_FakeLocalImageInput,
         ApprovalMode=types.SimpleNamespace(deny_all="deny_all"),
         Sandbox=types.SimpleNamespace(
             read_only="read-only",

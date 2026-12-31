@@ -804,3 +804,51 @@ def test_is_codex_code_episode_returns_false_for_stateless_context_strategy() ->
     assert is_codex_code_episode(_task("default"), planners) is True
     assert is_codex_code_episode(_task(" default "), planners) is True
     assert is_codex_code_episode(_task(None), planners) is True
+
+
+def test_is_codex_code_episode_excludes_codex_lento_single_and_multi_turn() -> None:
+    from components.tools.flywheel.vlm_codex import is_codex_code_episode
+
+    lento_task = {
+        "config": {
+            "data": {"arguments": {"planner": "codex_lento", "policy_mode": "code"}}
+        }
+    }
+    codex_task = {
+        "config": {"data": {"arguments": {"planner": "codex", "policy_mode": "code"}}}
+    }
+
+    # Single-turn and multi-turn codex_lento episodes are excluded by both
+    # arguments["planner"] and planner["backend"].
+    assert is_codex_code_episode(lento_task, [{"backend": "codex_lento"}]) is False
+    assert (
+        is_codex_code_episode(
+            lento_task,
+            [{"backend": "codex_lento"}, {"backend": "codex_lento"}],
+        )
+        is False
+    )
+    assert is_codex_code_episode(lento_task, [{"backend": "codex"}]) is False
+    assert (
+        is_codex_code_episode(
+            lento_task,
+            [{"backend": "codex"}, {"backend": "codex"}],
+        )
+        is False
+    )
+    assert is_codex_code_episode(codex_task, [{"backend": "codex_lento"}]) is False
+    assert (
+        is_codex_code_episode(
+            codex_task,
+            [{"backend": "codex"}, {"backend": "codex_lento"}],
+        )
+        is False
+    )
+    assert is_codex_code_episode(codex_task, [{"backend": "codex"}]) is True
+    assert (
+        is_codex_code_episode(
+            codex_task,
+            [{"backend": "codex"}, {"backend": "codex"}],
+        )
+        is True
+    )

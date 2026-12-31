@@ -36,6 +36,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import queue
 import shlex
@@ -48,6 +49,7 @@ from pathlib import Path
 
 from rpent.cli.policy import (
     POLICY_MODES,
+    apply_code_policy_mode_args,
     configure_policy,
     planner_policy,
     resolve_policy_options,
@@ -64,13 +66,11 @@ from rpent.planner.base import (
     PlannerResult,
     build_planner,
     exploration_handoff,
-    resolve_model,
 )
 from rpent.planner.check import (
     CHECK_PLANNERS,
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
-from rpent.planner.context.strategy import BUILTIN_CONTEXT_STRATEGIES
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
 from rpent.robots.runtime import close_runtime_clients
@@ -182,21 +182,12 @@ def _build_argparser() -> argparse.ArgumentParser:
         "from memory, re-localizing each waypoint's anchor.",
     )
     ap.add_argument(
-        "--context-strategy",
-        choices=BUILTIN_CONTEXT_STRATEGIES,
-        default="default",
-        help="Context construction strategy: 'default' (planner-managed "
-        "conversation history) or 'reconstructed_history' (one Python cell per "
-        "turn with structured history rebuilt each turn; defaults: "
-        "max_turns=120, code_timeout_s=600s, code_max_calls=32, "
-        "reasoning_effort=high, codex_sandbox=read-only).",
-    )
-    ap.add_argument(
         "--policy-mode",
         choices=POLICY_MODES,
-        default="tools",
+        default=None,
         help="Policy execution: 'tools' (direct tool calls) or 'code' "
-        "(sandboxed Python cells with transactional memo state).",
+        "(sandboxed Python cells with transactional memo state). Defaults to "
+        "'code' for --planner codex_lento and 'tools' for other planners.",
     )
     ap.add_argument(
         "--no-am",
@@ -212,15 +203,14 @@ def _build_argparser() -> argparse.ArgumentParser:
         "robo.* calls and is checked at robo.* boundaries and before "
         "committing memo. An already-started robo.* call finishes normally or "
         "via its own timeout/external cancel before the cell ends as "
-        "timed_out; default: 120, or 600 with --context-strategy "
-        "reconstructed_history).",
+        "timed_out; default: 120, or 600 with --planner codex_lento).",
     )
     ap.add_argument(
         "--code-max-calls",
         type=int,
         default=None,
         help="Maximum robot tool calls per Python cell in code policy mode "
-        "(default: 100; 32 with --context-strategy reconstructed_history).",
+        "(default: 100; 32 with --planner codex_lento).",
     )
     ap.add_argument(
         "--model",
@@ -245,19 +235,17 @@ def _build_argparser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="RPent tool-call budget for the whole task; follow-up input does not "
-        "reset it (default: 100; 120 with --context-strategy reconstructed_history).",
+        "reset it (default: 100; 120 with --planner codex_lento).",
     )
     ap.add_argument("--max-tokens", type=int, default=8192)
     ap.add_argument(
         "--context-window",
         type=int,
         default=None,
-        help="Context window override in tokens (api, or codex with "
-        "--context-strategy reconstructed_history). Use when the model registry "
-        "is missing or inaccurate for your endpoint. With reconstructed_history, "
-        "history budget is estimated via UTF-8 bytes // 3 + 1200 tokens/image; "
-        "api uses the model's context length when known (falling back to 300000) "
-        "and codex defaults to 300000.",
+        help="Context window override in tokens (api or codex_lento). Use when "
+        "the model registry is missing or inaccurate for your endpoint. With "
+        "codex_lento, history budget is estimated via UTF-8 bytes // 3 + 1200 "
+        "tokens/image and defaults to 300000.",
     )
     ap.add_argument(
         "--reasoning-effort",
@@ -265,18 +253,17 @@ def _build_argparser() -> argparse.ArgumentParser:
         default=None,
         help="Planner reasoning effort; supported levels depend on the backend and model. "
         "Gemini CLI supports up to high. For Gemini CLI and OpenCode, none keeps the CLI configuration. Higher effort may improve "
-        "task success rate but increases runtime. Defaults to high for api, "
-        "high for --context-strategy reconstructed_history (api, codex), "
-        "and none for other CLI/SDK planners.",
+        "task success rate but increases runtime. Defaults to high for api and "
+        "codex_lento, and none for other CLI/SDK planners.",
     )
     ap.add_argument(
         "--no-images",
         action="store_true",
         help="Omit images from API planner requests. With --policy-mode code, "
         "omit tool images from Python cell replies for every supported planner. "
-        "With --context-strategy reconstructed_history, also skip attaching "
-        "per-turn observation images. Use for text-only models. The API "
-        "planner's read_image then returns the image name with a notice.",
+        "With --planner codex_lento, also skip attaching per-turn observation "
+        "images. Use for text-only models. The API planner's read_image then "
+        "returns the image name with a notice.",
     )
     ap.add_argument(
         "--planner-timeout-s",
@@ -284,18 +271,16 @@ def _build_argparser() -> argparse.ArgumentParser:
         default=None,
         help="Wall-clock cap in seconds for online planner runs. "
         "Default terminal interactive API/Claude sessions are exempt. "
-        "Defaults to CODEX_TIMEOUT_S (codex only), GEMINI_CLI_TIMEOUT_S "
-        "(gemini_cli only), CELL_TIMEOUT_S, or 1200. With --context-strategy "
-        "reconstructed_history, per-turn timeouts default to 180s for api and "
-        "300s for codex (overridable via RPENT_TURN_TIMEOUT_S).",
+        "Defaults to CODEX_TIMEOUT_S (codex, codex_lento), GEMINI_CLI_TIMEOUT_S "
+        "(gemini_cli only), CELL_TIMEOUT_S, or 1200. With --planner codex_lento, "
+        "per-turn timeouts default to 300s (overridable via RPENT_TURN_TIMEOUT_S).",
     )
     ap.add_argument(
         "--codex-sandbox",
         choices=CODEX_SANDBOX_CHOICES,
         default=None,
-        help="Shell sandbox for the Codex planner (default: full-access; "
-        "read-only with --context-strategy reconstructed_history). Ignored by "
-        "other planners.",
+        help="Shell sandbox for the Codex planners (default: full-access for "
+        "codex; read-only for codex_lento). Ignored by other planners.",
     )
     ap.add_argument(
         "--claude-code-max-budget-usd",
@@ -455,8 +440,6 @@ def _start_continuation_session(
     prompt_vars,
     session_number: int,
     session_max: int,
-    context_strategy: str = "default",
-    strategy=None,
     codex_sandbox: str | None = None,
     reasoning_effort: str | None = None,
 ):
@@ -475,8 +458,6 @@ def _start_continuation_session(
         context_window=args.context_window,
         planner_timeout_s=args.planner_timeout_s,
         reasoning_effort=reasoning_effort,
-        context_strategy=context_strategy,
-        strategy=strategy,
         codex_sandbox=codex_sandbox,
         claude_code_max_budget_usd=args.claude_code_max_budget_usd,
         dashboard_events=dashboard_events,
@@ -565,10 +546,12 @@ def main() -> int:
     )
     args = parser.parse_args()
     args.robot_name = early.robot_name
+    args._explicit_policy_mode = args.policy_mode
     try:
         resolved_policy = resolve_policy_options(args, robot_spec)
     except ValueError as exc:
         parser.error(str(exc))
+    args.policy_mode = resolved_policy.policy_mode
     if "--interactive" in sys.argv or "-i" in sys.argv:
         logger.warning("--interactive is deprecated; use --tui instead")
     human_interactive_exploration = (
@@ -600,9 +583,7 @@ def main() -> int:
             )
         if sys.stdin is None or not sys.stdin.isatty():
             parser.error("This robot requires a TTY for operator confirmation.")
-    native_cli = (
-        args.tui and args.planner == "api" and not resolved_policy.uses_stateless_loop
-    )
+    native_cli = args.tui and args.planner == "api"
     if args.base_url and args.planner in EXTERNALLY_CONFIGURED_PLANNERS:
         parser.error(
             "--base-url applies to the 'api' planner only; "
@@ -635,24 +616,12 @@ def main() -> int:
             parser.error(
                 "Human-interactive exploration requires a TTY for operator reset/verdict feedback"
             )
+    raw_base_args = copy.deepcopy(args)
+    raw_base_args.memory_profile = raw_base_args.memory_profile or (
+        "local" if raw_base_args.explore else "hf"
+    )
     if args.policy_mode == "code":
-        if args.memory_dir or args.memory_repo or args.memory_profile:
-            policy_label = (
-                "Stateless code policy"
-                if resolved_policy.uses_stateless_loop
-                else "Code policy"
-            )
-            logger.info(
-                "%s runs without task memory; memory options are unused.",
-                policy_label,
-            )
-        args.memory_profile = "local"
-        args.memory_dir = None
-        args.memory_repo = None
-        args.auto_merge_memory = False
-        args.model = resolve_model(args.planner, args.model)
-        if hasattr(args, "memory_version"):
-            args.memory_version = "auto"
+        apply_code_policy_mode_args(args, log_unused_memory=True)
     elif args.explore and args.memory_profile == "hf":
         parser.error("--explore cannot be used with --memory-profile hf")
     if args.explore and getattr(args, "explore_sessions", 1) <= 0:
@@ -672,6 +641,8 @@ def main() -> int:
         if robot_spec.validate_args is not None:
             robot_spec.validate_args(args)
         args.shared_mcp_servers = load_mcp_config(args.mcp_config)
+        raw_base_args.shared_mcp_servers = args.shared_mcp_servers
+        args._raw_base_args = raw_base_args
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.dashboard:
@@ -733,8 +704,6 @@ def main() -> int:
         dashboard_events=dashboard_events,
         no_images=args.no_images,
         interactive=args.tui,
-        context_strategy=resolved_policy.context_strategy,
-        strategy=resolved_policy.strategy,
     )
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
     prompt_bundle = robot_spec.prompts
@@ -755,7 +724,7 @@ def main() -> int:
         )
 
         input_queue = queue.Queue()
-        is_stateless = resolved_policy.uses_stateless_loop
+        is_stateless = args.planner == "codex_lento"
         queued_help = (
             "Stateless mode accepts only the opening prompt (follow-up "
             "messages are not supported).\n"
@@ -787,11 +756,10 @@ def main() -> int:
         )
         if is_stateless:
             logger.info(
-                "interactive mode on (%s, %s): the built-in task is "
+                "interactive mode on (%s): the built-in task is "
                 "pre-filled — edit it and press Enter, submit it as-is, or clear "
                 "it to type your own. Follow-up messages are not supported; use "
                 "/interrupt or /quit to cancel. /help for commands.",
-                resolved_policy.context_strategy,
                 args.planner,
             )
         else:
@@ -919,8 +887,6 @@ def main() -> int:
                     prompt_vars=prompt_vars,
                     session_number=session_number,
                     session_max=sessions,
-                    context_strategy=resolved_policy.context_strategy,
-                    strategy=resolved_policy.strategy,
                     codex_sandbox=resolved_policy.codex_sandbox,
                     reasoning_effort=resolved_policy.reasoning_effort,
                 )

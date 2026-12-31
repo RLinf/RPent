@@ -93,7 +93,12 @@ ACP_PLANNERS = ("gemini_cli", "opencode")
 #: backends reject the flag rather than dropping it silently — a check
 #: that honoured an endpoint the run ignores would be testing the wrong
 #: thing.
-EXTERNALLY_CONFIGURED_PLANNERS = ("claude_code", "codex", *ACP_PLANNERS)
+EXTERNALLY_CONFIGURED_PLANNERS = (
+    "claude_code",
+    "codex",
+    "codex_lento",
+    *ACP_PLANNERS,
+)
 
 #: Planner backends this module can probe.
 CHECK_PLANNERS = ("api", *EXTERNALLY_CONFIGURED_PLANNERS)
@@ -103,6 +108,7 @@ DEFAULT_TIMEOUT_S = {
     "api": 30,
     "claude_code": 90,
     "codex": 90,
+    "codex_lento": 90,
     "gemini_cli": 90,
     "opencode": 90,
 }
@@ -121,6 +127,7 @@ CLI_LOGIN_TIMEOUT_S = 25
 _CLI_LOGIN_FILES = {
     "claude_code": ("~/.claude/.credentials.json",),
     "codex": ("~/.codex/auth.json",),
+    "codex_lento": ("~/.codex/auth.json",),
 }
 
 #: macOS keeps the Claude Code credential in the login Keychain instead of in
@@ -304,6 +311,7 @@ def check_llm(request: LlmCheckRequest) -> LlmCheckResult:
         "api": _check_api,
         "claude_code": _check_claude_code,
         "codex": _check_codex,
+        "codex_lento": _check_codex,
         **dict.fromkeys(ACP_PLANNERS, _check_acp),
     }[planner]
 
@@ -369,7 +377,7 @@ def _has_cli_login(planner: str) -> bool:
                 return True
         except OSError:
             continue
-    if planner == "codex" and _codex_provider_skips_openai_login():
+    if planner in ("codex", "codex_lento") and _codex_provider_skips_openai_login():
         return True
     return _has_keychain_login(planner)
 
@@ -835,7 +843,7 @@ def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
         return LlmCheckResult(
             ok=status == STATUS_OK,
             status=status,
-            planner="codex",
+            planner=request.planner,
             model=model,
             credential_env=_CODEX_KEY_ENV,
             credential_present=key_present,
@@ -849,7 +857,7 @@ def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
     except ImportError as exc:
         return _result(STATUS_SDK_ERROR, detail=_describe(exc))
 
-    if not key_present and not _has_cli_login("codex"):
+    if not key_present and not _has_cli_login(request.planner):
         # Nothing to authenticate with, so the probe can only time out. The
         # env var alone is not enough to conclude this: both backends accept
         # an interactive CLI login, which is why the login check is here too.

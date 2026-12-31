@@ -627,7 +627,7 @@ def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
         (["--planner", "api", "--context-window", "0"], "must be positive"),
         (
             ["--planner", "codex", "--context-window", "32768"],
-            "is only supported for the 'api' planner or for 'codex' with --context-strategy reconstructed_history",
+            "is only supported for the 'api' and 'codex_lento' planners",
         ),
     ],
 )
@@ -1797,13 +1797,10 @@ def test_main_applies_reconstructed_history_early_defaults(
             "--robot",
             "libero",
             "--planner",
-            "codex",
-            "--policy-mode",
-            "code",
-            "--context-strategy",
-            "reconstructed_history",
+            "codex_lento",
         ],
     )
+    assert args.policy_mode == "code"
     assert args.max_turns is None
     assert args.code_timeout_s is None
     assert args.code_max_calls is None
@@ -1818,11 +1815,42 @@ def test_main_applies_reconstructed_history_early_defaults(
             supports_human_interactive_exploration=False,
         ),
     )
+    assert resolved.policy_mode == "code"
     assert resolved.max_turns == 120
     assert resolved.code_timeout_s == 600.0
     assert resolved.code_max_calls == 32
     assert resolved.reasoning_effort == "high"
     assert resolved.codex_sandbox == "read-only"
+
+
+def test_codex_lento_rejects_explicit_tools_policy_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cli = _cli_module()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--suite",
+            "libero_object",
+            "--task",
+            "0",
+            "--planner",
+            "codex_lento",
+            "--policy-mode",
+            "tools",
+        ],
+    )
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert (
+        "--planner codex_lento only supports --policy-mode code"
+        in capsys.readouterr().err
+    )
 
 
 def test_main_forwards_resolved_policy_to_build_planner(
@@ -1886,22 +1914,16 @@ def test_main_forwards_resolved_policy_to_build_planner(
             "--robot",
             "libero",
             "--planner",
-            "api",
-            "--model",
-            "openai:gpt-5.4",
-            "--policy-mode",
-            "code",
-            "--context-strategy",
-            "reconstructed_history",
+            "codex_lento",
         ],
     )
 
     with pytest.raises(ConfigCaptured):
         cli.main()
 
-    assert captured_build["planner_type"] == "api"
-    assert captured_build["context_strategy"] == "reconstructed_history"
-    assert captured_build["codex_sandbox"] is None
+    assert captured_build["planner_type"] == "codex_lento"
+    assert captured_build["codex_sandbox"] == "read-only"
+    assert captured_build["reasoning_effort"] == "high"
 
 
 def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapshot(
@@ -1911,9 +1933,9 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
     from contextlib import contextmanager
 
     from rpent.planner.base import Planner, PlannerResult
-    from rpent.planner.context import ReconstructedHistoryStrategy
-    from rpent.planner.context.reconstructed_history import (
+    from rpent.planner.codex_lento.history import (
         RECONSTRUCTED_HISTORY_FORMAT_PROMPT,
+        adapt_system_prompt,
     )
     from rpent.robots.prompt_bundle import PromptBundle
 
@@ -1979,7 +2001,7 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
 
     class _FakePlanner(Planner):
         def effective_system_prompt(self, system_prompt: str) -> str:
-            return ReconstructedHistoryStrategy().adapt_system_prompt(system_prompt)
+            return adapt_system_prompt(system_prompt)
 
         def solve(self, **skw: Any) -> PlannerResult:
             del skw
@@ -2006,11 +2028,7 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
             "--robot",
             "libero",
             "--planner",
-            "codex",
-            "--policy-mode",
-            "code",
-            "--context-strategy",
-            "reconstructed_history",
+            "codex_lento",
             "--codex-sandbox",
             "read-only",
             "--record-trajectory",
@@ -2020,10 +2038,8 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
     assert cli.main() == 0
 
     assert RECONSTRUCTED_HISTORY_FORMAT_PROMPT in captured_task["system_prompt"]
-    assert (
-        captured_task["config"]["arguments"]["context_strategy"]
-        == "reconstructed_history"
-    )
+    assert captured_task["config"]["arguments"]["planner"] == "codex_lento"
+    assert captured_task["config"]["arguments"]["policy_mode"] == "code"
     assert captured_task["config"]["arguments"]["codex_sandbox"] == "read-only"
 
 

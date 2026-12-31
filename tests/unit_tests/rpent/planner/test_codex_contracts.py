@@ -207,7 +207,9 @@ def test_trace_root_is_scoped_to_each_captured_solve(
         monkeypatch.setattr(codex_module, "_CodexSession", session_factory)
     import_trace = codex_capture.import_codex_trace
 
-    def import_after_cleanup(state: EnvState, root: Path) -> dict[str, Any]:
+    def import_after_cleanup(
+        state: EnvState, root: Path, *, backend: str = "codex"
+    ) -> dict[str, Any]:
         assert state.get_task().status == "running"
         assert FakeMcpServer.instances[-1].stopped
         assert toolkit.cancel_calls > 0
@@ -217,7 +219,7 @@ def test_trace_root_is_scoped_to_each_captured_solve(
             )
         else:
             assert FakeCodex.instances[-1].closed
-        return import_trace(state, root)
+        return import_trace(state, root, backend=backend)
 
     importer = Mock(side_effect=import_after_cleanup)
     monkeypatch.setattr(codex_capture, "import_codex_trace", importer)
@@ -282,7 +284,9 @@ def test_exit_closes_session_before_trace_import(
     import_trace = codex_capture.import_codex_trace
     cleanup = []
 
-    def import_after_cleanup(state: EnvState, root: Path) -> dict[str, Any]:
+    def import_after_cleanup(
+        state: EnvState, root: Path, *, backend: str = "codex"
+    ) -> dict[str, Any]:
         cleanup.append(
             (
                 session.close.await_count,
@@ -291,7 +295,7 @@ def test_exit_closes_session_before_trace_import(
                 state.get_task().status,
             )
         )
-        return import_trace(state, root)
+        return import_trace(state, root, backend=backend)
 
     importer = Mock(side_effect=import_after_cleanup)
     monkeypatch.setattr(codex_capture, "import_codex_trace", importer)
@@ -1317,12 +1321,12 @@ def test_timeout_interrupts_and_drains_turn_before_closing(
     toolkit = FakeToolkit(state)
     import_trace = codex_capture.import_codex_trace
 
-    def import_after_cleanup(state, root):
+    def import_after_cleanup(state, root, *, backend: str = "codex"):
         assert FakeCodex.instances[0].closed
         assert FakeMcpServer.instances[0].stopped
         assert toolkit.cancel_calls == 1
         events.append("import")
-        return import_trace(state, root)
+        return import_trace(state, root, backend=backend)
 
     monkeypatch.setattr(codex_capture, "import_codex_trace", import_after_cleanup)
     result = make_planner(tmp_path, RecordingSink(), timeout_s=0.05).solve(
