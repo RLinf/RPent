@@ -25,7 +25,7 @@ Check the supported action models, planners, tasks, and hardware before installi
 
    .. grid-item-card:: Hardware
 
-      Linux, Python 3.12; an EGL-capable GPU, or CPU rendering with OSMesa.
+      Linux (EGL GPU or CPU OSMesa) or macOS (``MUJOCO_GL=cgl``), Python 3.12.
 
 Tasks
 ~~~~~
@@ -190,7 +190,7 @@ Troubleshooting
 
 Check ``env_server.log`` in the output directory first when ``rpent`` started the environment.
 
-- **The environment fails to start on a machine without an EGL-capable GPU.** Install the OSMesa libraries and run ``export MUJOCO_GL=osmesa`` before ``rpent``; RPent keeps the backend you set.
+- **The environment fails to start without an EGL-capable GPU (or on macOS).** On Linux, install the OSMesa libraries and run ``export MUJOCO_GL=osmesa`` before ``rpent``; on macOS, run ``export MUJOCO_GL=cgl``. RPent keeps the backend you set.
 - **The renderer uses the wrong GPU.** Pass ``--env-cuda-device 0`` with the physical GPU ordinal; it overrides ``--cuda-device``. If ``MUJOCO_EGL_DEVICE_ID`` is already set in the environment, it takes precedence and both options are ignored.
 - **A run with** ``--env-endpoint`` **fails to connect.** Start the server with the same ``--task``, ``--seed``, ``--camera``, and ``--max-episode-steps`` as the run.
 - **A run with** ``--am-endpoint`` **fails before the environment starts.** The worker did not answer within 30 seconds or reported an incompatible embodiment, action space, camera, state schema, or joint target history; see WAM Worker Requirements above.

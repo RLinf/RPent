@@ -11,13 +11,7 @@
 子命令
 ------
 
-通过 ``rpent install --robot <名称>``\ （或 ``--tool flywheel``）安装到默认路径后，未激活其他虚拟环境时，全局启动器运行 ``rpent run``、``rpent check-llm``、``rpent memory`` 与 ``rpent flywheel`` 会自动选中对应的默认环境（如当前激活了无关的 ``VIRTUAL_ENV``，请先 ``deactivate`` 或显式传入 ``--venv``）；``rpent doctor --robot <名称>`` 则始终直接检查 ``.rpent/venvs/robot-<名称>``。若需指向自定义目录且不手动激活，将 ``--venv <目录>`` 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory`` 或 ``rpent flywheel`` 之后：
-
-.. code-block:: bash
-
-   rpent run --robot metaworld --task reach-v3 --planner api --model openai:gpt-5.5
-   rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
-   rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
+``rpent`` 将环境管理（``install``、``list``、``check``、``doctor``）、任务运行（``run``）和常用工具（``check-llm``、``memory``、``flywheel``）统一在同一入口下。
 
 .. list-table::
    :header-rows: 1
@@ -39,6 +33,22 @@
      - 校验、合并或重建本地任务记忆索引（见 :doc:`memory`）。
    * - ``rpent flywheel``
      - 导出采集轨迹用于 VLA 或 VLM 训练（见 :doc:`flywheel`）。
+
+.. dropdown:: 环境选择与 ``--venv``
+
+   ``rpent`` 按以下优先级选择目标虚拟环境：
+
+   1. 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory`` 或 ``rpent flywheel`` 之后的显式 ``--venv <目录>`` 参数。
+   2. 当前已激活的虚拟环境（``VIRTUAL_ENV``）。
+   3. 仓库 ``.rpent/venvs/`` 下匹配的默认环境：``rpent run --robot <名称>`` 匹配 ``robot-<名称>``\ （或唯一包含该机器人的组合环境），``rpent flywheel`` 匹配 ``tool-flywheel``，``rpent check-llm`` 选用包含规划器依赖的环境，``rpent memory`` 选用任一已安装的默认环境。
+
+   ``rpent doctor --robot <名称>`` 始终直接检查 ``robot-<名称>`` 对应的默认环境，不受当前已激活虚拟环境影响。若多个组合默认环境同时包含同一组件，请传入 ``--venv <目录>`` 指定目标环境。
+
+   .. code-block:: bash
+
+      rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
+      rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
+      rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
 
 常用参数
 ------------

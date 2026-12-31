@@ -25,7 +25,7 @@ MetaWorld
 
    .. grid-item-card:: 硬件
 
-      Linux、Python 3.12；支持 EGL 的 GPU，或用 OSMesa 在 CPU 上渲染。
+      Linux（支持 EGL 的 GPU 或 CPU OSMesa）或 macOS（``MUJOCO_GL=cgl``），Python 3.12。
 
 任务
 ~~~~
@@ -187,7 +187,7 @@ MetaWorld 训练的 worker 需要由你自行启动和关闭；RPent 不附带�
 
 如果是 ``rpent`` 启动的环境服务，先查看输出目录中的 ``env_server.log``。
 
-- **没有支持 EGL 的 GPU，环境服务无法启动。** 安装 OSMesa 库，并在运行 ``rpent`` 前执行 ``export MUJOCO_GL=osmesa``；RPent 会沿用你设置的后端。
+- **没有支持 EGL 的 GPU（或在 macOS 上），环境服务无法启动。** Linux 下安装 OSMesa 库并在运行 ``rpent`` 前执行 ``export MUJOCO_GL=osmesa``；macOS 下执行 ``export MUJOCO_GL=cgl``。RPent 会沿用你设置的后端。
 - **渲染用错了 GPU。** 用 ``--env-cuda-device 0`` 指定物理 GPU 序号，它会覆盖 ``--cuda-device``。如果环境变量中已设置 ``MUJOCO_EGL_DEVICE_ID``，以它为准，这两个参数都不生效。
 - **使用** ``--env-endpoint`` **时连接失败。** 启动环境服务时使用与本次运行相同的 ``--task``、``--seed``、``--camera`` 和 ``--max-episode-steps``。
 - **使用** ``--am-endpoint`` **时，环境服务启动前就报错。** worker 在 30 秒内没有响应，或报告的 embodiment、动作空间、相机、状态 schema 或关节目标历史不兼容；见上方“WAM worker 要求”。

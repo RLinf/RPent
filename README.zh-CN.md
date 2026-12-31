@@ -160,7 +160,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 ## 快速开始
 
-从 **MetaWorld** 开始体验（无需下载仿真资产或 VLA 模型权重；只需 [uv](https://docs.astral.sh/uv/getting-started/installation/)、一个 LLM API Key，以及渲染后端：Linux 下使用支持 EGL 的 GPU 或 `MUJOCO_GL=osmesa`，macOS 下设置 `MUJOCO_GL=cgl`）：
+从 **MetaWorld** 开始体验（无需下载仿真资产或 VLA 模型权重；只需 [uv](https://docs.astral.sh/uv/getting-started/installation/)、LLM API Key，以及支持 EGL 的 GPU 或下方对应的渲染后端）：
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
@@ -168,12 +168,13 @@ uv tool install ./cli
 rpent install --robot metaworld
 
 export OPENAI_API_KEY=sk-xxx
+# 无支持 EGL 的 GPU 时：Linux 下执行 export MUJOCO_GL=osmesa，macOS 下执行 export MUJOCO_GL=cgl
 rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
 ```
 
-运行结果与回合录像保存在 `runs/metaworld-button-press-topdown-v3_s0-<时间戳>/` 下（`result.json` 与 `videos/episode_0000.mp4`）。追加 `--tui` 进入终端交互，追加 `--dashboard` 启动 Web 面板，国内网络在 `rpent install` 后加 `--use-mirror`。
+运行结果与回合录像保存在 `runs/metaworld-button-press-topdown-v3_s0-<时间戳>/` 下（`result.json` 与 `videos/episode_0000.mp4`）。追加 `--tui` 进入终端交互，将 `--task button-press-topdown-v3` 替换为 `--dashboard` 启动 Dashboard（随后用 `/rpent-task button-press-topdown-v3 0` 领取任务），国内网络在 `rpent install` 后加 `--use-mirror`。
 
-其他仿真环境（如 LIBERO-PRO、RoboCasa365、RoboTwin）、规划器及全部组件的配置见[安装指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)与[快速开始](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/quickstart.html)。
+其他仿真环境（如 LIBERO-PRO、RoboCasa365、RoboTwin）、规划器及组件配置见[安装指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)；包含资源下载与模型权重的 LIBERO-PRO 完整上手流程见[快速开始](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/quickstart.html)。
 
 ## 社区采用
 

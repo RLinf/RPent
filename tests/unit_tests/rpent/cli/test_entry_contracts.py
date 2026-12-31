@@ -784,3 +784,95 @@ def test_entry_auto_discovers_default_venvs_for_utility_subcommands(
 
     assert entry.main(["flywheel", "--vlm"], repo_root=tmp_path) == 0
     assert reexecs[-1] == (flywheel_venv.resolve(), ["flywheel", "--vlm"])
+
+
+def test_entry_discovers_composed_default_venvs_and_uses_planner_fingerprint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    import json
+
+    from rpent.install import installer
+
+    reexecs: list[tuple[Path, list[str]]] = []
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv(entry._REEXEC_ENV, raising=False)
+    monkeypatch.setattr(
+        entry,
+        "_reexec_in_venv",
+        lambda venv, args, *, repo_root=None: (reexecs.append((venv, list(args))), 0)[
+            1
+        ],
+    )
+
+    # Model-only venv with explicit uses_planner=False is skipped by check-llm even if
+    # a stale pydantic_ai directory exists, whereas uses_planner=True is selected without
+    # sniffing site-packages.
+    non_planner = installer.default_venv(tmp_path, ["model-openpi"])
+    (non_planner / "bin").mkdir(parents=True)
+    (non_planner / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (non_planner / "lib" / "python3.12" / "site-packages" / "pydantic_ai").mkdir(
+        parents=True
+    )
+    (non_planner / "rpent-install.json").write_text(
+        json.dumps({"targets": ["model-openpi"], "uses_planner": False}),
+        encoding="utf-8",
+    )
+
+    composed = installer.default_venv(tmp_path, ["infra-dev", "robot-metaworld"])
+    (composed / "bin").mkdir(parents=True)
+    (composed / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (composed / "rpent-install.json").write_text(
+        json.dumps(
+            {
+                "targets": ["infra-dev", "robot-metaworld"],
+                "uses_planner": True,
+                "components": {"infra-dev": {}, "robot-metaworld": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert entry.main(["check-llm", "--planner", "api"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == composed.resolve()
+
+    # A unique composed default venv containing robot-metaworld is discovered by `run`
+    # and by legacy direct flags.
+    assert entry.main(["run", "--robot", "metaworld"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == composed.resolve()
+    assert entry.main(["--robot", "metaworld"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == composed.resolve()
+
+    # A second composed default venv containing robot-metaworld makes selection ambiguous.
+    composed_other = installer.default_venv(
+        tmp_path, ["robot-metaworld", "tool-flywheel"]
+    )
+    (composed_other / "bin").mkdir(parents=True)
+    (composed_other / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (composed_other / "rpent-install.json").write_text(
+        json.dumps(
+            {
+                "targets": ["robot-metaworld", "tool-flywheel"],
+                "uses_planner": True,
+                "components": {"robot-metaworld": {}, "tool-flywheel": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert entry.main(["run", "--robot", "metaworld"], repo_root=tmp_path) == 2
+    err = capsys.readouterr().err
+    assert "multiple default environments contain 'robot-metaworld'" in err
+    assert "--venv <dir>" in err
+
+    assert entry.main(["--robot", "metaworld"], repo_root=tmp_path) == 2
+    assert (
+        "multiple default environments contain 'robot-metaworld'"
+        in capsys.readouterr().err
+    )
+
+    # Installing the exact `robot-metaworld` default venv breaks the tie in its favor.
+    exact = installer.default_venv(tmp_path, ["robot-metaworld"])
+    (exact / "bin").mkdir(parents=True)
+    (exact / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    assert entry.main(["run", "--robot", "metaworld"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == exact.resolve()

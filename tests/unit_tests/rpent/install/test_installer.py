@@ -125,6 +125,7 @@ def test_install_preserves_overlays_on_rerun_and_forwards_index_and_torch_backen
         verbose=False,
     )
     assert fp["targets"] == ["infra-a"]
+    assert fp["uses_planner"] is False
     pip_cmds = [c for c in commands if c[0][:3] == ["uv", "pip", "install"]]
     assert len(pip_cmds) == 2
     for pip_cmd, pip_env in pip_cmds:
@@ -292,6 +293,7 @@ def test_install_force_accepts_existing_empty_directory(tmp_path, monkeypatch):
         ["infra-a"], root=repo, venv=empty, force=True, verbose=False
     )
     assert fp["targets"] == ["infra-a"]
+    assert fp["uses_planner"] is False
     assert (empty / "pyvenv.cfg").is_file()
     assert not list(tmp_path.glob(".*.replaced-*"))
 
@@ -407,6 +409,7 @@ def test_install_rejects_foreign_unrunnable_or_invalid_venv_and_accepts_base_onl
     monkeypatch.setattr(installer, "run_command", fake_run)
     fp = installer.install(["infra-a"], root=repo, venv=bare, verbose=False)
     assert fp["targets"] == ["infra-a"]
+    assert fp["uses_planner"] is False
 
 
 def test_install_dry_run_and_default_venv_path(tmp_path, monkeypatch, capsys):
@@ -657,6 +660,7 @@ def test_install_rejects_broken_venv_without_python_and_preserves_directory(
         ["infra-a"], root=repo, venv=broken, force=True, verbose=False
     )
     assert fp["targets"] == ["infra-a"]
+    assert fp["uses_planner"] is False
     assert not marker.exists()
 
 
@@ -796,6 +800,7 @@ def test_install_and_doctor_downgrade_pip_check_when_overrides_declared(
     assert not ran_hard_check
     assert venv.is_dir()
     assert fp["targets"] == ["infra-a"]
+    assert fp["uses_planner"] is False
     assert "override-induced mismatches" in capsys.readouterr().err
 
     checks = installer.check_installation(venv, root=repo)
@@ -1319,3 +1324,68 @@ def test_cli_doctor_supports_default_robot_venv(
         err = capsys.readouterr().err
         assert "unknown robot component" in err
         assert "robot-demo" in err
+
+
+def test_cli_doctor_discovers_composed_default_robot_venv_and_reports_ambiguity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from rpent.cli import install as install_cli
+
+    repo = _write_repo(tmp_path / "repo")
+    (repo / "robots/demo").mkdir(parents=True)
+    (repo / "robots/demo/component.toml").write_text(
+        'schema = 2\nname = "robot-demo"\nprobe = "json"\nplanner = true\ndependencies = []\n',
+        encoding="utf-8",
+    )
+
+    seen_venvs: list[Path] = []
+    monkeypatch.setattr(
+        install_cli,
+        "check_installation",
+        lambda venv, *, root=None: (
+            seen_venvs.append(Path(venv)),
+            [installer.Check("ok", "targets: infra-a, robot-demo")],
+        )[1],
+    )
+
+    composed_a = installer.default_venv(repo, ["infra-a", "robot-demo"])
+    _fake_venv(composed_a)
+    installer.write_fingerprint(
+        composed_a,
+        {
+            "targets": ["infra-a", "robot-demo"],
+            "uses_planner": True,
+            "python": "3.12.0",
+        },
+    )
+
+    # Without an exact robot-demo venv, doctor finds the unique composed default venv.
+    assert install_cli.main(["--root", str(repo), "doctor", "--robot", "demo"]) == 0
+    assert seen_venvs[-1] == composed_a
+
+    # A second composed default venv containing robot-demo triggers a clear ambiguity error.
+    composed_b = installer.default_venv(repo, ["infra-b", "robot-demo"])
+    _fake_venv(composed_b)
+    installer.write_fingerprint(
+        composed_b,
+        {
+            "targets": ["infra-b", "robot-demo"],
+            "uses_planner": True,
+            "python": "3.12.0",
+        },
+    )
+
+    assert install_cli.main(["--root", str(repo), "doctor", "--robot", "demo"]) == 1
+    err = capsys.readouterr().err
+    assert "multiple default environments contain 'robot-demo'" in err
+    assert "--venv <dir>" in err
+
+    # Exact `.rpent/venvs/robot-demo` takes precedence over composed default venvs.
+    exact = installer.default_venv(repo, ["robot-demo"])
+    _fake_venv(exact)
+    installer.write_fingerprint(
+        exact,
+        {"targets": ["robot-demo"], "uses_planner": True, "python": "3.12.0"},
+    )
+    assert install_cli.main(["--root", str(repo), "doctor", "--robot", "demo"]) == 0
+    assert seen_venvs[-1] == exact

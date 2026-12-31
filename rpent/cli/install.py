@@ -21,7 +21,11 @@ import os
 import sys
 from pathlib import Path
 
-from rpent.cli.checkout import CheckoutNotFoundError, resolve_checkout
+from rpent.cli.checkout import (
+    CheckoutNotFoundError,
+    find_default_component_venvs,
+    resolve_checkout,
+)
 from rpent.install.errors import InstallConfigError, InstallError
 from rpent.install.installer import (
     FAIL,
@@ -337,7 +341,17 @@ def command_doctor(args: argparse.Namespace) -> int:
             raise InstallConfigError(
                 f"unknown robot component {target!r}; known robots: {known}"
             )
-        venv = default_venv(args.root, [target])
+        matches = find_default_component_venvs(args.root, target)
+        if len(matches) == 1:
+            venv = matches[0]
+        elif len(matches) > 1:
+            found = ", ".join(str(path) for path in matches)
+            raise InstallConfigError(
+                f"multiple default environments contain {target!r}: {found}; "
+                "pass --venv <dir> to select one"
+            )
+        else:
+            venv = default_venv(args.root, [target])
     else:
         venv = args.venv or current_venv()
     if venv is None:

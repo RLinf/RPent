@@ -160,7 +160,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 
 ## Quick Start
 
-Start with **MetaWorld** (no simulator assets or VLA checkpoints required; needs [uv](https://docs.astral.sh/uv/getting-started/installation/), an LLM API key, and an EGL-capable GPU or `MUJOCO_GL=osmesa` on Linux, or `MUJOCO_GL=cgl` on macOS):
+Start with **MetaWorld** (no simulator assets or VLA checkpoints required; needs [uv](https://docs.astral.sh/uv/getting-started/installation/), an LLM API key, and an EGL-capable GPU, or software/macOS rendering below):
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
@@ -168,12 +168,13 @@ uv tool install ./cli
 rpent install --robot metaworld
 
 export OPENAI_API_KEY=sk-xxx
+# Without an EGL-capable GPU: export MUJOCO_GL=osmesa (Linux) or export MUJOCO_GL=cgl (macOS)
 rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
 ```
 
-Results and the episode video are saved under `runs/metaworld-button-press-topdown-v3_s0-<timestamp>/` (`result.json` and `videos/episode_0000.mp4`). Add `--tui` for terminal interaction, `--dashboard` for the web UI, or `--use-mirror` on `rpent install` for China mirrors.
+Results and the episode video are saved under `runs/metaworld-button-press-topdown-v3_s0-<timestamp>/` (`result.json` and `videos/episode_0000.mp4`). Add `--tui` for terminal interaction, replace `--task button-press-topdown-v3` with `--dashboard` for the Dashboard (then claim a task with `/rpent-task button-press-topdown-v3 0`), or pass `--use-mirror` to `rpent install` for China mirrors.
 
-For other simulators (such as LIBERO-PRO, RoboCasa365, and RoboTwin), planners, and component setups, see the [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html) and [Quick Start](https://rpent.readthedocs.io/en/latest/rst_source/get_started/quickstart.html).
+For other simulators (such as LIBERO-PRO, RoboCasa365, and RoboTwin), planners, and component setups, see the [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html). For a full LIBERO-PRO walkthrough with assets and checkpoints, see the [Quick Start](https://rpent.readthedocs.io/en/latest/rst_source/get_started/quickstart.html).
 
 ## Adoption
 

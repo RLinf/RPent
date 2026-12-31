@@ -6,27 +6,28 @@
 环境要求
 --------
 
-- Linux ``x86_64`` 与 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_。
+- Linux ``x86_64``\ （用于 GPU 仿真环境与 VLA 服务；MetaWorld 也可在 macOS 上通过 ``export MUJOCO_GL=cgl`` 运行）与 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_。
 - Python 3.10–3.12。``rpent install`` 会选择目标组件共同支持的最新小版本，并由 ``uv`` 自动安装。
-- NVIDIA GPU 及驱动，需兼容所选组件的 PyTorch 构建。
+- 兼容所选组件 PyTorch 构建的 NVIDIA GPU 及驱动（仅运行 CPU 版 MetaWorld 或开发工具环境时无需 GPU）。
 
 安装环境
 --------
 
-克隆仓库后，先全局安装一次 ``rpent`` 启动器（使 ``rpent`` 在创建任意 ``.venv-*`` 之前即可使用），再创建并激活机器人环境：
+克隆仓库，安装一次 ``rpent`` 启动器，再安装目标机器人环境：
 
 .. code-block:: bash
 
    git clone https://github.com/RLinf/RPent rpent && cd rpent
    uv tool install ./cli
-   rpent install --robot libero --venv .venv-libero
-   source .venv-libero/bin/activate
+   rpent install --robot libero
 
-省略 ``--venv`` 时，环境会安装到仓库内的 ``.rpent/venvs/robot-<名称>``。未激活其他虚拟环境时，全局启动器运行 ``rpent run --robot <名称>`` 会自动选用该默认环境；``rpent doctor --robot <名称>`` 则始终直接检查 ``.rpent/venvs/robot-<名称>``。若要不激活直接指定自定义目录，可传入 ``--venv``：``rpent run --venv .venv-libero --robot libero ...``。
+默认情况下，``rpent install`` 会将单机器人虚拟环境创建在 ``.rpent/venvs/robot-<名称>``\ （组合安装多个组件时为 ``.rpent/venvs/<组件名以 + 连接>``）。运行 ``rpent run --robot <名称>`` 时会自动选用该环境，无需手动激活。
+
+如需安装到自定义路径，传入 ``--venv <目录>``\ （例如 ``rpent install --robot libero --venv .venv-libero``），之后激活该环境（``source .venv-libero/bin/activate``）或在 ``rpent run`` 中传入 ``--venv .venv-libero`` 即可。
 
 .. note::
 
-   未安装 ``rpent`` 启动器时，可用 ``bash requirements/install.sh`` 执行相同的 ``install``、``list``、``check`` 和 ``doctor`` 命令（例如 ``bash requirements/install.sh install --robot libero --venv .venv-libero``）。
+   未安装 ``rpent`` 启动器时，可用 ``bash requirements/install.sh`` 执行相同的 ``install``、``list``、``check`` 和 ``doctor`` 命令（例如 ``bash requirements/install.sh install --robot libero``）。
 
 常用安装选项：
 
@@ -41,8 +42,7 @@
 
 .. code-block:: bash
 
-   rpent install --robot libero --venv .venv-libero \
-     --use-mirror --torch-backend cu126
+   rpent install --robot libero --use-mirror --torch-backend cu126
 
 如需自定义 PyPI 镜像，可传入 ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple``，或在安装前设置 ``UV_DEFAULT_INDEX`` / ``UV_INDEX_URL``；PyTorch 后端也可通过 ``UV_TORCH_BACKEND`` 配置。
 
@@ -59,37 +59,37 @@
      - 安装命令
      - Python 与对应指南
    * - LIBERO / LIBERO-PRO
-     - ``rpent install --robot libero --venv .venv-libero``
+     - ``rpent install --robot libero``
      - 3.12 · :doc:`../simulators/libero`
    * - LIBERO-plus
-     - ``rpent install --robot libero_plus --venv .venv-libero-plus``
+     - ``rpent install --robot libero_plus``
      - 3.12 · :doc:`../simulators/libero`
    * - RoboCasa365
-     - ``rpent install --robot robocasa --venv .venv-robocasa``
+     - ``rpent install --robot robocasa``
      - 3.10 · :doc:`../simulators/robocasa`
    * - RoboTwin
-     - ``rpent install --robot robotwin --venv .venv-robotwin``
+     - ``rpent install --robot robotwin``
      - 3.11 · :doc:`../simulators/robotwin`
    * - MetaWorld
-     - ``rpent install --robot metaworld --venv .venv-metaworld``
+     - ``rpent install --robot metaworld``
      - 3.12 · :doc:`../simulators/metaworld`
    * - RoboLab
-     - ``rpent install --robot robolab --venv .venv-robolab-policy``
+     - ``rpent install --robot robolab``
      - 3.11 · :doc:`../simulators/robolab`
    * - RoboDojo
-     - ``rpent install --robot robodojo --venv .venv-robodojo``
+     - ``rpent install --robot robodojo``
      - 3.11 · :doc:`../simulators/robodojo`
    * - EFE（宿主机调试）
-     - ``rpent install --robot efe --venv .venv-efe``
+     - ``rpent install --robot efe``
      - 3.12 · :doc:`../simulators/efe`\ （Harbor Trial 使用 ``$EFE_ROOT/.venv``）
    * - 单臂 Franka
-     - ``rpent install --robot franka --venv .venv-franka-real``
+     - ``rpent install --robot franka``
      - 3.12 · :doc:`../real_world_robots/franka`
    * - 双臂 Franka
-     - ``rpent install --robot dual_franka --venv .venv-dual-franka-real``
+     - ``rpent install --robot dual_franka``
      - 3.12 · :doc:`../real_world_robots/dual_franka`
    * - YAM（控制机）
-     - ``rpent install --robot yam --venv .venv-yam-real``
+     - ``rpent install --robot yam``
      - 3.11 · :doc:`../real_world_robots/yam`
 
 .. dropdown:: 独立模型服务与开发环境
@@ -122,12 +122,12 @@
 环境检查
 --------
 
-运行 ``rpent doctor`` 检查已安装的虚拟环境是否与清单一致、依赖是否完整，以及各组件能否正常导入（默认环境传入 ``--robot <名称>``，自定义路径传入 ``--venv <目录>``）：
+运行 ``rpent doctor`` 检查已安装的虚拟环境是否与清单一致、依赖是否完整，以及各组件能否正常导入。检查仓库默认环境（含包含该机器人的组合环境）传入 ``--robot <名称>``，检查自定义路径传入 ``--venv <目录>``：
 
 .. code-block:: bash
 
+   rpent doctor --robot libero
    rpent doctor --venv .venv-libero
-   rpent doctor --robot metaworld
 
 .. dropdown:: 诊断输出说明与 ``--fingerprint``
 
@@ -195,7 +195,7 @@
 
 .. dropdown:: 环境复用、额外安装包与 Wheel 范围
 
-   - **默认路径**：省略 ``--venv`` 时，环境创建在源码目录的 ``.rpent/venvs/<组件名以 + 连接>`` 下。
+   - **默认路径**：省略 ``--venv`` 时，环境创建在源码目录的 ``.rpent/venvs/<组件名以 + 连接>`` 下（单机器人组件为 ``.rpent/venvs/robot-<名称>``）。
    - **复用与额外安装包**：对相同组件集合重复执行 ``rpent install`` 会在原环境中原地更新依赖，并保留用户额外安装的包（如 ``modelscope``、``pre-commit`` 或可编辑安装的 RLinf）。需要彻底重建时传入 ``--force``；若重建失败，安装器会自动恢复原有环境。
    - **外部管理的虚拟环境**：``rpent install`` 不会覆盖非空普通目录；对其他工具创建的已有虚拟环境，未传 ``--force`` 时也会拒绝写入。若环境由外部工具维护，只运行服务的主机（如 :doc:`../real_world_robots/yam` 中的推理机）请执行 ``uv pip install -e .``；还需运行 ``rpent`` CLI 的环境（如 :doc:`../simulators/efe` 中的 Harbor）请执行 ``uv pip install -e ".[planner]"``。
    - **PyPI wheel 与源码目录**：``pip install rpent`` 只包含核心运行时（``rpent[planner]`` 额外包含规划器适配器与 Dashboard），不含机器人集成、仿真环境与模型组件。运行机器人请在源码目录中用 ``rpent install`` 创建环境。
@@ -218,7 +218,7 @@
 .. code-block:: bash
 
    # 方式一：以 copy 模式重建环境
-   UV_LINK_MODE=copy rpent install --robot libero --venv .venv-libero --force
+   UV_LINK_MODE=copy rpent install --robot libero --force
 
    # 方式二：仅将对应包以 copy 模式写入虚拟环境
    uv pip install --link-mode copy --reinstall-package <包名> --no-deps "<依赖行>"
@@ -233,4 +233,4 @@
   .. code-block:: bash
 
      GITHUB_PREFIX=https://<你的-github-代理>/ \
-     rpent install --robot libero --venv .venv-libero --use-mirror
+     rpent install --robot libero --use-mirror
