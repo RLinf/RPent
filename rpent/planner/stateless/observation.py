@@ -27,7 +27,7 @@ from rpent.planner.context.types import (
 )
 from rpent.session import EnvState
 from rpent.tools.base import ToolResult
-from rpent.tools.observation import (
+from rpent.tools.media import (
     MAX_IMAGE_BYTES,
     MAX_IMAGES,
     CameraMetadata,

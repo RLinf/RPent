@@ -69,7 +69,7 @@ MetaWorld
    * - 项目
      - 说明
    * - 观测
-     - ``view_env_state`` 返回最新的 480 x 480 RGB 图像、末端位置、夹爪开度、任务指令、仿真步数 ``steps``、快照编号 ``step``，以及回合是否已结束。``back_project`` 从已记录的深度图读取世界坐标。物体和目标的坐标不提供给规划器。
+     - ``view_env_state`` 返回最新的 480 x 480 RGB 图像、末端位置、夹爪开度、任务指令、回合累计仿真步数 ``episode_steps``、快照编号 ``step``，以及 ``terminated`` / ``truncated`` 状态标志。``back_project`` 从已记录的深度图读取世界坐标。物体和目标的坐标不提供给规划器。
    * - 动作
      - ``move_to`` 把末端移向世界坐标 XYZ 目标，``set_gripper`` 原地开合夹爪，手腕朝向固定。传入 ``--am-endpoint`` 后，``wam_act`` 执行外部 WAM worker 预测的动作片段。
    * - 奖励与成功判定
@@ -79,9 +79,9 @@ MetaWorld
 
 .. dropdown:: 运动与反投影细节
 
-   ``move_to(target_xyz, gripper, max_steps=50)`` 闭环修正末端 XYZ 位置，动作按 MetaWorld 原生缩放逐轴限制为每步 0.01 米。每次调用最多 100 步；结果里的 ``motion_result`` 给出 ``reached``、``distance_m`` 和本次执行步数。工具结果包含观测时，顶层的 ``steps`` 是回合累计仿真步数，``motion_result.steps`` 只计本次调用。末端距目标不到 5 毫米、回合结束或达到 ``max_steps`` 时停止。运动不做避障。
+   ``move_to(target_xyz, gripper=None, max_steps=50)`` 闭环修正末端 XYZ 位置，动作按 MetaWorld 原生缩放逐轴限制为每步 0.01 米。默认 50 步、单次最多 100 步；结果里的 ``tool_result`` 给出 ``reached``、``distance_m``、本次执行步数 ``steps`` 与 ``stop_reason``。工具结果包含观测时，顶层的 ``episode_steps`` 是回合累计仿真步数，``tool_result.steps`` 只计本次调用。末端距目标不到 5 毫米、运动停滞、回合结束或达到 ``max_steps`` 时停止。运动不做避障。
 
-   夹爪参数只在实际执行的仿真步上生效：+1 闭合，-1 张开。如果末端已在目标 5 毫米以内，``move_to`` 执行 0 步，夹爪保持不变。原地开合夹爪用 ``set_gripper(gripper, steps=10)``，每次最多 20 步。
+   夹爪参数使用归一化 ``[0.0, 1.0]``\ （``0.0`` 闭合，``1.0`` 张开），省略 ``gripper`` 则保持当前夹持力。即使末端已在目标 5 毫米以内，只要显式传入 ``gripper``，``move_to`` 仍会原地驱动夹爪。单独开合夹爪可用 ``set_gripper(gripper, steps=10)``，每次最多 50 步。
 
    原生成功容差可能宽于 5 毫米，所以回合可能在 ``move_to`` 返回 ``reached`` 前就已成功并结束。
 

@@ -24,11 +24,12 @@ import pytest
 
 from components.sim.metaworld.config import validate
 from components.sim.metaworld.env_server import MetaWorldEnvFacade
+from robots.metaworld.adapter import MetaWorldAdapter, build_metaworld_toolkit
 from robots.metaworld.geometry import geometry_observation
-from robots.metaworld.toolkit import MetaWorldToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.tools import ToolResult
+from rpent.tools.robot import MotionToolProvider
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -86,7 +87,7 @@ def test_projection_honors_camera_axes_and_world_rotation():
     ],
 )
 def test_projection_rejects_invalid_pixels_and_depth(row, col, depth):
-    from components.tools.rgbd.observation import ImageSelection
+    from rpent.tools.perception import ImageSelection
 
     if (row, col) != (0, 0):
         with pytest.raises(ValueError):
@@ -158,9 +159,8 @@ def test_budget_and_success_stop_subsequent_actions():
         env.step([0, 0, 0, 0])
 
 
-def toolkit():
-    tk = MetaWorldToolkit.__new__(MetaWorldToolkit)
-    tk.obs = {
+def adapter_harness():
+    obs = {
         "eef_position": np.zeros(3),
         "gripper_opening": 1.0,
         "terminated": False,
@@ -168,62 +168,104 @@ def toolkit():
     }
 
     def step(action):
-        tk.obs = {
-            **tk.obs,
-            "eef_position": tk.obs["eef_position"] + np.array(action[:3]) * 0.01,
-        }
-        return tk.obs, 0.0, False, False, {}
+        obs["eef_position"] = obs["eef_position"] + np.array(action[:3]) * 0.01
+        return obs, 0.0, False, False, {}
 
-    tk.env = SimpleNamespace(step=Mock(side_effect=step))
-    tk.raise_if_cancelled = Mock()
-    return tk
+    env = SimpleNamespace(
+        last_obs=obs,
+        get_obs=lambda: obs,
+        step=Mock(side_effect=step),
+        is_success=lambda: False,
+    )
+    check_cancelled = Mock()
+    adapter = MetaWorldAdapter(env=env, check_cancelled=check_cancelled)
+    motion = MotionToolProvider(
+        arm=adapter, gripper=adapter, check_cancelled=check_cancelled
+    )
+    return adapter, motion, env, check_cancelled
 
 
 def test_motion_respects_budget_and_preserves_gripper_command():
-    tk = toolkit()
-    result = tk.move_to([0.2, 0, 0], gripper=-1, max_steps=3).data
+    adapter, motion, env, _ = adapter_harness()
+    # Normalized gripper=1.0 (open) maps to MetaWorld -1.0; gripper=None holds last effort.
+    result = motion.move_to([0.2, 0, 0], gripper=1.0, max_steps=3).data
     assert result["steps"] == 3
     assert not result["reached"]
-    assert tk.env.step.call_count == 3
-    for call in tk.env.step.call_args_list:
-        assert call.args[0] == [1, 0, 0, -1]
+    assert env.step.call_count == 3
+    for call in env.step.call_args_list:
+        assert call.args[0] == [1.0, 0.0, 0.0, -1.0]
+
+    # Holding grip (gripper=None) after closing (gripper=0.0 -> +1.0) preserves clamping force.
+    motion.set_gripper(gripper=0.0, steps=1)
+    env.step.reset_mock()
+    motion.move_to([0.2, 0, 0], gripper=None, max_steps=2)
+    for call in env.step.call_args_list:
+        assert call.args[0][3] == 1.0
 
 
 def test_motion_stops_on_episode_end_and_on_cancellation():
-    tk = toolkit()
-    tk.env.step.side_effect = lambda action: (
-        {**tk.obs, "truncated": True},
+    adapter, motion, env, _ = adapter_harness()
+    env.step.side_effect = lambda action: (
+        {**adapter.obs, "truncated": True},
         0,
         False,
         True,
         {},
     )
-    assert tk.move_to([0.2, 0, 0], 1, 50).data["steps"] == 1
-    tk = toolkit()
-    tk.raise_if_cancelled.side_effect = ToolCancelled("cancelled")
+    assert motion.move_to([0.2, 0, 0], gripper=0.0, max_steps=50).data["steps"] == 1
+    _, motion, env, check_cancelled = adapter_harness()
+    check_cancelled.side_effect = ToolCancelled("cancelled")
     with pytest.raises(ToolCancelled):
-        tk.move_to([0.2, 0, 0], 1, 50)
-    tk.env.step.assert_not_called()
+        motion.move_to([0.2, 0, 0], gripper=0.0, max_steps=50)
+    env.step.assert_not_called()
 
 
 @pytest.mark.parametrize(
     "target,gripper,budget",
     [
-        ([0, 0], 0, 1),
-        ([float("inf"), 0, 0], 0, 1),
-        ([0, 0, 0], 2, 1),
-        ([0, 0, 0], 0, 101),
+        ([0, 0], 0.5, 1),
+        ([float("inf"), 0, 0], 0.5, 1),
+        ([0, 0, 0], 2.0, 1),
+        ([0, 0, 0], -0.1, 1),
+        ([0, 0, 0], 0.5, 201),
     ],
 )
-def test_bad_motion_input_cannot_act(target, gripper, budget):
-    tk = toolkit()
-    with pytest.raises(ValueError):
-        tk.move_to(target, gripper, budget)
-    tk.env.step.assert_not_called()
+def test_bad_motion_input_cannot_act(tmp_path, target, gripper, budget):
+    _, _, env, _ = adapter_harness()
+    obs = {
+        "eef_position": np.zeros(3),
+        "gripper_opening": 1.0,
+        "terminated": False,
+        "truncated": False,
+        "instruction": "reach",
+        "steps": 0,
+        "rgb": np.zeros((3, 3, 3), dtype=np.uint8),
+        "depth": np.ones((3, 3)),
+        "camera": {
+            "clip_range": [0.01, 100],
+            "intrinsics": np.eye(3).tolist(),
+            "position_world": [0, 0, 0],
+            "rotation_world_from_camera": np.eye(3).tolist(),
+        },
+    }
+    env.last_obs = obs
+    env.get_obs = lambda: obs
+    tk = build_metaworld_toolkit(
+        runtime_kwargs={"env_client": env},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        in_memory=True,
+    )
+    res = tk.execute_tool(
+        "move_to", {"target_xyz": target, "gripper": gripper, "max_steps": budget}
+    )
+    assert res.is_error
+    env.step.assert_not_called()
+    tk.close()
 
 
 def test_native_dispatch_keeps_images_motion_and_readonly_state(tmp_path):
-    env = toolkit().env
+    _, _, env, _ = adapter_harness()
     obs = {
         "eef_position": np.zeros(3),
         "gripper_opening": 1.0,
@@ -248,7 +290,7 @@ def test_native_dispatch_keeps_images_motion_and_readonly_state(tmp_path):
     env.last_obs = obs
     env.get_obs = lambda: obs
     env.step.side_effect = step
-    tk = MetaWorldToolkit(
+    tk = build_metaworld_toolkit(
         runtime_kwargs={"env_client": env},
         dashboard_events=NullDashboardEventSink(),
         memory=MemoryManager(tmp_path / "memory"),
@@ -260,6 +302,7 @@ def test_native_dispatch_keeps_images_motion_and_readonly_state(tmp_path):
     assert read.images[0].startswith(b"\x89PNG")
     assert "_image_bytes" not in read.data
     assert "camera" not in read.data
+    assert "success" not in read.data
     assert json.loads(read.to_text())["eef_position"] == [0.0, 0.0, 0.0]
     projected = tk.execute_tool(
         "back_project",
@@ -271,15 +314,15 @@ def test_native_dispatch_keeps_images_motion_and_readonly_state(tmp_path):
     assert projected.data["samples_xyz"][0] == [0, 0, -1]
     assert tk.state.latest_record() is initial
 
-    invalid = tk.execute_tool("set_gripper", {"gripper": -1, "steps": 21})
+    invalid = tk.execute_tool("set_gripper", {"gripper": 1.0, "steps": 51})
     assert invalid.is_error
     env.step.assert_not_called()
     assert tk.state.latest_record() is initial
 
-    moved = tk.execute_tool("set_gripper", {"gripper": -1, "steps": 2})
+    moved = tk.execute_tool("set_gripper", {"gripper": 1.0, "steps": 2})
     assert not moved.is_error
-    assert moved.data["motion_result"]["steps"] == 2
-    assert moved.data["steps"] == 2
+    assert moved.data["tool_result"]["steps"] == 2
+    assert moved.data["episode_steps"] == 2
     assert moved.data["step"] == 1
     projection = tk.execute_tool(
         "back_project",
@@ -297,13 +340,51 @@ def test_native_dispatch_keeps_images_motion_and_readonly_state(tmp_path):
     finished = tk.execute_tool("finish", {"status": "stuck", "summary": "test"})
     assert finished.data["_finish"]
     assert tk.state.latest_record() is record
+    tk.close()
+
+
+def test_in_memory_rollout_mode_exposes_initial_observation_and_status(tmp_path):
+    _, _, env, _ = adapter_harness()
+    obs = {
+        "eef_position": np.zeros(3),
+        "gripper_opening": 1.0,
+        "terminated": False,
+        "truncated": False,
+        "success": True,
+        "instruction": "reach the goal",
+        "steps": 0,
+        "rgb": np.zeros((3, 3, 3), dtype=np.uint8),
+        "depth": np.ones((3, 3)),
+        "camera": {
+            "clip_range": [0.01, 100],
+            "intrinsics": np.eye(3).tolist(),
+            "position_world": [0, 0, 0],
+            "rotation_world_from_camera": np.eye(3).tolist(),
+        },
+    }
+    env.last_obs = obs
+    env.get_obs = lambda: obs
+    env.is_success = lambda: True
+    tk = build_metaworld_toolkit(
+        runtime_kwargs={"env_client": env},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        in_memory=True,
+    )
+    assert tk.optional_state is None
+    init_obs = tk.initial_observation()
+    assert init_obs is not None
+    assert "success" not in init_obs.data
+    assert tk.episode_status()["success"] is True
+    assert tk.solved() is True
+    tk.close()
 
 
 def test_get_toolkit_skips_memory_when_use_memory_is_false(tmp_path):
     from robots.metaworld.robot_spec import get_toolkit
     from rpent.robots.robot_spec import RunConfig
 
-    env = toolkit().env
+    _, _, env, _ = adapter_harness()
     obs = {
         "eef_position": np.zeros(3),
         "gripper_opening": 1.0,

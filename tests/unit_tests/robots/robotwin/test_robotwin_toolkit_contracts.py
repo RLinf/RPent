@@ -231,11 +231,16 @@ def test_toolkit_constructs_and_captures_an_initial_observation(
         model.reset.assert_not_called()
         expected, common = EXPECTED_TOOLS, COMMON_TOOLS
     assert _tool_names(robot_toolkit) == expected
-    assert _readonly_names(robot_toolkit) == common | {
+    assert _readonly_names(robot_toolkit) == (common - {"write_text_file"}) | {
         "view_env_state",
         "sample_world_xyz",
         "query_world_map",
     }
+    write_decl = robot_toolkit.get_tool("write_text_file")
+    assert write_decl is not None
+    assert write_decl.readonly is False
+    assert write_decl.lock_group == "workspace"
+    assert write_decl.observation_mode == "none"
     assert len(dumped) == 1
     assert dumped[0]["log"] == {
         "command": {"action": "reset"},

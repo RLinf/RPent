@@ -19,11 +19,10 @@ Read the current image and instruction before moving. Use {{tool_prefix}}back_pr
 pixels to locate surfaces in world meters. World x points right, y forward, z up.
 The arm has a fixed downward orientation. {{tool_prefix}}move_to targets the reported end-effector
 position; it is not collision-aware. Approach objects from above and use small
-motions near contact. Gripper +1 closes and -1 opens; explicitly choose the gripper
-for every motion. Use short movement budgets and inspect images after contact.
+motions near contact. Gripper uses normalized [0.0, 1.0] (0.0 closes, 1.0 opens);
+omit gripper to hold the current grasp. Use short movement budgets and inspect images after contact.
 The native task tolerance may end an episode before {{tool_prefix}}move_to reaches its stricter
-position tolerance. A zero-step move does not actuate the gripper; use {{tool_prefix}}set_gripper
-for in-place opening or closing.
+position tolerance. Use {{tool_prefix}}set_gripper for in-place gripper opening or closing.
 Do not read simulator internals, object/goal coordinates, native expert policies,
 or evaluation results from files or other channels. No episode resets are exposed.
 If {{tool_prefix}}wam_act is available, it executes bounded model chunks for the task instruction.

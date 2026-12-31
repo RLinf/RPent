@@ -92,3 +92,9 @@ class LocalPointAgent:
             image_size=result.image_size,
             answer=result.answer,
         )
+
+    def close(self) -> None:
+        """Close the underlying visual grounder backend when it exposes ``close()``."""
+        close_fn = getattr(self._backend, "close", None)
+        if callable(close_fn):
+            close_fn()

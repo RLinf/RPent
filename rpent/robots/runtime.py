@@ -24,9 +24,10 @@ the dashboard UI stays in sync with the actual processes.
 from __future__ import annotations
 
 from argparse import Namespace
-from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from rpent.components.env.client import BaseEnvClient
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import RuntimeComponentSpec
 from rpent.utils.daemon import ProcessDaemon
@@ -34,6 +35,32 @@ from rpent.utils.rpc import wait_for_ready
 
 if TYPE_CHECKING:
     from rpent.utils.rpc import RpcClient
+
+
+@runtime_checkable
+class _ClosableClient(Protocol):
+    def close(self) -> None: ...
+
+
+def close_runtime_clients(runtime_kwargs: Mapping[str, Any]) -> list[str]:
+    """Close closable non-env client sessions produced by ``init_runtime`` in reverse order.
+
+    Skips :class:`~rpent.components.env.client.BaseEnvClient` instances because
+    environment server shutdown is owned by ``ProcessDaemon.stop()``, never by
+    client teardown on a potentially borrowed ``--env-endpoint`` (e.g. RoboDojo).
+    """
+    errors: list[str] = []
+    seen_ids: set[int] = set()
+    for name, value in reversed(list(runtime_kwargs.items())):
+        if value is None or id(value) in seen_ids or isinstance(value, BaseEnvClient):
+            continue
+        if isinstance(value, _ClosableClient):
+            seen_ids.add(id(value))
+            try:
+                value.close()
+            except Exception as exc:
+                errors.append(f"{name}: {type(exc).__name__}: {exc}")
+    return errors
 
 
 def select_runtime_components(

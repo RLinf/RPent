@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Helpers for encoding image payloads and inferring MIME media types."""
+"""Helpers for encoding/decoding image payloads and inferring MIME media types."""
 
 from __future__ import annotations
 
@@ -72,6 +72,80 @@ def read_image_shape(data: bytes) -> tuple[int, int] | None:
             return image.height, image.width
     except (OSError, ValueError, Image.DecompressionBombError):
         return None
+
+
+def encode_png_bytes(image: np.ndarray, *, compress_level: int = 1) -> bytes:
+    """Encode a NumPy image array as PNG bytes without eager imaging imports."""
+    import imageio.v2 as imageio
+    import numpy as np
+
+    if not isinstance(image, np.ndarray):
+        raise TypeError(
+            f"Expected a NumPy array to encode as PNG, got {type(image).__name__}"
+        )
+    buffer = io.BytesIO()
+    imageio.imwrite(buffer, image, format="png", compress_level=compress_level)
+    return buffer.getvalue()
+
+
+def decode_rgb_png(data: bytes | bytearray | memoryview) -> np.ndarray:
+    """Decode PNG bytes into a contiguous ``[H, W, 3]`` ``uint8`` RGB array.
+
+    Non-PNG payloads are rejected before decoding. Boolean masks scale to
+    ``{0, 255}``, ``uint16`` rasters downscale by ``>> 8``, and 1/2/3/4-channel
+    images normalize to 3-channel RGB.
+
+    Args:
+        data: Raw PNG bytes.
+
+    Returns:
+        Contiguous ``uint8`` RGB array with shape ``[H, W, 3]``.
+
+    Raises:
+        TypeError: When ``data`` is not a bytes-like object.
+        ValueError: When ``data`` is not a valid PNG or has an unsupported dtype/shape.
+    """
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError(f"Expected bytes-like PNG payload, got {type(data).__name__}")
+    raw = bytes(data)
+    if png_shape(raw) is None:
+        raise ValueError("Expected PNG image bytes with a valid IHDR header")
+
+    import imageio.v2 as imageio
+    import numpy as np
+
+    try:
+        decoded = np.asarray(imageio.imread(io.BytesIO(raw), format="png"))
+    except Exception as exc:
+        raise ValueError(f"Failed to decode PNG bytes: {exc}") from exc
+
+    if decoded.dtype == np.bool_:
+        scaled = decoded.astype(np.uint8) * np.uint8(255)
+    elif decoded.dtype == np.uint16:
+        scaled = (decoded >> 8).astype(np.uint8)
+    elif decoded.dtype == np.uint8:
+        scaled = decoded
+    else:
+        raise ValueError(
+            f"Unsupported PNG pixel dtype {decoded.dtype}; expected bool, uint8, or uint16"
+        )
+
+    if scaled.ndim == 2:
+        rgb = np.repeat(scaled[..., None], 3, axis=-1)
+    elif scaled.ndim == 3 and scaled.shape[2] == 1:
+        rgb = np.repeat(scaled, 3, axis=-1)
+    elif scaled.ndim == 3 and scaled.shape[2] == 2:
+        rgb = np.repeat(scaled[..., :1], 3, axis=-1)
+    elif scaled.ndim == 3 and scaled.shape[2] == 3:
+        rgb = scaled
+    elif scaled.ndim == 3 and scaled.shape[2] == 4:
+        rgb = scaled[..., :3]
+    else:
+        raise ValueError(
+            f"Unsupported PNG raster shape {scaled.shape}; expected [H, W] or [H, W, 1..4]"
+        )
+
+    return np.ascontiguousarray(rgb, dtype=np.uint8)
 
 
 def encode_image_bytes(

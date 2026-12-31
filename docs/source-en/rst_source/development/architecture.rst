@@ -118,7 +118,7 @@ checkout environment recorded in ``rpent-install.json``.
      spatial/        # Pure geometry, orientation, and projection math (stdlib + NumPy only)
      dashboard/      # Web UI and event delivery
      robots/         # Discovery, descriptors, runtime components
-     tools/          # ToolSpec, Toolkit, validation, and shared tool behavior
+     tools/          # ToolSpec, Toolkit, MCP bridge, and standard robot/perception tools
      memory/         # Memory permissions, merge, and indexing
      evaluation/     # Evaluation result support
      utils/          # Logging, config, RPC transport, and shared helpers
