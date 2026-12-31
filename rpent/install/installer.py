@@ -578,6 +578,7 @@ def install(
         )
         fingerprint = {
             "targets": list(resolution.targets),
+            "uses_planner": resolution.uses_planner,
             "python": _python_version(python),
             "platform": runtime_platform(),
             "components": {

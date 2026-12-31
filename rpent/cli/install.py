@@ -21,12 +21,17 @@ import os
 import sys
 from pathlib import Path
 
-from rpent.cli.checkout import CheckoutNotFoundError, resolve_checkout
+from rpent.cli.checkout import (
+    CheckoutNotFoundError,
+    find_default_component_venvs,
+    resolve_checkout,
+)
 from rpent.install.errors import InstallConfigError, InstallError
 from rpent.install.installer import (
     FAIL,
     check_installation,
     current_venv,
+    default_venv,
     find_uv,
     inspect_installation,
     install,
@@ -314,9 +319,46 @@ def command_install(args: argparse.Namespace) -> int:
 
 def command_doctor(args: argparse.Namespace) -> int:
     """Diagnose the active or selected virtualenv."""
-    venv = args.venv or current_venv()
+    if args.venv is not None and args.robot is not None:
+        print("--venv and --robot cannot be combined", file=sys.stderr)
+        return 2
+    if args.robot is not None:
+        raw_robot = args.robot.strip()
+        if not raw_robot:
+            raise InstallConfigError("--robot requires a component name")
+        for other_kind in _KINDS:
+            if other_kind != "robot" and raw_robot.startswith(prefix(other_kind)):
+                raise InstallConfigError(
+                    f"{raw_robot!r} is a {other_kind} component; "
+                    "pass --venv <dir> to diagnose non-robot environments"
+                )
+        target = _normalize_target("robot", raw_robot)
+        catalog = discover(args.root)
+        if target not in catalog.components:
+            known = ", ".join(
+                sorted(n for n, c in catalog.components.items() if c.kind == "robot")
+            )
+            raise InstallConfigError(
+                f"unknown robot component {target!r}; known robots: {known}"
+            )
+        matches = find_default_component_venvs(args.root, target)
+        if len(matches) == 1:
+            venv = matches[0]
+        elif len(matches) > 1:
+            found = ", ".join(str(path) for path in matches)
+            raise InstallConfigError(
+                f"multiple default environments contain {target!r}: {found}; "
+                "pass --venv <dir> to select one"
+            )
+        else:
+            venv = default_venv(args.root, [target])
+    else:
+        venv = args.venv or current_venv()
     if venv is None:
-        print("no active virtualenv; activate one or pass --venv", file=sys.stderr)
+        print(
+            "no active virtualenv; activate one, pass --venv, or pass --robot",
+            file=sys.stderr,
+        )
         return 2
     if args.fingerprint:
         report = inspect_installation(venv)
@@ -409,6 +451,13 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = subcommands.add_parser("doctor", help="diagnose an installed virtualenv")
     doctor.add_argument("--venv", type=Path)
     doctor.add_argument(
+        "--robot",
+        dest="robot",
+        default=None,
+        metavar="NAME",
+        help="diagnose the default virtualenv for a robot component (e.g. libero)",
+    )
+    doctor.add_argument(
         "--fingerprint",
         action="store_true",
         help="print the stored installation fingerprint",
@@ -421,7 +470,9 @@ def main(argv: list[str] | None = None) -> int:
     """Run ``rpent`` environment commands and return a process exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    needs_checkout = not (args.command == "doctor" and args.fingerprint)
+    needs_checkout = not (
+        args.command == "doctor" and args.fingerprint and args.robot is None
+    )
     if needs_checkout:
         try:
             resolved = resolve_checkout(args.root, package_file=Path(__file__))

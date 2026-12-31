@@ -160,70 +160,21 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 
 ## Quick Start
 
-**1. Install an isolated RPent environment (LIBERO-PRO example).**
+Start with **MetaWorld** (no simulator assets or VLA checkpoints required; needs [uv](https://docs.astral.sh/uv/getting-started/installation/), an LLM API key, and an EGL-capable GPU or OSMesa on Linux):
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
-uv tool install ./cli      # install the zero-dependency rpent-cli launcher (or: pip install ./cli)
-rpent install --robot libero --venv .venv-libero
-source .venv-libero/bin/activate
+uv tool install ./cli
+rpent install --robot metaworld
+
+export OPENAI_API_KEY=sk-xxx
+# Without an EGL-capable GPU: export MUJOCO_GL=osmesa
+rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
 ```
 
-> 💡 Need China mirrors? Add `--use-mirror` to `rpent install`. Without `rpent-cli`, run `bash requirements/install.sh --robot libero --venv .venv-libero` directly.
+Results and the episode video are saved under `runs/metaworld-button-press-topdown-v3_s0-<timestamp>/` (`result.json` and `videos/episode_0000.mp4`). Add `--tui` for terminal interaction, replace `--task button-press-topdown-v3` with `--dashboard` for the Dashboard (then claim a task with `/rpent-task button-press-topdown-v3 0`), or pass `--use-mirror` to `rpent install` for China mirrors.
 
-Other simulators and real-robot stacks install into dedicated environments the same way; see the [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html) for all component targets and diagnostics.
-
-**2. Download the LIBERO-PRO simulator assets.**
-
-```bash
-liberopro-download-assets --skip-existing
-```
-
-> 💡 Slow connection to Hugging Face? Download through the mirror: `HF_ENDPOINT=https://hf-mirror.com liberopro-download-assets --skip-existing`.
-
-**3. Configure keys and checkpoints, then run a task.**
-
-```bash
-export ANTHROPIC_API_KEY=sk-xxx
-
-# VLA checkpoint: https://huggingface.co/RLinf/RLinf-Pi05-LIBERO-130-fullshot-SFT
-hf download RLinf/RLinf-Pi05-LIBERO-130-fullshot-SFT \
-  --exclude optimizer.pt \
-  --local-dir ./checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT
-export PI05_CHECKPOINT_PATH=$PWD/checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT
-
-# SAM 3.0 checkpoint: https://modelscope.cn/models/facebook/sam3
-uv pip install -U modelscope
-modelscope download --model facebook/sam3 sam3.pt --local_dir ./checkpoints/sam3
-export SAM3_CHECKPOINT_PATH=$PWD/checkpoints/sam3/sam3.pt
-
-# Run libero_object_swap, task 2, seed 0 with Claude Code:
-rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
-  --env-cuda-device 0 --am-cuda-device 0 --sam3-cuda-device 0 \
-  --planner claude_code --model claude-opus-4-8
-```
-
-See [Planner Configuration](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html) for `api`, `codex`, `gemini_cli`, and `opencode`, and [LIBERO Exploration](https://rpent.readthedocs.io/en/latest/rst_source/simulators/libero.html#libero-exploration) for memory-guided workflows.
-
-### Interactive CLI Mode
-
-Pass `--tui` (`-t`) with `claude_code`, `codex`, `gemini_cli`, or `opencode` for interactive terminal control (edit or submit the pre-filled prompt at `you>`, queue follow-ups, or steer mid-run with `/interrupt [message]`; requires a TTY; the `api` planner provides a native interactive CLI):
-
-```bash
-rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
-  --planner claude_code --model claude-opus-4-8 --tui
-```
-
-### Live Dashboard
-
-Pass `--dashboard` to launch the local web monitor streaming agent reasoning, camera views, and the action timeline (start tasks with `/rpent-task <suite> <task> <seed>`; add `--dashboard-language zh-cn` for the Chinese UI):
-
-```bash
-rpent --robot libero --dashboard --dashboard-language zh-cn \
-  --planner claude_code --model claude-opus-4-8
-```
-
-See the [Command-Line Reference](https://rpent.readthedocs.io/en/latest/rst_source/guides/cli.html) and full [RPent Documentation](https://rpent.readthedocs.io/en/latest/) for more details.
+For other simulators (such as LIBERO-PRO, RoboCasa365, and RoboTwin), planners, and component setups, see the [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html). For a full LIBERO-PRO walkthrough with assets and checkpoints, see the [Quick Start](https://rpent.readthedocs.io/en/latest/rst_source/get_started/quickstart.html).
 
 ## Adoption
 

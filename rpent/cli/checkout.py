@@ -21,10 +21,16 @@ virtual environment exists.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
+
+# Mirrors rpent.install.installer.{STATE_DIR,FINGERPRINT_NAME} without importing installer deps.
+DEFAULT_VENV_DIR = Path(".rpent") / "venvs"
+FINGERPRINT_NAME = "rpent-install.json"
 
 
 class CheckoutNotFoundError(ValueError):
@@ -116,3 +122,64 @@ def exec_process(cmd: Sequence[str], *, env: dict[str, str] | None = None) -> in
         except KeyboardInterrupt:
             # Wait for the foreground child to finish its own teardown on Ctrl+C.
             continue
+
+
+def venv_python(venv: Path) -> Path:
+    """Return the Python executable inside ``venv``."""
+    unix = venv / "bin" / "python"
+    if unix.exists():
+        return unix
+    return venv / "Scripts" / "python.exe"
+
+
+def read_venv_fingerprint(venv: Path) -> dict[str, Any] | None:
+    """Return ``venv``'s ``rpent-install.json`` dict, or ``None`` if unreadable."""
+    fingerprint = venv / FINGERPRINT_NAME
+    if not fingerprint.is_file():
+        return None
+    try:
+        data = json.loads(fingerprint.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def fingerprint_has_component(fingerprint: Mapping[str, Any], component: str) -> bool:
+    """Return whether ``fingerprint`` records ``component`` as a target or closure member."""
+    targets = fingerprint.get("targets")
+    components = fingerprint.get("components")
+    return (isinstance(targets, list) and component in targets) or (
+        isinstance(components, dict) and component in components
+    )
+
+
+def installed_default_venvs(repo_root: Path) -> list[Path]:
+    """Return installed default checkout virtualenvs, prioritizing ``robot-*``."""
+    venvs_root = repo_root / DEFAULT_VENV_DIR
+    if not venvs_root.is_dir():
+        return []
+    candidates = [
+        entry
+        for entry in venvs_root.iterdir()
+        if entry.is_dir() and venv_python(entry).exists()
+    ]
+    candidates.sort(key=lambda p: (0 if p.name.startswith("robot-") else 1, p.name))
+    return candidates
+
+
+def find_default_component_venvs(repo_root: Path, component: str) -> list[Path]:
+    """Return matching default checkout virtualenvs for ``component``.
+
+    Prefers the exact ``.rpent/venvs/<component>`` directory when installed;
+    otherwise returns every composed default virtualenv whose installation
+    fingerprint records ``component``.
+    """
+    direct = repo_root / DEFAULT_VENV_DIR / component
+    if venv_python(direct).exists():
+        return [direct]
+    matches: list[Path] = []
+    for candidate in installed_default_venvs(repo_root):
+        fp = read_venv_fingerprint(candidate)
+        if fp is not None and fingerprint_has_component(fp, component):
+            matches.append(candidate)
+    return matches
