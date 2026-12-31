@@ -153,13 +153,15 @@ def test_wam_configuration_and_toolkit_use_local_memory(tmp_path, monkeypatch, b
         )
         assert "wam_act" in prompt and "pi0_pick" not in prompt
     monkeypatch.setattr(
-        toolkit, "LiberoToolkit", lambda **kwargs: SimpleNamespace(**kwargs)
+        toolkit,
+        "LiberoToolkit",
+        lambda **kwargs: SimpleNamespace(**kwargs, save_episode_video=lambda: None),
     )
-    instance = robot_spec.get_toolkit(
+    instance = robot_spec.open_session(
         runtime_kwargs={},
         dashboard_events=NullDashboardEventSink(),
         config=config,
-    )
+    ).toolkit
     assert isinstance(instance.memory, MemoryManager)
     assert instance.memory.root == Path(config.prompt_vars["memory_dir"]).resolve()
     args.memory_dir = str(tmp_path / "custom-memory")
@@ -196,7 +198,7 @@ def test_no_am_runtime_starts_only_environment_and_sam3(tmp_path, monkeypatch, b
 
     started = []
 
-    def spawn(daemons, events, component, starter):
+    def spawn(daemons, events, component, starter, *, clients=None):
         started.append(component)
         return None, object()
 
@@ -214,25 +216,25 @@ def test_toolkit_factory_configures_memory_access_by_mode(
 
     def fake_toolkit(**kwargs: Any) -> SimpleNamespace:
         captured.append(kwargs)
-        return SimpleNamespace(**kwargs)
+        return SimpleNamespace(**kwargs, save_episode_video=lambda: None)
 
     monkeypatch.setattr(toolkit, "LiberoToolkit", fake_toolkit)
     memory_dir = tmp_path / "libero-memory"
     config = _run_config(memory_dir)
 
-    evaluation = robot_spec.get_toolkit(
+    evaluation = robot_spec.open_session(
         runtime_kwargs={"env": "evaluation"},
         dashboard_events=NullDashboardEventSink(),
         config=config,
-    )
-    exploration = robot_spec.get_toolkit(
+    ).toolkit
+    exploration = robot_spec.open_session(
         runtime_kwargs={"env": "exploration"},
         dashboard_events=NullDashboardEventSink(),
         config=config,
         mode="exploration",
         attempts_per_session=2,
         state_output_dir=tmp_path / "state",
-    )
+    ).toolkit
 
     assert evaluation.memory.root == memory_dir.resolve()
     assert exploration.memory.root == memory_dir.resolve()
@@ -411,7 +413,7 @@ def test_generic_tools_and_geometry_are_opt_in(
         assert "env_calibration.md" not in prompt
         assert "{{" not in prompt
 
-        tk = robot_spec.get_toolkit(
+        tk = robot_spec.open_session(
             config=config,
             runtime_kwargs={
                 "env": object(),
@@ -420,7 +422,7 @@ def test_generic_tools_and_geometry_are_opt_in(
             },
             dashboard_events=NullDashboardEventSink(),
             state_output_dir=tmp_path / "state",
-        )
+        ).toolkit
         schemas = {tool.name: tool.args_schema for tool in tk.list_tools()}
         examples = re.findall(
             r"\b(back_project|segment|geometry)\((\{.*?\})\)", prompt, re.S

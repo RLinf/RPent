@@ -43,8 +43,9 @@ from rpent.planner.api_loop import _HarnessToolkit
 from rpent.planner.claude_code import _build_rpent_server
 from rpent.planner.gemini_cli import _write_settings as write_gemini_settings
 from rpent.planner.utils.http_mcp_server import HttpMcpServer, mcp_result
-from rpent.robots.base import get_toolkit
+from rpent.robots.base import open_robot_session
 from rpent.robots.robot_spec import RunConfig
+from rpent.robots.session import RobotSession
 from rpent.session import EnvState, StepRecord
 from rpent.tools.base import MAX_TOOL_TEXT_BYTES, ToolResult, tool
 from rpent.tools.mcp_tools import (
@@ -483,7 +484,7 @@ def test_missing_tool_or_unknown_server_raises_clear_error(tmp_path: Path) -> No
             toolkit.add_mcp_tools((), tools={"lab": ["ping"]})
 
 
-def test_get_toolkit_auto_registers_run_config_mcp_servers(
+def test_open_robot_session_auto_registers_run_config_mcp_servers(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     tools = [
@@ -500,7 +501,7 @@ def test_get_toolkit_auto_registers_run_config_mcp_servers(
 
     with _running_mcp_server(tools, handle) as (url, _):
         fake_robot = SimpleNamespace(
-            get_toolkit=lambda **kwargs: _RecordingToolkit(tmp_path)
+            open_session=lambda **kwargs: RobotSession(_RecordingToolkit(tmp_path))
         )
         monkeypatch.setattr("rpent.robots.base._resolve_robot", lambda name: fake_robot)
         config = RunConfig(
@@ -510,9 +511,10 @@ def test_get_toolkit_auto_registers_run_config_mcp_servers(
             task_desc={},
             mcp_servers=(McpServerSpec(name="sensor", url=url),),
         )
-        tk = get_toolkit("fake", config=config)
-        assert "sensor__read_temp" in {t.name for t in tk.list_tools()}
-        assert tk.execute_tool("sensor__read_temp", {}).data == {"text": "23.5 C"}
+        with open_robot_session("fake", config=config) as session:
+            tk = session.toolkit
+            assert "sensor__read_temp" in {t.name for t in tk.list_tools()}
+            assert tk.execute_tool("sensor__read_temp", {}).data == {"text": "23.5 C"}
 
 
 def test_external_mcp_tools_work_across_all_online_planner_adapters(
@@ -804,7 +806,7 @@ def test_list_remote_tools_honors_per_server_timeout_s(
         assert [t.name for t in discovered] == ["tool_0", "tool_1", "tool_2"]
 
 
-def test_get_toolkit_closes_toolkit_when_mcp_registration_fails(
+def test_open_robot_session_closes_session_when_mcp_registration_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     tools = [
@@ -817,18 +819,6 @@ def test_get_toolkit_closes_toolkit_when_mcp_registration_fails(
         del name, arguments, headers
         return types.CallToolResult(content=[types.TextContent(type="text", text="ok")])
 
-    class _ClosableToolkit(_RecordingToolkit):
-        def __init__(self, root: Path, *, fail_close: bool = False) -> None:
-            super().__init__(root)
-            self.closed = False
-            self._fail_close = fail_close
-
-        def close(self) -> None:
-            self.closed = True
-            super().close()
-            if self._fail_close:
-                raise RuntimeError("close failed")
-
     with _running_mcp_server(tools, handle) as (url, _):
         config = RunConfig(
             recipe_tag="run",
@@ -838,25 +828,30 @@ def test_get_toolkit_closes_toolkit_when_mcp_registration_fails(
             mcp_servers=(McpServerSpec(name="lab", url=url, tools=("missing",)),),
         )
 
-        # Normal failure path closes the constructed toolkit before re-raising.
-        tk_ok = _ClosableToolkit(tmp_path / "ok")
+        # Normal failure path closes the constructed session before re-raising.
+        session_ok = RobotSession(_RecordingToolkit(tmp_path / "ok"))
         monkeypatch.setattr(
             "rpent.robots.base._resolve_robot",
-            lambda name: SimpleNamespace(get_toolkit=lambda **kwargs: tk_ok),
+            lambda name: SimpleNamespace(open_session=lambda **kwargs: session_ok),
         )
         with pytest.raises(ValueError, match="did not expose tool\\(s\\).*missing"):
-            get_toolkit("fake", config=config)
-        assert tk_ok.closed is True
+            open_robot_session("fake", config=config)
+        assert session_ok.closed is True
 
         # Secondary cleanup failure must not mask the original MCP error.
-        tk_bad = _ClosableToolkit(tmp_path / "bad", fail_close=True)
+        session_bad = RobotSession(_RecordingToolkit(tmp_path / "bad"))
+
+        def _fail_cleanup() -> None:
+            raise RuntimeError("close failed")
+
+        session_bad.on_close("failing", _fail_cleanup)
         monkeypatch.setattr(
             "rpent.robots.base._resolve_robot",
-            lambda name: SimpleNamespace(get_toolkit=lambda **kwargs: tk_bad),
+            lambda name: SimpleNamespace(open_session=lambda **kwargs: session_bad),
         )
         with pytest.raises(ValueError, match="did not expose tool\\(s\\).*missing"):
-            get_toolkit("fake", config=config)
-        assert tk_bad.closed is True
+            open_robot_session("fake", config=config)
+        assert session_bad.closed is True
 
 
 def test_non_primitive_json_schema_enum_does_not_crash_registration(

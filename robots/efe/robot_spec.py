@@ -36,6 +36,7 @@ from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.session import RobotSession
 from rpent.utils.config import get_memory_dir, get_repo_root
 
 if TYPE_CHECKING:
@@ -60,7 +61,7 @@ def get_robot_spec() -> RobotSpec:
     )
 
 
-def get_toolkit(
+def open_session(
     *,
     runtime_kwargs: dict[str, Any],
     dashboard_events: DashboardEventSink,
@@ -69,8 +70,8 @@ def get_toolkit(
     attempts_per_session: int = 0,
     state_output_dir: Path | str | None = None,
     **_: Any,
-):
-    """Build the EFE toolkit over the connected service client."""
+) -> RobotSession:
+    """Open the EFE session over the connected service client."""
     from robots.efe.toolkit import EfeToolkit
 
     memory = None
@@ -80,13 +81,14 @@ def get_toolkit(
             memory_access="inbox_write" if mode == "exploration" else "read_only",
             inbox_cell_tag=config.recipe_tag if mode == "exploration" else None,
         )
-    return EfeToolkit(
+    toolkit = EfeToolkit(
         client=runtime_kwargs["client"],
         dashboard_events=dashboard_events,
         memory=memory,
         state_output_dir=state_output_dir or config.output_dir,
         enable_skills=config.prompt_vars["skills"],
     )
+    return RobotSession(toolkit, name="efe")
 
 
 def _prepare_prompt_vars(

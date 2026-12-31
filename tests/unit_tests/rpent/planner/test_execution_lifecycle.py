@@ -180,7 +180,7 @@ def test_cancellation_drains_capture_and_executor_queue_with_full_pool(
         finally:
             release.set()
             await asyncio.gather(*tasks, return_exceptions=True)
-            toolkit.close()
+            toolkit.stop_calls()
 
     loop = started = capturing = None
     asyncio.run(scenario())

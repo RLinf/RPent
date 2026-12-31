@@ -152,34 +152,46 @@ class ProcessDaemon:
                 env=self.subprocess_env,
                 cwd=self.cwd or get_repo_root(),
             )
-        except Exception:
+        except BaseException:
             self._log_f.close()
             self._log_f = None
             raise
         logger.info("%s spawned (pid=%s)", self.name, self._proc.pid)
 
     def stop(self, timeout: float = 15.0) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            # Closing the parent-watch pipe lets cooperative servers unwind
-            # their RPC/facade cleanup and exit with status 0.
-            if "--parent-watch" in self.cmd and self._proc.stdin is not None:
+        try:
+            if self._proc is not None and self._proc.poll() is None:
+                # Closing the parent-watch pipe lets cooperative servers unwind
+                # their RPC/facade cleanup and exit with status 0.
+                if "--parent-watch" in self.cmd and self._proc.stdin is not None:
+                    try:
+                        self._proc.stdin.close()
+                        self._proc.wait(timeout=timeout)
+                    except (BrokenPipeError, OSError, subprocess.TimeoutExpired):
+                        pass
+                if self._proc.poll() is None:
+                    self._proc.terminate()
+                    try:
+                        self._proc.wait(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        self._proc.kill()
+                        try:
+                            self._proc.wait(timeout=5.0)
+                        except subprocess.TimeoutExpired:
+                            logger.warning(
+                                "%s (pid=%s) survived SIGKILL",
+                                self.name,
+                                self._proc.pid,
+                            )
+        finally:
+            if self._proc is not None and self._proc.stdin is not None:
                 try:
                     self._proc.stdin.close()
-                    self._proc.wait(timeout=timeout)
-                except (BrokenPipeError, OSError, subprocess.TimeoutExpired):
+                except (OSError, ValueError):
                     pass
-            if self._proc.poll() is None:
-                self._proc.terminate()
+            if self._log_f is not None:
                 try:
-                    self._proc.wait(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    self._proc.kill()
-                    self._proc.wait()
-        if self._proc is not None and self._proc.stdin is not None:
-            self._proc.stdin.close()
-        if self._log_f is not None:
-            try:
-                self._log_f.close()
-            except Exception:
-                pass
-            self._log_f = None
+                    self._log_f.close()
+                except OSError:
+                    pass
+                self._log_f = None

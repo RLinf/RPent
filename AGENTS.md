@@ -54,7 +54,7 @@ python3 .agents/skills/docs/check.py
 - `rpent/tools/`, `rpent/code_policy/`, `rpent/spatial/`, and `rpent/memory/` – stateless `ToolSpec` declarations (`rpent/tools/base.py`), `Toolkit` container and scheduling/cancellation, Code as Policy sandbox runtime (`pydantic-monty`), pure math/projection transforms (`rpent/spatial/`, stdlib + NumPy only), and task memory sync and retrieval.
 - `rpent/robots/` and `rpent/components/` – robot discovery (`base.py`), `RobotSpec`/`RunConfig`/`PromptBundle`, shared daemon lifecycle (`runtime.py`), and shared Env/VLA/perception contracts and facades (`rpent/components/env/`, `rpent/components/models/`).
 - `rpent/cli/`, `rpent/dashboard/`, `rpent/evaluation/`, `rpent/install/`, `rpent/utils/` – CLI entry points, interactive Dashboard, run finalization, component installer (`component.toml` manifests, resolution, fingerprints), and 2-tier msgpack/JSON RPC, daemon, and logging helpers.
-- `robots/<name>/` – concrete robot integrations (discovered by `enumerate_robots()`), each owning its `component.toml` and exposing `get_robot_spec` and `get_toolkit` (plus manifest-only variants such as `robots/libero_plus/`).
+- `robots/<name>/` – concrete robot integrations (discovered by `enumerate_robots()`), each owning its `component.toml` and exposing `get_robot_spec` and `open_session` (plus manifest-only variants such as `robots/libero_plus/`).
 - `components/{sim,models,tools,infra}/<name>/` – installable simulator/model services (including manifest-only variants), tools (`flywheel`, `geometry`), and infrastructure environments (`rpent-install list` enumerates all components).
 - `rpent-install.sh`, `setup.py`, `MANIFEST.in`, `tests/` (`unit_tests/`, `e2e_tests/`, `tooling/`), and `docs/` (`source-en/`, `source-zh/`, `STYLE_GUIDE.md`).
 
@@ -76,7 +76,7 @@ Plug into an existing contract instead of adding robot- or planner-name branches
 
 | Component | Extension point | Guide |
 |---|---|---|
-| Robot / simulator | `robots/<robot>/` exposing `get_robot_spec()` (`RobotSpec`, `open_episode`, `supports_no_am`) and `get_toolkit()` (`Toolkit`) | `docs/source-en/rst_source/development/add_robot.rst` |
+| Robot / simulator | `robots/<robot>/` exposing `get_robot_spec()` (`RobotSpec`, `open_episode`, `supports_no_am`) and `open_session()` (`RobotSession`) | `docs/source-en/rst_source/development/add_robot.rst` |
 | Planner | `rpent/planner/` subclassing `Planner` | `docs/source-en/rst_source/development/add_planner.rst` |
 | Action model (VLA/WAM) | `BaseVLAClient`/`BaseVLAFacade` in `rpent/components/models/` | `docs/source-en/rst_source/development/add_action_model.rst` |
 | Primitive / tool | Stateless `ToolSpec` (`rpent/tools/base.py`) registered via `Toolkit.add_tool` (`rpent/tools/toolkit.py`) | `docs/source-en/rst_source/development/add_primitive.rst` |

@@ -132,7 +132,7 @@ class Model:
         started = time.monotonic()
         bridge = self.bridge
         env = None
-        toolkit = None
+        session = None
         capture = None
         result = None
         solve_error: BaseException | None = None
@@ -149,7 +149,7 @@ class Model:
                 ExternalEnvironment(bridge, self.motion.plan_arm_path),
                 expected_meta={"mode": "xpolicylab"},
             )
-            toolkit, solve = build_xpolicylab_session(
+            session, solve = build_xpolicylab_session(
                 config=self.cfg,
                 episode=self.context,
                 output=self.output,
@@ -160,10 +160,10 @@ class Model:
                 from rpent.session.planner_capture import start_planner_task
 
                 capture = start_planner_task(
-                    toolkit.state,
+                    session.toolkit.state,
                     instruction=instruction,
                     system_prompt=(self.output / "system_prompt.txt").read_text(),
-                    tools=toolkit.list_tools(),
+                    tools=session.toolkit.list_tools(),
                     config={
                         **self.context,
                         "planner": self.cfg["planner"],
@@ -222,8 +222,8 @@ class Model:
         finally:
             try:
                 try:
-                    if toolkit is not None:
-                        toolkit.close()
+                    if session is not None:
+                        session.close()
                 finally:
                     if env is not None:
                         env.close()

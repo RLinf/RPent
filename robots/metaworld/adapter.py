@@ -274,27 +274,23 @@ def build_metaworld_toolkit(
         image_delivery=image_delivery,
         hooks=observation,
     )
-    try:
-        adapter.bind_cancel(toolkit.raise_if_cancelled)
-        toolkit.mount(observation)
+    toolkit.mount(observation)
+    adapter.bind_cancel(toolkit.raise_if_cancelled)
+    toolkit.mount(
+        MotionToolProvider(
+            arm=adapter,
+            gripper=adapter,
+            check_cancelled=toolkit.raise_if_cancelled,
+        )
+    )
+    toolkit.mount(PerceptionToolProvider(store, segmenter=sam3, state=env_state))
+    if wam_client is not None:
         toolkit.mount(
-            MotionToolProvider(
-                arm=adapter,
-                gripper=adapter,
+            MetaWorldWamProvider(
+                adapter,
+                wam_client,
                 check_cancelled=toolkit.raise_if_cancelled,
             )
         )
-        toolkit.mount(PerceptionToolProvider(store, segmenter=sam3, state=env_state))
-        if wam_client is not None:
-            toolkit.mount(
-                MetaWorldWamProvider(
-                    adapter,
-                    wam_client,
-                    check_cancelled=toolkit.raise_if_cancelled,
-                )
-            )
-        toolkit.capture_initial_state()
-        return toolkit
-    except BaseException:
-        toolkit.close()
-        raise
+    toolkit.capture_initial_state()
+    return toolkit

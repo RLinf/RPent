@@ -20,6 +20,8 @@ import json
 import re
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -252,7 +254,7 @@ class DashboardState:
                 "exploration": self.operator_exploration,
             }
 
-    def _finish_operator_locked(self, verdict: str) -> None:
+    def _finish_operator_locked(self, verdict: str) -> HumanInTheLoopInput | None:
         if self._toolkit is None:
             raise ValueError("no matching active operator task")
         if not self._toolkit.request_direct_verdict(verdict):
@@ -261,32 +263,79 @@ class DashboardState:
         self._pending_task = None
         self._session_state = "switch_pending"
         self._accepting_input = False
-        self.operator.close()
+        operator, self.operator = self.operator, None
         self._interaction_changed_locked()
+        return operator
 
-    def bind_toolkit(self, toolkit: Toolkit) -> None:
-        """Expose a TaskRun Toolkit through the Dashboard primitive API."""
+    def bind_toolkit(
+        self, toolkit: Toolkit, *, operator: HumanInTheLoopInput | None = None
+    ) -> None:
+        """Expose a TaskRun Toolkit (and optional operator) through the Dashboard API."""
         with self._condition:
             if self._toolkit is not None and self._toolkit is not toolkit:
                 raise RuntimeError("a Dashboard Toolkit is already bound")
-            self._toolkit = toolkit
+            stale = self.operator if self.operator is not operator else None
+            self._toolkit, self.operator = toolkit, operator
             self._projection_changed_locked()
+        if stale is not None:
+            try:
+                stale.close()
+            except BaseException:
+                self.unbind_toolkit(toolkit)
+                raise
 
     def unbind_toolkit(self, toolkit: Toolkit) -> None:
         """Stop new calls, cancel the active operation, and drain this Toolkit."""
         toolkit_key = id(toolkit)
+        operator, op_err = None, None
         with self._condition:
             if self._toolkit is toolkit:
-                self._toolkit = None
-                if self.operator is not None:
-                    self.operator.close()
-                    self.operator = None
+                self._toolkit, self.operator_exploration = None, False
+                operator, self.operator = self.operator, None
                 self._projection_changed_locked()
-        toolkit.cancel_active_and_wait()
-        with self._condition:
-            self._condition.wait_for(
-                lambda: self._active_primitive_calls.get(toolkit_key, 0) == 0,
-            )
+        try:
+            if operator is not None:
+                operator.close()
+        except BaseException as exc:
+            op_err = exc
+            raise
+        finally:
+            try:
+                toolkit.cancel_active_and_wait()
+            except Exception:
+                if op_err is None:
+                    raise
+                logger.warning(
+                    "toolkit cancel failed after operator close", exc_info=True
+                )
+            finally:
+                with self._condition:
+                    self._condition.wait_for(
+                        lambda: self._active_primitive_calls.get(toolkit_key, 0) == 0,
+                    )
+
+    @contextmanager
+    def bind_session(
+        self, toolkit: Toolkit, *, operator: HumanInTheLoopInput | None = None
+    ) -> Iterator[HumanInTheLoopInput | None]:
+        """Bind a TaskRun Toolkit and optional operator for a block."""
+        try:
+            self.bind_toolkit(toolkit, operator=operator)
+        except BaseException:
+            with self._condition:
+                still_bound = self._toolkit is not None
+            if operator is not None and still_bound:
+                try:
+                    operator.close()
+                except Exception:
+                    logger.warning(
+                        "operator close failed after bind error", exc_info=True
+                    )
+            raise
+        try:
+            yield operator
+        finally:
+            self.unbind_toolkit(toolkit)
 
     def _primitives_available_locked(self) -> bool:
         """Return whether manual primitives are safe at this planner boundary."""
@@ -537,18 +586,23 @@ class DashboardState:
                 raise ValueError(guidance)
             self.continue_exploration(explicit=True)
             return {"command": command}
+        operator_to_close: HumanInTheLoopInput | None = None
         with self._condition:
-            if self.operator is not None and command in {
+            if command in {
                 "/done",
                 "/continue",
                 "/success",
                 "/failure",
                 "/abort",
-            }:
+            } and (
+                self.operator is not None
+                or (operator_context is not None and self.operator_verdict is not None)
+            ):
                 if not isinstance(operator_context, dict):
                     raise ValueError("operator_context must be an object")
                 if (
-                    operator_context.get("generation") != self._task_generation
+                    self.operator is None
+                    or operator_context.get("generation") != self._task_generation
                     or self._session_state == "switch_pending"
                     or self._toolkit is None
                 ):
@@ -571,12 +625,16 @@ class DashboardState:
                 elif command in {"/success", "/failure", "/abort"}:
                     if pending and pending["kind"] == "reset" and command != "/abort":
                         raise ValueError("scene reset is not confirmed")
-                    self._finish_operator_locked(command[1:])
+                    operator_to_close = self._finish_operator_locked(command[1:])
                 else:
                     self.operator.reply(request_id, command[1:])
                 self._control_feedback = [f"{command} accepted"]
                 self._interaction_changed_locked()
-                return None
+                if operator_to_close is None:
+                    return None
+        if operator_to_close is not None:
+            operator_to_close.close()
+            return None
         try:
             request = _parse_task(self._task_spec, text)
         except ValueError as exc:
@@ -649,12 +707,18 @@ class DashboardState:
                 / "tasks"
                 / f"{number:04d}_{self._task_output_slug(request)}"
             )
-            self._begin_task_locked(request, output_dir=output_dir)
-            return ClaimedTask(
+            stale_operator = self._begin_task_locked(request, output_dir=output_dir)
+            claimed = ClaimedTask(
                 number=number,
                 request=request,
                 output_dir=output_dir,
             )
+        if stale_operator is not None:
+            try:
+                stale_operator.close()
+            except Exception:
+                logger.warning("stale operator close failed", exc_info=True)
+        return claimed
 
     def complete_task_replacement(self, error: str | None = None) -> None:
         """Seal the old planner at the current scheduling boundary."""
@@ -706,9 +770,9 @@ class DashboardState:
         request: TaskRequest,
         *,
         output_dir: Path,
-    ) -> None:
+    ) -> HumanInTheLoopInput | None:
         self._current_task = request
-        self.operator = None
+        stale_operator, self.operator = self.operator, None
         self.operator_verdict = None
         self.operator_exploration = False
         self.video_path = output_dir / "episode.mp4"
@@ -741,6 +805,7 @@ class DashboardState:
         self._control_error = None
         self._control_feedback = []
         self._interaction_changed_locked()
+        return stale_operator
 
     def _task_output_slug(self, request: TaskRequest) -> str:
         raw = _format_task(self._task_spec, "output_slug", request)

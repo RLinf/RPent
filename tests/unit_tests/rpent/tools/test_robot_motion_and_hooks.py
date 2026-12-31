@@ -255,7 +255,7 @@ def test_motion_zero_step_gripper_6dof_bimanual_bounded_intent_and_dedup() -> No
         )
         assert arm6.grip == 0.2
     finally:
-        tk6.close()
+        tk6.stop_calls()
 
     # Coordinated bimanual driver
     class _BimanualRobot:
@@ -324,7 +324,7 @@ def test_motion_zero_step_gripper_6dof_bimanual_bounded_intent_and_dedup() -> No
             {"targets": [{"arm": "center", "target_xyz": [0.0, 0.0, 0.3]}]},
         ).is_error
     finally:
-        tk_dual.close()
+        tk_dual.stop_calls()
 
     # Multi-arm driver without CoordinatedArmDriver fails fast.
     class _MissingCoord:
@@ -478,7 +478,7 @@ def test_action_contract_unified_across_success_error_cancel_and_preserve_false(
         assert can.data["code"] == "tool_cancelled"
         assert can.data["action_contract"] == "rpent.custom.v1"
     finally:
-        tk.close()
+        tk.stop_calls()
 
 
 def test_episode_hooks_capture_initial_state_and_image_delivery(tmp_path) -> None:
@@ -527,7 +527,7 @@ def test_episode_hooks_capture_initial_state_and_image_delivery(tmp_path) -> Non
         assert not observed.is_error
         assert [meta.camera for _, meta in observed.iter_images()] == ["head", "wrist"]
     finally:
-        tk.close()
+        tk.stop_calls()
 
 
 def test_close_runtime_clients_and_metaworld_borrows_clients(tmp_path) -> None:
@@ -565,7 +565,7 @@ def test_close_runtime_clients_and_metaworld_borrows_clients(tmp_path) -> None:
     assert c3.close_count == 1
     assert len(errors) == 1 and "wam_client" in errors[0]
 
-    # MetaWorld toolkit borrows env_client & wam_client: toolkit.close() must NOT close them.
+    # MetaWorld toolkit borrows env_client & wam_client: toolkit.stop_calls() must NOT close them.
     from robots.metaworld.adapter import build_metaworld_toolkit
 
     obs_dict = {
@@ -598,7 +598,7 @@ def test_close_runtime_clients_and_metaworld_borrows_clients(tmp_path) -> None:
         in_memory=True,
     )
     assert "wam_act" in {t.name for t in tk.list_tools()}
-    tk.close()
+    tk.stop_calls()
     env.close.assert_not_called()
     wam.close.assert_not_called()
 
@@ -641,7 +641,7 @@ def test_dashboard_state_unwraps_motion_tool_result(tmp_path) -> None:
         assert '"distance_m": 0.0' in msg.text
         assert '"steps": 1' in msg.text
     finally:
-        tk.close()
+        tk.stop_calls()
 
 
 def test_review_regressions_runtime_motion_image_delivery_and_action_contract(
@@ -827,7 +827,7 @@ def test_review_regressions_runtime_motion_image_delivery_and_action_contract(
         assert err.is_error
         assert err.execution_uncertain is False
     assert tk_dual.tool_calls_used == 0
-    tk_dual.close()
+    tk_dual.stop_calls()
 
     # F8 + F12 + F13: data["cameras"] reconciled under primary_only, native+observed filtered once,
     # action_contract preserved on empty data={} & serialization error, capture_initial_state rejects closed toolkit.
@@ -928,7 +928,7 @@ def test_review_regressions_runtime_motion_image_delivery_and_action_contract(
         assert res_nan.data["code"] == "tool_result_serialization_failed"
         assert res_nan.data["action_contract"] == "rpent.test.v1"
     finally:
-        tk_img.close()
+        tk_img.stop_calls()
 
     with pytest.raises(ToolCancelled):
         tk_img.capture_initial_state()
@@ -1054,8 +1054,8 @@ def test_blocking_and_minor_review_regressions_f17_to_f24() -> None:
     read_obs = cp_obs._read_observation_tool()
     assert read_obs is not None and read_obs[0] == "observe"
     assert not read_obs[1].is_error
-    cp_obs.close()
-    tk_obs.close()
+    cp_obs.stop_calls()
+    tk_obs.stop_calls()
 
     # F19 & F24: action_contract stamped on ToolValidationError, ToolLimitExceeded, and readonly_batch errors.
     @tool(
@@ -1086,7 +1086,7 @@ def test_blocking_and_minor_review_regressions_f17_to_f24() -> None:
     assert batch_out[0].data["action_contract"] == "rpent.contract.v1"
     assert batch_out[1].data["code"] == "tool_limit"
     assert batch_out[1].data["action_contract"] == "rpent.contract.v1"
-    tk_c.close()
+    tk_c.stop_calls()
 
 
 def test_coordinated_multi_arm_drift_recovery_and_edge_invariants() -> None:

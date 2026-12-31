@@ -406,7 +406,7 @@ def test_evaluation_continue_clears_previous_verdict(
         assert toolkit.execute_tool("finish", finish).data["_finish"]
         assert toolkit.solved()
     finally:
-        toolkit.close()
+        toolkit.stop_calls()
 
 
 def test_scene_reset_waits_for_operator_then_resets_robot(
@@ -1067,6 +1067,6 @@ def test_code_policy_preserves_dual_franka_operator_gates(
                 "python", {"code": "robo.finish(status='success', summary='confirmed')"}
             ).data["_finish"]
         finally:
-            provider.close()
+            provider.stop_calls()
     finally:
-        toolkit.close()
+        toolkit.stop_calls()

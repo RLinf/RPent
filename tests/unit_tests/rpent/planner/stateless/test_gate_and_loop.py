@@ -83,7 +83,7 @@ def test_validate_program_and_tool_gate_single_cell_invariants(
         dup_res, end2 = gate.handle(ToolCallPart("c3", "python", {"code": "x = 2"}))
         assert dup_res.is_error and end2 is False
     finally:
-        tools.close()
+        tools.stop_calls()
 
 
 def test_driver_multi_turn_finish_usage_events_and_stats(
@@ -120,7 +120,7 @@ def test_driver_multi_turn_finish_usage_events_and_stats(
             max_turns=5,
         )
     finally:
-        tools.close()
+        tools.stop_calls()
 
     assert backend.closed is True
     assert robot.moves == [0.2, 0.1]
@@ -153,7 +153,7 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
             ScriptedBackend([BackendTurnResult(code="robo.move(dx=0.1)")] * 3)
         ).solve(system_prompt="Rules.", user_message="Go.", toolkit=tools1, max_turns=2)
     finally:
-        tools1.close()
+        tools1.stop_calls()
     assert res1.stop_reason == "tool_limit" and res1.stats["cells_executed"] == 2
 
     # 2. Repeated no_code exhausts max_no_code_retries -> no_code_budget.
@@ -167,7 +167,7 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
             max_no_code_retries=1,
         ).solve(system_prompt="Rules.", user_message="Go.", toolkit=tools2, max_turns=5)
     finally:
-        tools2.close()
+        tools2.stop_calls()
     assert res2.stop_reason == "no_code_budget"
     assert res2.error is None
 
@@ -181,7 +181,7 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
             max_turns=3,
         )
     finally:
-        tools3.close()
+        tools3.stop_calls()
     assert res3.stop_reason == "token_window_exceeded" and res3.error is None
 
     # 4. Invalid submission & non-retryable error & aclose failure.
@@ -194,7 +194,7 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
             )
         ).solve(system_prompt="Rules.", user_message="Go.", toolkit=tools4, max_turns=3)
     finally:
-        tools4.close()
+        tools4.stop_calls()
     assert res4.stop_reason == "model_returned_without_code"
     assert res4.stop_info["cleanup_complete"] is False
     assert res4.stop_info["allow_new_session"] is False
@@ -216,7 +216,7 @@ def test_driver_handles_native_finish_uncertain_state_and_cancellations(
             system_prompt="Rules.", user_message="Go.", toolkit=tools1, max_turns=3
         )
     finally:
-        tools1.close()
+        tools1.stop_calls()
     assert res1.stop_reason == "native_task_success" and backend1.requests_seen == []
 
     # 2. External PlannerCancellation & input_queue /interrupt cancel cleanly.
@@ -239,7 +239,7 @@ def test_driver_handles_native_finish_uncertain_state_and_cancellations(
             cancellation=PlannerCancellation(),
         )
     finally:
-        tools2.close()
+        tools2.stop_calls()
     assert res2.stop_reason == "cancelled"
     assert res2.stop_info["process_interrupted"] is True
     assert backend2.cancelled is True
@@ -266,7 +266,7 @@ def test_driver_handles_native_finish_uncertain_state_and_cancellations(
             system_prompt="Rules.", user_message="Go.", toolkit=tools3, max_turns=5
         )
     finally:
-        tools3.close()
+        tools3.stop_calls()
     assert res3.stop_reason == "wall_budget_exhausted"
 
 
@@ -324,7 +324,7 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         gate.attach_accepted_capture(fake_cap, expected_turn=1)
         assert finished == ["cancelled"]
     finally:
-        tools.close()
+        tools.stop_calls()
 
     # 3. Input queue watcher cancels on '/interrupt <message>' (prefix token match).
     cancelled = threading.Event()
@@ -354,7 +354,7 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         assert res_u.stop_info["allow_new_session"] is False
         assert uncertain_backend.requests_seen == []
     finally:
-        uncertain_tools.close()
+        uncertain_tools.stop_calls()
 
     # 5. dashboard_interaction background watcher wakes asynchronously, claims interrupt,
     #    cancels an in-flight turn, completes interrupt, and seals.
@@ -454,9 +454,9 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         try:
             asyncio.run(_run_ext_cancel())
         finally:
-            ext_tools.close()
+            ext_tools.stop_calls()
     finally:
-        dash_tools.close()
+        dash_tools.stop_calls()
 
     # 7. Truncated no-code retries propagate stop_reason='response_truncated'
     # using fresh policy_tools so subtests 5/6 cannot contaminate state.
@@ -482,7 +482,7 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         )
         assert trunc_res.stop_reason == "response_truncated"
     finally:
-        trunc_tools.close()
+        trunc_tools.stop_calls()
 
 
 @_contextmanager
@@ -494,7 +494,7 @@ def _patched_tools(root: Path):
     finally:
         tools.execute_tool = orig_exec  # type: ignore[method-assign]
         tools.cancel_active_and_wait = orig_cancel  # type: ignore[method-assign]
-        tools.close()
+        tools.stop_calls()
 
 
 def test_cancel_drain_error_during_cell_preserves_cancelled(
@@ -677,4 +677,4 @@ def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
         assert len(backend.requests_seen) == 1
         assert tools.finish_result is None
     finally:
-        tools.close()
+        tools.stop_calls()

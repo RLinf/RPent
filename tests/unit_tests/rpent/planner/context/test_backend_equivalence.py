@@ -254,7 +254,7 @@ def test_reconstructed_history_equivalence_across_api_and_codex(
             max_turns=5,
         )
     finally:
-        api_tools.close()
+        api_tools.stop_calls()
 
     codex_prompts: list[tuple[str, str]] = []
     codex_robot = _EquivRobotToolkit()
@@ -272,7 +272,7 @@ def test_reconstructed_history_equivalence_across_api_and_codex(
             max_turns=5,
         )
     finally:
-        codex_tools.close()
+        codex_tools.stop_calls()
 
     assert api_robot.steps == codex_robot.steps == [2]
     assert len(api_prompts) == len(codex_prompts) == 2

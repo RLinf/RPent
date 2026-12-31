@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +27,9 @@ from rpent.dashboard.session import DashboardSessionController
 from rpent.dashboard.state import ClaimedTask
 from rpent.planner.base import PlannerResult
 from rpent.robots import PromptBundle, RunConfig
+from rpent.robots.runtime import RobotRuntime
+from rpent.tools.human_in_the_loop import HumanInTheLoopInput
+from rpent.tools.toolkit import Toolkit
 
 
 class ScriptedState:
@@ -142,7 +147,7 @@ def test_dashboard_session_maps_task_outcomes(
 
     controller = DashboardSessionController(
         state=state,  # type: ignore[arg-type]
-        start_shared=lambda: ([], shared),
+        start_shared=lambda: RobotRuntime([], shared),
         run_task=run_task,
     )
 
@@ -170,14 +175,15 @@ def test_dashboard_session_stops_shared_daemons_in_reverse_after_cleanup_error(
     state = ScriptedState()
     controller = DashboardSessionController(
         state=state,  # type: ignore[arg-type]
-        start_shared=lambda: (daemons, {}),
+        start_shared=lambda: RobotRuntime(daemons, {}),
         run_task=lambda claimed, shared: None,
     )
 
     controller.run()
 
     assert stopped == ["third", "second", "first"]
-    assert "shared runtime cleanup failed: stop failed" in caplog.text
+    assert "shared runtime cleanup failed:" in caplog.text
+    assert "stop failed" in caplog.text
 
 
 @pytest.mark.parametrize("collect_metrics", [False, True])
@@ -252,13 +258,22 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         def write_recipe(self, recipe_tag: str) -> str:
             return str(tmp_path / f"{recipe_tag}_recipe.jsonl")
 
-        def close(self) -> None:
-            task = self.state.get_task()
+    class FakeSession:
+        def __init__(self, tk: FakeToolkit) -> None:
+            self.toolkit = tk
+            self.errors: tuple[Any, ...] = ()
+
+        def on_close(self, name: str, fn: Any) -> None:
+            del name, fn
+
+        def close(self) -> list[Any]:
+            task = self.toolkit.state.get_task()
             if record_trajectory:
                 assert task.status == "running"
             else:
                 assert task is None
-            self.closed = True
+            self.toolkit.closed = True
+            return []
 
     class FakeState:
         task_replacement_requested = False
@@ -284,8 +299,24 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
             toolkit.cancel_active_and_wait()
             self.toolkit_lifecycle.append("unbound")
 
+        @contextmanager
+        def bind_session(
+            self,
+            toolkit: Toolkit,
+            *,
+            operator: HumanInTheLoopInput | None = None,
+        ) -> Iterator[HumanInTheLoopInput | None]:
+            self.bind_toolkit(toolkit)
+            try:
+                yield operator
+            finally:
+                self.unbind_toolkit(toolkit)
+
         def report_task_warning(self, warning: str) -> None:
             self.warnings.append(warning)
+
+        def request_shutdown(self) -> None:
+            pass
 
     class FakePlanner:
         def effective_system_prompt(self, base_prompt: str, toolkit: Any = None) -> str:
@@ -323,6 +354,7 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         prepare_memory=None,
         prepare_prompt_vars=None,
         supports_exploration=True,
+        supports_human_interactive_exploration=False,
         is_real_robot=False,
         parse_config=lambda args: run_config,
         init_runtime=lambda *args: ([], {}),
@@ -352,7 +384,9 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
 
     monkeypatch.setattr(main_cli, "get_robot_spec", lambda name: robot_spec)
     monkeypatch.setattr(
-        dashboard_cli, "get_toolkit", lambda *args, **kwargs: FakeToolkit()
+        dashboard_cli,
+        "open_robot_session",
+        lambda *args, **kwargs: FakeSession(FakeToolkit()),
     )
     monkeypatch.setattr(
         dashboard_cli, "build_planner", lambda *args, **kwargs: FakePlanner()
@@ -511,7 +545,13 @@ def test_dashboard_task_executes_python_and_records_finish(tmp_path, monkeypatch
         assert not finish.is_error
         return PlannerResult(finish_result=finish.data, messages=[], stats={})
 
-    monkeypatch.setattr(dashboard_cli, "get_toolkit", lambda *a, **kw: robot)
+    monkeypatch.setattr(
+        dashboard_cli,
+        "open_robot_session",
+        lambda *a, **kw: SimpleNamespace(
+            toolkit=robot, errors=(), on_close=lambda *_: None, close=lambda: []
+        ),
+    )
     monkeypatch.setattr(
         dashboard_cli,
         "build_planner",

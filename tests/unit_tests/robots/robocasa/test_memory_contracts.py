@@ -486,6 +486,7 @@ def test_dashboard_checks_each_task_before_starting_its_env(
         task_finalization_cancelled=False,
         session_state="task_starting",
         operator_verdict=None,
+        report_task_warning=lambda warning: None,
     )
     claimed = ClaimedTask(
         number=1,
@@ -659,16 +660,18 @@ def test_exploration_can_start_empty_and_keeps_inbox_access(
     assert spawn.call_count == 1
     config = _parse_config(args)
     monkeypatch.setattr(
-        toolkit, "RoboCasaToolkit", lambda **kwargs: SimpleNamespace(**kwargs)
+        toolkit,
+        "RoboCasaToolkit",
+        lambda **kwargs: SimpleNamespace(**kwargs, save_episode_video=lambda: None),
     )
-    instance = robot_spec.get_toolkit(
+    instance = robot_spec.open_session(
         runtime_kwargs={},
         dashboard_events=NullDashboardEventSink(),
         config=config,
         mode="exploration",
         attempts_per_session=5,
         state_output_dir=tmp_path / "attempt",
-    )
+    ).toolkit
     assert instance.mode == "exploration"
     assert instance.attempts_per_session == 5
     assert instance.state_output_dir == tmp_path / "attempt"

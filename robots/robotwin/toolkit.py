@@ -118,6 +118,7 @@ class RoboTwinToolkit(Toolkit):
         self._policy_kind = runtime_kwargs.get("policy_kind", "vla")
         self._attempt_budget = AttemptBudget(attempts_per_session)
         self._latest_status: dict[str, Any] = {}
+        self._video: EpisodeVideoRecorder | None = None
         if self._mode == "evaluation":
             env = runtime_kwargs["env"]
             runtime_kwargs = {
@@ -285,10 +286,10 @@ class RoboTwinToolkit(Toolkit):
         )
         return tools.view_env_state(record.step_idx, state=self._state)
 
-    def close(self) -> None:
+    def save_episode_video(self) -> None:
         """Flush the per-step frame buffer into ``episode.mp4`` (LIBERO parity)."""
-        super().close()
-        self._video.save_episode_video()
+        if self._video is not None:
+            self._video.save_episode_video()
 
     def solved(self) -> bool:
         """Return the native RoboTwin task success flag."""

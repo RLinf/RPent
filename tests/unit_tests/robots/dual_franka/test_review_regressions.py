@@ -248,7 +248,7 @@ def test_runtime_starts_vla_for_dashboard_and_exploration(
     monkeypatch.setattr(
         robot_spec,
         "try_spawn_server",
-        lambda owned, events, name, fn: started.append(name) or (None, object()),
+        lambda owned, events, name, fn, **kw: started.append(name) or (None, object()),
     )
     monkeypatch.setattr(robot_spec, "try_wait_server", lambda *args, **kwargs: {})
     args = SimpleNamespace(
@@ -303,3 +303,82 @@ def test_chunk_uses_step_observation_without_second_acquisition(worker_classes):
     assert len(seen) == 2
     assert np.asarray(result["observation"][1]["states"]).item() == 2
     assert not hasattr(worker, "last_obs")
+
+
+@pytest.mark.parametrize("exc_cls", [KeyboardInterrupt, RuntimeError])
+def test_runtime_emit_failure_stops_daemons_and_closes_env_rpc(
+    monkeypatch, tmp_path, exc_cls
+):
+    events: list[str] = []
+    env_daemon = SimpleNamespace(stop=lambda: events.append("stop:env"))
+    env_rpc = SimpleNamespace(close=lambda: events.append("close:env_rpc"))
+
+    def fake_spawn(daemons, dash, component, starter, *, clients=None):
+        daemons[component] = env_daemon
+        if clients is not None:
+            clients.append(env_rpc)
+        return env_daemon, env_rpc
+
+    monkeypatch.setattr(robot_spec, "try_spawn_server", fake_spawn)
+    monkeypatch.setattr(robot_spec, "try_wait_server", lambda *a, **kw: {"env": "ok"})
+    monkeypatch.setattr(
+        robot_spec,
+        "get_dual_franka_task",
+        lambda _id: SimpleNamespace(instruction="", vla_instruction=None),
+    )
+
+    class FailingSink:
+        def emit(self, event):
+            if event.component == "vla" and event.status == "ready":
+                raise exc_cls("vla emit failed")
+
+    args = SimpleNamespace(
+        task_id=0,
+        am_endpoint=None,
+        sam3_endpoint=None,
+        _flash_options=None,
+    )
+    with pytest.raises(exc_cls, match="vla emit failed"):
+        robot_spec._init_runtime(args, tmp_path, FailingSink(), {"env", "vla"})
+    assert events == ["close:env_rpc", "stop:env"]
+
+
+def test_manual_dual_franka_env_closes_transport_on_init_failure_and_exit(
+    monkeypatch, tmp_path
+):
+    from robots.dual_franka import dual_franka_manual_call as manual
+
+    closed: list[str] = []
+
+    class FailingClient:
+        def call(self, method, **kwargs):
+            raise RuntimeError("meta failed")
+
+        def close(self):
+            closed.append("init_fail")
+
+    monkeypatch.setattr(manual, "make_rpc_client", lambda ep: FailingClient())
+    with pytest.raises(RuntimeError, match="meta failed"):
+        manual.ManualDualFrankaEnv("http://example:1234")
+    assert closed == ["init_fail"]
+
+    class OkClient:
+        def call(self, method, **kwargs):
+            return {"ok": True}
+
+        def close(self):
+            closed.append("exit")
+
+    monkeypatch.setattr(manual, "make_rpc_client", lambda ep: OkClient())
+    monkeypatch.setattr(robot_spec, "_init_runtime", lambda *a, **kw: ([], {}))
+    args = SimpleNamespace(
+        env_endpoint="http://example:1234",
+        am_endpoint=None,
+        sam3_endpoint=None,
+        instruction=None,
+        no_ready_check=True,
+        timeout_s=5.0,
+    )
+    with manual._connect_components(args, tmp_path, "get_robot_state") as (env, _, _):
+        assert env.meta == {"ok": True}
+    assert closed == ["init_fail", "exit"]

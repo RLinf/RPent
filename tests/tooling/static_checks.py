@@ -51,7 +51,7 @@ GPU_RUNNER = "tests/e2e_tests/run_gpu_suite.sh"
 GPU_TARGETS = "tests/tooling/ci_targets.py"
 GPU_SUITES_PREFIX = "tests/e2e_tests/suites/"
 
-REQUIRED_EXPORTS: tuple[str, ...] = ("get_robot_spec", "get_toolkit")
+REQUIRED_EXPORTS: tuple[str, ...] = ("get_robot_spec", "open_session")
 
 # Heavyweight optional dependencies that must be imported lazily inside
 # functions/branches rather than at top level in robot entry modules.
@@ -189,7 +189,7 @@ def _exported_names(tree: ast.Module) -> set[str]:
 
 
 def check_exports(robot_dir: str, root: Path) -> list[StaticFinding]:
-    """Check that ``robots/<name>/__init__.py`` exposes ``get_robot_spec`` and ``get_toolkit``."""
+    """Check that ``robots/<name>/__init__.py`` exposes ``get_robot_spec`` and ``open_session``."""
     robot_path = root / robot_dir
     init_rel = f"{robot_dir}/__init__.py"
     init_path = root / init_rel
@@ -206,7 +206,7 @@ def check_exports(robot_dir: str, root: Path) -> list[StaticFinding]:
                 robot_dir,
                 None,
                 "robots/exports",
-                "robot package is missing __init__.py exposing get_robot_spec and get_toolkit",
+                "robot package is missing __init__.py exposing get_robot_spec and open_session",
             )
         ]
     try:

@@ -141,12 +141,6 @@ class McpToolProvider(BaseToolProvider):
                 attached.add(server_name)
         return attached
 
-    def close(self) -> None:
-        """Clear cached tool declarations on teardown."""
-        with self._discovery_lock:
-            self._cached_tools = None
-            self._empty_servers = frozenset()
-
     def tools(self) -> Sequence[Tool]:
         """Discover (once) and return bound :class:`Tool` declarations for all servers."""
         with self._discovery_lock:
@@ -303,7 +297,7 @@ def register_mcp_tools(
             servers,
             selected_tools=tools,
             sync_with_robot=sync_with_robot,
-        )
+        ),
     )
 
 

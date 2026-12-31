@@ -40,7 +40,7 @@ Each concrete robot integration lives under `robots/<robot>/` and plugs into RPe
 
 ### Add or extend a robot integration
 
-1. **Package exports (`robots/<robot>/__init__.py`).** Expose `get_robot_spec` and `get_toolkit` lazily via `__getattr__` with `if TYPE_CHECKING:` mirrors (as in `robots/libero/__init__.py` and `robots/robotwin/__init__.py`).
+1. **Package exports (`robots/<robot>/__init__.py`).** Expose `get_robot_spec` and `open_session` lazily via `__getattr__` with `if TYPE_CHECKING:` mirrors (as in `robots/libero/__init__.py` and `robots/robotwin/__init__.py`).
 2. **Spec and config (`robots/<robot>/robot_spec.py`).** Populate `RobotSpec` and `RunConfig` for identity, prompts, CLI args (`add_cli_args`, `validate_args`), config parsing (`parse_config`), and runner hooks (`open_episode`, `supports_no_am`, `finalize_run`, etc.). Inspect current fields in `rpent/robots/robot_spec.py` instead of copying a stale sibling.
 3. **Env/VLA RPC adapters.** Reuse `BaseEnvClient`/`BaseEnvFacade` and, when needed, `BaseVLAClient`/`BaseVLAFacade`. Match both sides of RPC routes, observation and action formats, reset/session semantics, and server constraints.
 4. **Toolkit and primitives.** Define stateless `ToolSpec` declarations (`rpent/tools/base.py`) and register them on `Toolkit` without importing `pydantic_ai`. Reuse `rpent/spatial/` for geometry/projection, `rpent/tools/robot/` + `rpent/tools/perception.py` for shared RGB-D observation storage and `back_project`/`segment`, and `components/tools/geometry/` when an opt-in geometry sub-agent is needed. Keep large observations out of tool-result text, mark `execution_uncertain = True` when a failed call may have mutated state, and check tool exposure across supported planners.
@@ -66,7 +66,7 @@ Findings use the shared format of [README.md](../README.md#findings):
 |---|---|---|
 | `robots/manifest` | major | invalid `component.toml` schema, unpinned/generic git ref, unknown `requires`/`env_conflicts`/`imports`, missing override file, or unresolvable component dependency graph (`rpent.install`) |
 | `robots/layout` | major | unregistered `rpent/` top-level package (`CORE_TOP_LEVEL_PACKAGES`), component manifest omission, layer import-direction violation, `rpent/spatial` purity break, `pydantic_ai` leak, env-server agent import, or eager `robots/*`/`components/models/*` `__init__.py` (`tests/tooling/layout.py`) |
-| `robots/exports` | major or critical | a Python package under `robots/<name>/` whose `__init__.py` does not expose both `get_robot_spec` and `get_toolkit` (or has a syntax error) |
+| `robots/exports` | major or critical | a Python package under `robots/<name>/` whose `__init__.py` does not expose both `get_robot_spec` and `open_session` (or has a syntax error) |
 | `robots/lazy-import` | major | a top-level import of an optional simulator, VLA, perception, or hardware SDK package in `robots/<name>/__init__.py` or `robot_spec.py` |
 | `robots/packaging` | major or critical | `pyproject.toml` invalid TOML, unpinned git dependencies, or invalid `[tool.setuptools.package-data]`/`[tool.uv] conflicts`, or broken `setup.py` / `MANIFEST.in` package discovery |
 | `robots/e2e-syntax` | critical | a changed shell script under `tests/e2e_tests/`, `tests/tooling/`, or `rpent-install.sh` that fails `bash -n` |

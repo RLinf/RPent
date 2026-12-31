@@ -34,6 +34,7 @@ class BaseEnvClient:
         "env.chunk_step": 120.0,
         "env.render_camera": 120.0,
     }
+    _client: Any = None
 
     def __init__(self, client, *, expected_meta: dict, reset_on_connect: bool = True):
         self._client = client
@@ -139,3 +140,8 @@ class BaseEnvClient:
         return self._client.call(
             "env.get_task_language", timeout_s=self._TIMEOUT_S["default"]
         )
+
+    def close_transport(self) -> None:
+        """Close the local RPC/HTTP transport without sending ``env.close``."""
+        if self._client is not None:
+            self._client.close()

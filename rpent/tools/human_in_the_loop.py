@@ -147,6 +147,12 @@ class HumanInTheLoopInput:
 
         self._notify_change()
 
+    def __enter__(self) -> HumanInTheLoopInput:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
     def __call__(self, prompt: str, check_cancelled: Callable[[], None]) -> str | None:
         return self.request(prompt, check_cancelled)
 

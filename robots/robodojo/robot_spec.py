@@ -20,7 +20,6 @@ import argparse
 import os
 import subprocess
 import sys
-from contextlib import suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -40,10 +39,11 @@ from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
-    stop_owned_daemons,
+    startup_guard,
     try_spawn_server,
     try_wait_server,
 )
+from rpent.robots.session import RobotSession
 from rpent.utils.config import (
     add_cuda_device_arg,
     get_memory_dir,
@@ -261,7 +261,7 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise ValueError(f"{backend} requires arx_x5 with {action_type} actions")
 
 
-def get_toolkit(
+def open_session(
     *,
     runtime_kwargs: dict[str, Any],
     dashboard_events: DashboardEventSink,
@@ -269,8 +269,8 @@ def get_toolkit(
     mode: str = "evaluation",
     attempts_per_session: int = 5,
     state_output_dir: Path | str | None = None,
-):
-    """Return the RoboDojo toolkit (common tools + RoboDojo primitives)."""
+) -> RobotSession:
+    """Open the RoboDojo session and register primitives cleanup."""
     from robots.robodojo.toolkit import RoboDojoToolkit
 
     memory = None
@@ -281,19 +281,23 @@ def get_toolkit(
             inbox_cell_tag=config.recipe_tag if mode == "exploration" else None,
         )
 
-    if config.prompt_vars.get("mode") == "eval-fair":
+    eval_fair = config.prompt_vars.get("mode") == "eval-fair"
+    if eval_fair:
         from robots.robodojo.flash.replay import load_plan
 
         load_plan(memory.root, config.prompt_vars["task"])
-    return RoboDojoToolkit(
+    toolkit = RoboDojoToolkit(
         primitives_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
         memory=memory,
-        eval_fair=config.prompt_vars.get("mode") == "eval-fair",
+        eval_fair=eval_fair,
         mode=mode,
         attempts_per_session=attempts_per_session,
         state_output_dir=state_output_dir,
     )
+    session = RobotSession(toolkit, name="robodojo")
+    session.on_close("robodojo.primitives", toolkit.close_primitives)
+    return session
 
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
@@ -653,7 +657,8 @@ def _init_runtime(
 
     pending: dict[str, tuple[ProcessDaemon | None, RpcClient]] = {}
     owned_daemons: dict[str, ProcessDaemon] = {}
-    try:
+    primitives_kwargs: dict[str, Any] = {}
+    with startup_guard(owned_daemons, dashboard_events) as clients:
         for component in ("env", "vla", "sam3"):
             if component in selected:
                 pending[component] = try_spawn_server(
@@ -661,12 +666,12 @@ def _init_runtime(
                     dashboard_events,
                     component,
                     starters[component],
+                    clients=clients,
                 )
 
-        primitives_kwargs: dict[str, Any] = {}
         for component in (name for name in wait_order if name in pending):
             daemon, rpc = pending[component]
-            component_kwargs = try_wait_server(
+            primitives_kwargs |= try_wait_server(
                 owned_daemons,
                 dashboard_events,
                 component,
@@ -674,16 +679,8 @@ def _init_runtime(
                 daemon,
                 timeouts[component],
                 post_fn=partial(connectors[component], rpc),
+                clients=clients,
             )
-            primitives_kwargs.update(component_kwargs)
-    except BaseException as exc:
-        # Shared helpers clean up ordinary failures; interruption is owned here.
-        if not isinstance(exc, Exception):
-            stop_owned_daemons(owned_daemons, dashboard_events)
-        for _, rpc in pending.values():
-            with suppress(Exception):
-                rpc.close()
-        raise
 
     primitives_kwargs["task"] = args.task
     primitives_kwargs["vla_backend"] = am.backend if am else None

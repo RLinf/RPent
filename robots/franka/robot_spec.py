@@ -37,9 +37,11 @@ from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
+    startup_guard,
     try_spawn_server,
     try_wait_server,
 )
+from rpent.robots.session import RobotSession
 from rpent.utils.config import get_memory_dir, get_repo_root
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
 from rpent.utils.rpc import make_rpc_client
@@ -97,13 +99,13 @@ def get_robot_spec() -> RobotSpec:
     )
 
 
-def get_toolkit(
+def open_session(
     *,
     runtime_kwargs: dict[str, Any],
     dashboard_events: DashboardEventSink,
     config: RunConfig,
-):
-    """Return the Franka toolkit."""
+) -> RobotSession:
+    """Open the Franka robot session."""
     from robots.franka.toolkit import FrankaToolkit
 
     memory = None
@@ -111,11 +113,12 @@ def get_toolkit(
         memory = MemoryManager(
             root=config.prompt_vars.get("memory_dir") or get_memory_dir("franka"),
         )
-    return FrankaToolkit(
+    toolkit = FrankaToolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
         memory=memory,
     )
+    return RobotSession(toolkit, name="franka")
 
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
@@ -268,31 +271,32 @@ def _init_runtime(
 
     owned_daemons: dict[str, ProcessDaemon] = {}
     pending: dict[str, tuple[ProcessDaemon | None, RpcClient]] = {}
-    for component, starter in starters.items():
-        if component not in selected:
-            continue
-        if component == "vla" and not needs_vla:
-            continue
-        pending[component] = try_spawn_server(
-            owned_daemons, dashboard_events, component, starter
-        )
-
     runtime_kwargs: dict[str, Any] = {}
-    for component, (daemon, rpc) in pending.items():
-        component_kwargs = try_wait_server(
-            owned_daemons,
-            dashboard_events,
-            component,
-            rpc,
-            daemon,
-            300.0,
-            post_fn=partial(connectors[component], rpc),
-        )
-        runtime_kwargs.update(component_kwargs)
+    with startup_guard(owned_daemons, dashboard_events) as clients:
+        for component, starter in starters.items():
+            if component not in selected:
+                continue
+            if component == "vla" and not needs_vla:
+                continue
+            pending[component] = try_spawn_server(
+                owned_daemons, dashboard_events, component, starter, clients=clients
+            )
 
-    if "vla" in selected and not needs_vla:
-        dashboard_events.emit(RuntimeStatusEvent("vla", "ready"))
-        runtime_kwargs["model"] = None
+        for component, (daemon, rpc) in pending.items():
+            runtime_kwargs |= try_wait_server(
+                owned_daemons,
+                dashboard_events,
+                component,
+                rpc,
+                daemon,
+                300.0,
+                post_fn=partial(connectors[component], rpc),
+                clients=clients,
+            )
+
+        if "vla" in selected and not needs_vla:
+            dashboard_events.emit(RuntimeStatusEvent("vla", "ready"))
+            runtime_kwargs["model"] = None
 
     if getattr(args, "_flash_options", None) is not None:
         runtime_kwargs["flash_options"] = args._flash_options

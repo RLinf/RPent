@@ -13,12 +13,12 @@ functions implemented in ``robot_spec.py`` for ``main.py`` to call:
 .. code-block:: python
 
    def get_robot_spec() -> RobotSpec: ...
-   def get_toolkit(
+   def open_session(
        *,
        runtime_kwargs,
        dashboard_events: DashboardEventSink,
        config: RunConfig,
-   ): ...
+   ) -> RobotSession: ...
 
 ``get_robot_spec`` returns a ``RobotSpec``. You supply:
 
@@ -43,24 +43,25 @@ functions implemented in ``robot_spec.py`` for ``main.py`` to call:
      - Validate args and return ``RunConfig``; set at least ``recipe_tag``,
        ``output_dir``, and ``prompt_vars`` for prompt templating.
    * - ``init_runtime``
-     - Start or attach to all runtime components, or to the component names in
-       the optional selection, and build ``runtime_kwargs`` for them. The
-       normal CLI passes ``None``; the Dashboard passes explicit shared and
-       unique subsets derived from its spec. A ``DashboardEventSink``
-       reports status.
+     - Start or attach to runtime components (optional subset; CLI passes
+       ``None``, Dashboard passes shared/unique subsets), report status to
+       ``DashboardEventSink``, and return ``(daemons, runtime_kwargs)``;
+       ``open_robot_runtime`` wraps it in a ``RobotRuntime``.
    * - ``open_episode``
      - Optional programmatic episode entry point yielding a standard
        ``Toolkit``, typically wired lazily via ``episode_provider(__package__)``
        and backed by ``SceneCache`` (``rpent/components/env/scene.py``) to reuse
        simulator scenes across sequential episodes.
 
-``get_toolkit`` usually passes ``runtime_kwargs`` into your robot subclass;
+``open_session`` passes ``runtime_kwargs`` into an unfrozen toolkit, wraps it
+in ``RobotSession(toolkit, name=...)``, registers teardown via
+``session.on_close(name, fn)``, and returns that ``session``;
 ``dashboard_events`` and ``config`` are supplied by the active runner. Standard
 robot runs construct a :class:`~rpent.memory.MemoryManager` (rooted at
 ``config.prompt_vars["memory_dir"]``, falling back to
-``get_memory_dir(robot_name)`` when unset) and pass it to the toolkit.
-Memory access permissions are configured on the manager. Robots that need
-extra toolkit arguments may declare them as keyword-only parameters; LIBERO
+``get_memory_dir(robot_name)`` when unset) and pass it to the toolkit. Memory
+access permissions are configured on the manager. Robots that need extra
+session arguments may declare them as keyword-only parameters; LIBERO
 additionally uses ``mode``, ``attempts_per_session``, and ``state_output_dir``.
 
 Reference: ``robots/libero/robot_spec.py``.
@@ -179,11 +180,10 @@ bytes.
 Compose toolkits with ``ToolProvider`` via ``Toolkit.mount()`` or subclass
 ``Toolkit`` in ``robots/<robot>/toolkit.py`` and register tools with
 ``add_tool``, ``add_tools``, ``replace_tool``, or ``remove_tool``. Top-level
-assembly entrypoints (such as ``rpent.robots.base.get_toolkit`` after attaching
-configured external MCP servers) call ``freeze()`` to lock the tool manifest
-before rendering prompts or wrapping in ``CodePolicyTools``; robot
-``get_toolkit()`` implementations should return an unfrozen toolkit so external
-MCP servers can still be mounted:
+assembly entrypoints (such as ``open_robot_session`` after attaching external
+MCP servers) call ``freeze()`` to lock the tool manifest before rendering
+prompts or wrapping in ``CodePolicyTools``; robot ``open_session()`` returns a
+``RobotSession`` wrapping an unfrozen toolkit:
 
 .. code-block:: python
 
@@ -201,9 +201,16 @@ skips registering ``finish`` and memory file tools. Composed robots mount
 their providers explicitly (for example ``ObservationToolProvider``,
 ``MotionToolProvider``, ``PerceptionToolProvider``, and any robot-specific
 action-model provider, as in ``robots/metaworld/adapter.py``) and call
-``capture_initial_state()`` to record step 0. Providers borrow injected RPC
-clients; runtime entrypoints close ``init_runtime`` clients via
-``close_runtime_clients`` before stopping owned daemons.
+``capture_initial_state()`` to record step 0.
+
+Ownership spans three scopes: ``RobotRuntime`` (returned by
+``open_robot_runtime``) owns ``init_runtime`` daemons and clients;
+``RobotSession`` calls ``toolkit.stop_calls()`` then LIFO ``on_close``
+callbacks on ``close()``; ``Toolkit`` has no ``close()`` or context manager
+(providers borrow injected clients). ``open_robot_session`` attaches MCP
+servers, calls ``toolkit.freeze()``, and rolls back via ``session.__exit__()``
+if post-return setup fails; ``open_session`` must clean up partial resources
+if it raises before returning.
 
 Scheduling and observation capture follow three orthogonal fields on
 ``ToolSpec``: ``readonly`` (whether the tool leaves external state unchanged),
@@ -229,13 +236,14 @@ lease with ``readonly_batch_operation()``. Programmatic rollout toolkits can
 also override ``initial_observation()``, ``episode_status()``, and
 ``argument_hints``.
 
-``cancel_active_and_wait()`` pauses new calls, signals queued and active calls,
-and waits for their cleanup. Long-running handlers check ``raise_if_cancelled()``
-at safe boundaries. After the planner drains its old requests,
-``resume_calls()`` accepts new calls. ``close()`` idempotently stops accepting calls, drains in-flight operations,
-and closes mounted providers in reverse mount order; subclasses call
-``super().close()`` before saving recordings or releasing subclass-owned
-resources.
+Both ``cancel_active_and_wait()`` and ``stop_calls()`` delegate to
+``_cancel_and_wait(...)`` and invoke ``_on_calls_cancelled(had_active=...)``:
+``cancel_active_and_wait()`` (``permanent=False``) pauses new calls, signals
+queued and active calls, and waits for cleanup; ``stop_calls()``
+(``permanent=True``) stops new calls permanently and drains active calls.
+Long-running handlers check ``raise_if_cancelled()`` at safe boundaries. After
+the planner drains old requests, ``resume_calls()`` reopens calls. Session
+teardown and artifact saving run via ``session.on_close(...)``.
 
 Inter-process Communication
 ---------------------------

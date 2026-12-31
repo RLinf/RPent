@@ -422,7 +422,7 @@ def test_toolkit_registers_policy_and_exports_subtask(connected, tmp_path, monke
         recipe = (tmp_path / "example_recipe.jsonl").read_text()
         assert json.loads(recipe) == entry
     finally:
-        toolkit.close()
+        toolkit.stop_calls()
 
 
 @pytest.fixture

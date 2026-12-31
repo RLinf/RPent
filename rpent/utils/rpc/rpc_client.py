@@ -22,6 +22,7 @@ Server-side counterparts live in :mod:`rpent.utils.rpc.rpc_facade` (the
 from __future__ import annotations
 
 import atexit
+import threading
 import uuid
 from typing import Any
 
@@ -48,6 +49,8 @@ class RpcClient:
             f"rpc_{uuid.uuid4().hex}" if enable_sessions else None
         )
         self._closed = False
+        self._closing = False
+        self._close_lock = threading.RLock()
         if self._session_id is not None:
             atexit.register(self.close)
 
@@ -56,23 +59,28 @@ class RpcClient:
 
         Called automatically at exit via atexit. Failures are swallowed
         (the process is exiting anyway; the server's sweep thread is the
-        fallback for crashed clients). Idempotent: a ``_closed`` flag guards
-        against double-close when atexit fires after a manual ``close()``.
+        fallback for crashed clients). Idempotent and thread-safe via
+        ``_close_lock`` (``RLock``): concurrent callers block until teardown
+        finishes, and same-thread re-entry returns immediately.
         """
-        if self._closed:
-            return
-        self._closed = True
-        if self._session_id is not None:
-            atexit.unregister(self.close)
-        if self._session_id is not None:
-            try:
-                self.call("healthz", timeout_s=0.5)
-            except Exception:
+        with self._close_lock:
+            if self._closed or self._closing:
                 return
+            self._closing = True
             try:
-                self.call("session.close", timeout_s=1.0)
-            except Exception:
-                pass
+                if self._session_id is not None:
+                    atexit.unregister(self.close)
+                    try:
+                        self.call("healthz", timeout_s=0.5)
+                    except Exception:
+                        return
+                    try:
+                        self.call("session.close", timeout_s=1.0)
+                    except Exception:
+                        pass
+            finally:
+                self._closing = False
+                self._closed = True
 
     def __enter__(self) -> RpcClient:
         return self

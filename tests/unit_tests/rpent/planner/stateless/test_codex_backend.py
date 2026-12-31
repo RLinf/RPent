@@ -157,7 +157,7 @@ def test_codex_text_backend_happy_path_interrupts_after_accept(
         finally:
             asyncio.run(backend.aclose())
     finally:
-        tools.close()
+        tools.stop_calls()
 
     assert res.status == "completed" and res.code == "x = 42"
     assert res.input_tokens == 120 and res.output_tokens == 25
@@ -240,7 +240,7 @@ def test_codex_text_backend_errors_overflow_timeout_and_cancel(
         finally:
             asyncio.run(b3.aclose())
     finally:
-        tools.close()
+        tools.stop_calls()
 
 
 def test_codex_isolation_profiles_non_utf8_prefix_eof_and_real_mcp_loopback(
@@ -336,7 +336,7 @@ def test_codex_isolation_profiles_non_utf8_prefix_eof_and_real_mcp_loopback(
         finally:
             bridge.stop()
     finally:
-        tools.close()
+        tools.stop_calls()
 
 
 def test_codex_backend_sdk_input_types_capture_aclose_and_startup_rollback(
@@ -419,7 +419,7 @@ def test_codex_backend_sdk_input_types_capture_aclose_and_startup_rollback(
             asyncio.run(rollback_backend._ensure_runtime())
         assert rollback_backend._mcp.is_running is False
     finally:
-        tools.close()
+        tools.stop_calls()
 
 
 def test_codex_teardown_timeout_non_retryable_override_and_inflight_cancel(
@@ -565,4 +565,4 @@ def test_codex_teardown_timeout_non_retryable_override_and_inflight_cancel(
         finally:
             asyncio.run(b_cancel.aclose())
     finally:
-        tools.close()
+        tools.stop_calls()

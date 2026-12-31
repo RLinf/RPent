@@ -86,6 +86,7 @@ class LiberoToolkit(Toolkit):
         self._solved: bool = False
         # Bound the resettable attempts owned by this planner session.
         self._attempt_budget = AttemptBudget(attempts_per_session)
+        self._video: EpisodeVideoRecorder | None = None
         self.init_primitives(runtime_kwargs=runtime_kwargs)
         self._register_libero_tools(generic_tools=generic_tools)
         self._geometry = None
@@ -290,10 +291,10 @@ class LiberoToolkit(Toolkit):
         self._primitives = primitives
         self._publish_step(record)
 
-    def close(self) -> None:
-        """Save the episode video on close."""
-        super().close()
-        self._video.save_episode_video()
+    def save_episode_video(self) -> None:
+        """Save the episode video on session close."""
+        if self._video is not None:
+            self._video.save_episode_video()
 
     def solved(self) -> bool:
         """Return whether this run has completed the task."""

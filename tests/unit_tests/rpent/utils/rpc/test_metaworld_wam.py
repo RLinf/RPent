@@ -25,7 +25,7 @@ from robots.metaworld import robot_spec
 from robots.metaworld.adapter import build_metaworld_toolkit
 from rpent.components.models.contracts import WAMModelMeta
 from rpent.components.models.facade import BaseWAMFacade
-from rpent.robots.runtime import close_runtime_clients
+from rpent.robots.runtime import close_runtime_clients, open_robot_runtime
 from tests.unit_tests.robots.metaworld.test_wam import metadata, observation
 
 
@@ -141,7 +141,11 @@ def test_dashboard_lists_wam_component_only_with_endpoint(endpoint, tmp_path):
     assert names == (["env", "wam"] if endpoint else ["env"])
     assert all(c["scope"] == "unique" for c in spec["runtime_components"])
     assert ("wam_act" in spec["primitives"]) == bool(endpoint)
-    assert robot_spec._init_runtime(args, tmp_path, _Events(), set()) == ([], {})
+    with open_robot_runtime(
+        robot_spec.get_robot_spec(), args, tmp_path, _Events(), set()
+    ) as runtime:
+        assert runtime.daemons == []
+        assert runtime.resources == {}
     if not endpoint:
         with pytest.raises(ValueError, match="wam"):
             robot_spec._init_runtime(args, tmp_path, _Events(), {"wam"})
@@ -169,3 +173,35 @@ def test_runtime_owner_releases_worker_when_toolkit_construction_fails(tmp_path)
     env.step.assert_not_called()
     assert close_runtime_clients(runtime_kwargs) == []
     wam.close.assert_called_once()
+
+
+@pytest.mark.parametrize("fail_status", ["ready", "pending"])
+def test_runtime_closes_wam_on_ready_emit_and_suppresses_pending_emit_error(
+    monkeypatch, tmp_path, fail_status
+):
+    closed: list[str] = []
+    probe = Mock()
+    wam = Mock(spec=MetaWorldWAMClient)
+    wam.close.side_effect = lambda: closed.append("wam")
+    monkeypatch.setattr(robot_spec, "make_rpc_client", lambda endpoint: probe)
+    monkeypatch.setattr(
+        MetaWorldWAMClient, "connect", classmethod(lambda cls, endpoint: wam)
+    )
+    monkeypatch.setattr("rpent.robots.runtime.wait_for_ready", lambda *a, **kw: None)
+    if fail_status == "pending":
+        monkeypatch.setattr(
+            robot_spec, "_spawn", Mock(side_effect=OSError("no simulator"))
+        )
+
+    class FailingEvents:
+        enabled = False
+
+        def emit(self, event):
+            if event.component == "wam" and event.status == fail_status:
+                raise RuntimeError(f"{fail_status} emit boom")
+
+    args = _args("--am-endpoint", "http://127.0.0.1:9999")
+    match = "ready emit boom" if fail_status == "ready" else "no simulator"
+    with pytest.raises(RuntimeError, match=match):
+        robot_spec._init_runtime(args, tmp_path, FailingEvents())
+    assert closed == ["wam"]

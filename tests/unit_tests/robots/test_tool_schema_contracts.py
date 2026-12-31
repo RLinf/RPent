@@ -229,7 +229,7 @@ def test_assembled_metaworld_toolkit_matches_schema_snapshot(tmp_path: Path) -> 
             for item in tk.list_tools()
         }
     finally:
-        tk.close()
+        tk.stop_calls()
 
     expected = json.loads(
         (Path(__file__).parent / "fixtures" / "metaworld_tool_schemas.json").read_text()

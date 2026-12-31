@@ -22,7 +22,6 @@ import os
 import shutil
 import subprocess
 import sys
-from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -343,8 +342,10 @@ def gripper_toolkit(franka_recording, tmp_path, monkeypatch):
         memory=None,
         state_output_dir=tmp_path / "toolkit",
     )
-    with closing(toolkit):
+    try:
         yield toolkit, env
+    finally:
+        toolkit.stop_calls()
 
 
 @pytest.mark.parametrize(
@@ -431,7 +432,8 @@ assert.deepEqual(readPrimitiveArguments(form, gripper.fields, {}), {mode: "close
 
 def test_gripper_tool_registration_and_state_capture(gripper_toolkit, tmp_path):
     toolkit, env = gripper_toolkit
-    with closing(CodePolicyTools(toolkit, output_dir=tmp_path)) as provider:
+    provider = CodePolicyTools(toolkit, output_dir=tmp_path)
+    try:
         dashboard = get_robot_spec().resolve_dashboard(argparse.Namespace())
         for names in (
             {t.name for t in toolkit.list_tools()},
@@ -454,4 +456,6 @@ def test_gripper_tool_registration_and_state_capture(gripper_toolkit, tmp_path):
         assert not toolkit.execute_tool(
             "set_gripper", {"open": False, "mode": "close"}
         ).is_error
+    finally:
+        provider.stop_calls()
         assert env.grippers == [False, True, False]

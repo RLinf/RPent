@@ -275,7 +275,7 @@ def test_environment_only_toolkit_keeps_motion_and_observation_tools(
         getattr(kit._primitives, f"{backend}_act")(
             **({"instruction": "stack blocks"} if backend == "vpp2" else {})
         )
-    kit.close()
+    policy_toolkit.sessions[-1].close()
     assert policy.events == []
 
 
@@ -315,7 +315,7 @@ def test_finish_uses_native_verdict(
     assert result.data["_finish"] and result.data["requested_success"]
     assert result.data["success"] is native_success
     assert result.data["status"] == ("success" if native_success else "failure")
-    kit.close()
+    policy_toolkit.sessions[-1].close()
     assert not env.closed
     if backend == "awomo05":
         assert policy.events.count(("end",)) == 1
@@ -361,19 +361,28 @@ def test_invalid_policy_budget_does_not_execute(policy_toolkit, backend):
 
 @pytest.mark.parametrize("backend", ["vpp2", "awomo05"])
 def test_runtime_reused_after_toolkit_closes(policy_toolkit, tmp_path, backend):
-    from robots.robodojo.toolkit import RoboDojoToolkit
+    from robots.robodojo import robot_spec
     from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.robots.robot_spec import RunConfig
 
     env, policy, first = policy_toolkit(backend)
-    first.close()
-    first.close()
+    first_session = policy_toolkit.sessions[-1]
+    first_session.close()
+    first_session.close()
     env.reset()
-    second = RoboDojoToolkit(
-        primitives_kwargs={"env": env, "vla_client": policy, "vla_backend": backend},
+    second_session = robot_spec.open_session(
+        runtime_kwargs={"env": env, "vla_client": policy, "vla_backend": backend},
         dashboard_events=NullDashboardEventSink(),
-        memory=first.memory,
+        config=RunConfig(
+            recipe_tag="test",
+            output_dir=tmp_path / "second",
+            prompt_vars={},
+            task_desc={"task": "test"},
+            use_memory=False,
+        ),
         state_output_dir=tmp_path / "second",
     )
+    second = second_session.toolkit
     try:
         result = second.execute_tool(
             f"{backend}_act",
@@ -381,7 +390,7 @@ def test_runtime_reused_after_toolkit_closes(policy_toolkit, tmp_path, backend):
         )
         assert not result.is_error and report(result)["executed_chunks"] == 1
     finally:
-        second.close()
+        second_session.close()
     assert not env.closed
     if backend == "awomo05":
         assert policy.events.count(("end",)) == 2
@@ -392,25 +401,34 @@ def test_runtime_reused_after_toolkit_closes(policy_toolkit, tmp_path, backend):
 def test_exploration_restarts_runtime_after_session_cleanup(
     policy_toolkit, tmp_path, backend, untrusted
 ):
-    from robots.robodojo.toolkit import RoboDojoToolkit
+    from robots.robodojo import robot_spec
     from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.robots.robot_spec import RunConfig
 
     env, policy, first = policy_toolkit(backend, mode="exploration")
+    first_session = policy_toolkit.sessions[-1]
     arguments = {"instruction": "stack blocks"} if backend == "vpp2" else {}
     assert not first.execute_tool(f"{backend}_act", arguments).is_error
     first.cancel_active_and_wait()
     if untrusted:
         env.invalidate_execution()
-    first.close()
+    first_session.close()
     policy.events.clear()
 
-    second = RoboDojoToolkit(
-        primitives_kwargs={"env": env, "vla_client": policy, "vla_backend": backend},
+    second_session = robot_spec.open_session(
+        runtime_kwargs={"env": env, "vla_client": policy, "vla_backend": backend},
         dashboard_events=NullDashboardEventSink(),
-        memory=first.memory,
+        config=RunConfig(
+            recipe_tag="test",
+            output_dir=tmp_path / "second",
+            prompt_vars={},
+            task_desc={"task": "test"},
+            use_memory=False,
+        ),
         mode="exploration",
         state_output_dir=tmp_path / "second",
     )
+    second = second_session.toolkit
     try:
         assert env.frame == 0
         if backend == "awomo05":
@@ -418,7 +436,7 @@ def test_exploration_restarts_runtime_after_session_cleanup(
         result = second.execute_tool(f"{backend}_act", arguments)
         assert not result.is_error and report(result)["executed_chunks"] == 1
     finally:
-        second.close()
+        second_session.close()
     assert not env.closed
 
 
@@ -521,3 +539,52 @@ def test_cancelled_finish_does_not_close_execution_monitor(policy_toolkit, monke
     kit.resume_calls()
     next_call = kit.execute_tool("set_gripper", {"arm": "left", "val": 0.5, "steps": 1})
     assert not next_call.is_error
+
+
+def test_resume_calls_does_not_unpause_env_after_stop_or_while_draining(
+    policy_toolkit, monkeypatch
+):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    env, _policy, kit = policy_toolkit(backend="vpp2")
+    resume_events: list[str] = []
+    orig_resume = env.resume_execution
+
+    def track_resume():
+        resume_events.append("resume")
+        return orig_resume()
+
+    monkeypatch.setattr(env, "resume_execution", track_resume)
+
+    # While an active call is still draining, resume_calls() must raise and
+    # must NOT un-pause env.
+    orig_get_status = env.get_status
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_status():
+        entered.set()
+        assert release.wait(3)
+        return orig_get_status()
+
+    monkeypatch.setattr(env, "get_status", slow_status)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        call_fut = pool.submit(
+            kit.execute_tool, "set_gripper", {"arm": "left", "val": 0.5, "steps": 1}
+        )
+        try:
+            assert entered.wait(3)
+            with kit._scheduler.condition:
+                kit._scheduler._paused = True
+            with pytest.raises(RuntimeError):
+                kit.resume_calls()
+            assert resume_events == []
+        finally:
+            release.set()
+        call_fut.result(timeout=3)
+
+    # After stop_calls(), resume_calls() must NOT un-pause env.
+    kit.stop_calls()
+    kit.resume_calls()
+    assert resume_events == []

@@ -30,7 +30,12 @@ from rpent.dashboard.spec import DashboardSpec
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
-from rpent.robots.runtime import select_runtime_components, try_wait_server
+from rpent.robots.runtime import (
+    select_runtime_components,
+    startup_guard,
+    try_wait_server,
+)
+from rpent.robots.session import RobotSession
 from rpent.utils.config import get_memory_dir, get_repo_root
 from rpent.utils.rpc import make_rpc_client
 
@@ -96,7 +101,7 @@ def get_robot_spec() -> RobotSpec:
     )
 
 
-def get_toolkit(
+def open_session(
     *,
     runtime_kwargs: dict[str, Any],
     dashboard_events: DashboardEventSink,
@@ -104,7 +109,7 @@ def get_toolkit(
     mode: str = "evaluation",
     attempts_per_session: int = 0,
     state_output_dir: Path | str | None = None,
-):
+) -> RobotSession:
     from robots.yam.toolkit import YamToolkit
 
     explore = mode == "exploration"
@@ -119,7 +124,7 @@ def get_toolkit(
         runtime_kwargs = {
             key: value for key, value in runtime_kwargs.items() if key != "model"
         }
-    return YamToolkit(
+    toolkit = YamToolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
         memory=memory,
@@ -130,6 +135,19 @@ def get_toolkit(
         operator_config_path=config.prompt_vars.get("operator_config_path"),
         dashboard_language=config.prompt_vars.get("dashboard_language", "en"),
     )
+
+    def _request_yam_stop() -> None:
+        try:
+            toolkit.env.request_stop()
+        except Exception as err:
+            raise RuntimeError(
+                "Could not deliver YAM stop request during session exit"
+            ) from err
+
+    session = RobotSession(toolkit, name="yam")
+    session.on_close("yam.episode_video", toolkit.save_episode_video)
+    session.on_close("yam.request_stop", _request_yam_stop)
+    return session
 
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
@@ -261,10 +279,11 @@ def _init_runtime(
 
     owned_daemons: dict[str, ProcessDaemon] = {}
     primitives_kwargs: dict[str, Any] = {}
-    if "env" in selected:
-        env_rpc = make_rpc_client(args.env_endpoint)
-        primitives_kwargs.update(
-            try_wait_server(
+    with startup_guard(owned_daemons, dashboard_events) as clients:
+        if "env" in selected:
+            env_rpc = make_rpc_client(args.env_endpoint)
+            clients.append(env_rpc)
+            primitives_kwargs |= try_wait_server(
                 owned_daemons,
                 dashboard_events,
                 "env",
@@ -272,13 +291,13 @@ def _init_runtime(
                 None,
                 5.0 if getattr(args, "dashboard", False) else 300.0,
                 post_fn=lambda: _build_env_runtime_kwargs(args, env_rpc),
+                clients=clients,
             )
-        )
-    if "vla" in selected:
-        assert am is not None
-        vla_rpc = make_rpc_client(am.endpoint)
-        primitives_kwargs.update(
-            try_wait_server(
+        if "vla" in selected:
+            assert am is not None
+            vla_rpc = make_rpc_client(am.endpoint)
+            clients.append(vla_rpc)
+            primitives_kwargs |= try_wait_server(
                 owned_daemons,
                 dashboard_events,
                 "vla",
@@ -286,8 +305,8 @@ def _init_runtime(
                 None,
                 300.0,
                 post_fn=lambda: _build_vla_runtime_kwargs(vla_rpc),
+                clients=clients,
             )
-        )
     return list(owned_daemons.values()), primitives_kwargs
 
 

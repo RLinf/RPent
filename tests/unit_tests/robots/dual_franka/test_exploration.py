@@ -17,6 +17,8 @@
 import argparse
 import json
 from pathlib import Path
+from types import TracebackType
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -221,13 +223,14 @@ def test_explore_prompt_and_factory_use_local_layered_memory(
         and "task-specific" in prompt
     )
     assert "{{" not in prompt and "libero_terminated" not in prompt
-    t = robot_spec.get_toolkit(
+    session = robot_spec.open_session(
         runtime_kwargs={"env": FakeEnv(), "model": None, "task_description": "test"},
         dashboard_events=NullDashboardEventSink(),
         config=config,
         mode="exploration",
         state_output_dir=tmp_path / "session",
     )
+    t = session.toolkit
     assert t.memory.root == tmp_path / "memory"
     rejected = call(
         t, "write_text_file", path=str(tmp_path / "memory/global/no.md"), content="no"
@@ -309,6 +312,18 @@ def test_cli_two_sessions_operator_feedback_and_memory_pipeline(
 
         def close(self):
             pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            tb: TracebackType | None,
+        ) -> Literal[False]:
+            self.close()
+            return False
 
     class Planner:
         def __init__(self, *args, **kwargs):
@@ -634,11 +649,11 @@ def test_cli_direct_verdict_finalizes_and_merges_only_without_errors(
         ),
     )
     monkeypatch.setattr(cli, "get_robot_spec", lambda name: spec)
-    original_toolkit_factory = cli.get_toolkit
+    original_session_factory = cli.open_robot_session
     monkeypatch.setattr(
         cli,
-        "get_toolkit",
-        lambda name, **kwargs: original_toolkit_factory("dual_franka", **kwargs),
+        "open_robot_session",
+        lambda name, **kwargs: original_session_factory("dual_franka", **kwargs),
     )
     monkeypatch.setattr(cli, "build_planner", lambda *args, **kwargs: Planner())
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from robots.robodojo.xpolicylab.toolkit import PolicyToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.planner.base import PlannerCancellation, PlannerResult, build_planner
+from rpent.robots.session import RobotSession
 from rpent.utils.config import get_repo_root
 from rpent.utils.rpc import make_rpc_client
 
@@ -37,7 +39,7 @@ def build_xpolicylab_session(
     output: Path,
     env: RoboDojoEnvClient,
     cancellation: PlannerCancellation,
-) -> tuple[PolicyToolkit, Callable[[], PlannerResult]]:
+) -> tuple[RobotSession, Callable[[], PlannerResult]]:
     """Assemble an evaluation session around an evaluator-owned environment."""
     from components.models.vpp2.client import VPP2Client
 
@@ -65,21 +67,27 @@ def build_xpolicylab_session(
     (output / "system_prompt.txt").write_text(system)
     (output / "user_prompt.txt").write_text(user)
 
-    runtime = {
-        "env": env,
-        "vla_client": VPP2Client(make_rpc_client(config["am_endpoint"])),
-    }
-    if endpoint := config.get("sam3_endpoint"):
-        from components.models.sam3.client import Sam3Client
-
-        runtime["sam3_client"] = Sam3Client(make_rpc_client(endpoint))
     events = NullDashboardEventSink()
-    toolkit = PolicyToolkit(
-        primitives_kwargs=runtime,
-        dashboard_events=events,
-        memory=MemoryManager(memory, memory_access="read_only"),
-        state_output_dir=output,
-    )
+    with ExitStack() as stack:
+        vla_rpc = make_rpc_client(config["am_endpoint"])
+        stack.callback(vla_rpc.close)
+        runtime: dict[str, Any] = {"env": env, "vla_client": VPP2Client(vla_rpc)}
+        if endpoint := config.get("sam3_endpoint"):
+            from components.models.sam3.client import Sam3Client
+
+            sam3_rpc = make_rpc_client(endpoint)
+            stack.callback(sam3_rpc.close)
+            runtime["sam3_client"] = Sam3Client(sam3_rpc)
+        toolkit = PolicyToolkit(
+            primitives_kwargs=runtime,
+            dashboard_events=events,
+            memory=MemoryManager(memory, memory_access="read_only"),
+            state_output_dir=output,
+        )
+        stack.callback(toolkit.close_primitives)
+        toolkit.freeze()
+        session = RobotSession(toolkit, name="robodojo.xpolicylab")
+        session.on_close("robodojo.resources", stack.pop_all().close)
 
     def solve() -> PlannerResult:
         planner = build_planner(
@@ -101,4 +109,4 @@ def build_xpolicylab_session(
             cancellation=cancellation,
         )
 
-    return toolkit, solve
+    return session, solve

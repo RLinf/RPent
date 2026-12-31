@@ -318,9 +318,11 @@ class ToolScheduler:
         with self.condition:
             self.condition.wait_for(lambda: all(call.done for call in calls))
 
-    def resume(self) -> None:
+    def resume(self, *, before_resume_locked: Callable[[], None] | None = None) -> None:
         with self.condition:
             if self.active or self.pending:
                 raise RuntimeError("Wait for tool cleanup before resuming.")
             if not self.closed:
+                if before_resume_locked is not None:
+                    before_resume_locked()
                 self.paused = False

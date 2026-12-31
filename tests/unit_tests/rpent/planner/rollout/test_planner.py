@@ -390,7 +390,7 @@ def test_rollout_planner_standard_toolkit_schema_placeholders_and_readonly_filte
     list_dir_schema = json.dumps(tools_sent["list_dir"]["parameters"])
     assert "{{output_dir}}" not in list_dir_schema
     assert str(tmp_path) in list_dir_schema
-    kit.close()
+    kit.stop_calls()
 
 
 def test_rollout_planner_honors_toolkit_tool_budget() -> None:
@@ -1416,7 +1416,7 @@ def test_rollout_planner_plain_toolkit_parallel_batchable_without_overrides() ->
     assert res.stats["parallel_read_turns"] == 1
     assert res.stats["parallel_read_calls_total"] == 2
     assert res.stats["tool_calls"] == 2
-    kit.close()
+    kit.stop_calls()
 
 
 def test_rollout_planner_import_stays_lightweight() -> None:

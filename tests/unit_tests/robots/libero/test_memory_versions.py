@@ -298,7 +298,11 @@ def test_task_model_changes_resolve_root_again_without_changing_effort(
     from rpent.dashboard.events import NullDashboardEventSink
 
     monkeypatch.setattr(memory_cli, "get_memory_dir", lambda _: tmp_path / "cache")
-    monkeypatch.setattr(toolkit, "LiberoToolkit", lambda **kw: SimpleNamespace(**kw))
+    monkeypatch.setattr(
+        toolkit,
+        "LiberoToolkit",
+        lambda **kw: SimpleNamespace(**kw, save_episode_video=lambda: None),
+    )
     spec = robot_spec.get_robot_spec()
     parser = run_cli._build_argparser()
     spec.add_cli_args(parser, use_dashboard=False)
@@ -330,11 +334,11 @@ def test_task_model_changes_resolve_root_again_without_changing_effort(
         )
         assert str(root / "MEMORY.md") in prompt
         assert "MULTI-ATTEMPT EXPLORE MODE" not in prompt
-        bound = robot_spec.get_toolkit(
+        bound = robot_spec.open_session(
             runtime_kwargs={},
             dashboard_events=NullDashboardEventSink(),
             config=config,
-        )
+        ).toolkit
         assert bound.memory.root == root.resolve()
         assert (bound.memory.root / "MEMORY.md").read_text() == version
 
@@ -442,6 +446,7 @@ def test_dashboard_selects_claimed_model_before_task_runtime(
         task_finalization_cancelled=False,
         session_state="task_starting",
         operator_verdict=None,
+        report_task_warning=lambda warning: None,
     )
     error = dashboard._run_dashboard_task(
         args=args,

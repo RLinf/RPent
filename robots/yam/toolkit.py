@@ -100,7 +100,7 @@ class YamToolkit(Toolkit):
         self._continuation_count = 0
         self._operator_waiting_episode: str | None = None
         self._latest_status: dict[str, Any] = {}
-        self._primitives = YamPrimitives(
+        self._primitives: YamPrimitives = YamPrimitives(
             check_cancelled=self.raise_if_cancelled,
             operator_supervised=tracking_hold_operator_supervised(
                 mode, operator_config_path
@@ -120,6 +120,11 @@ class YamToolkit(Toolkit):
         # Only adopting a live, continuable episode spends the first attempt.
         if classify_episode(self._latest_status)["can_continue"]:
             self._attempt_budget.advance()
+
+    @property
+    def env(self) -> Any:
+        """Return the underlying YAM environment client."""
+        return self._primitives.env
 
     def _register_yam_tools(self) -> None:
         self.add_tool(self.status)
@@ -300,7 +305,7 @@ class YamToolkit(Toolkit):
                 "notice": "Wait for a matching ready receipt. Do not poll reset; no attempt was spent.",
             }
             return ToolResult(data=payload)
-        self._save_episode_video()
+        self.save_episode_video()
         result = self._primitives.reset()
         # The initial ready/reset opens attempt 1 rather than bumping attempt.
         attempt = self._attempt_budget.advance()
@@ -398,13 +403,9 @@ class YamToolkit(Toolkit):
             )
         return captured
 
-    def cancel_active_and_wait(self) -> None:
-        outcome = self._scheduler.cancel_guarded()
-        try:
-            if outcome.had_active:
-                self._primitives.env.request_stop()
-        finally:
-            self._scheduler.wait(outcome.calls)
+    def _on_calls_cancelled(self, *, had_active: bool) -> None:
+        if had_active:
+            self._primitives.env.request_stop()
 
     @tool
     def render(self) -> ToolResult:
@@ -501,20 +502,7 @@ class YamToolkit(Toolkit):
         payload = getattr(self._primitives, name)(**kwargs)
         return ToolResult(data=payload)
 
-    def close(self) -> None:
-        super().close()
-        stop_error = None
-        try:
-            self._primitives.env.request_stop()
-        except Exception as error:
-            stop_error = error
-        self._save_episode_video()
-        if stop_error:
-            raise RuntimeError(
-                "Could not deliver YAM stop request during toolkit close"
-            ) from stop_error
-
-    def _save_episode_video(self) -> None:
+    def save_episode_video(self) -> None:
         frames = self._primitives.stop_recording()
         if frames:
             self._state.save(

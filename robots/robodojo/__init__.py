@@ -17,9 +17,9 @@
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from robots.robodojo.robot_spec import get_robot_spec, get_toolkit
+    from robots.robodojo.robot_spec import get_robot_spec, open_session
 
-__all__ = ["get_robot_spec", "get_toolkit"]
+__all__ = ["get_robot_spec", "open_session"]
 
 
 def __getattr__(name: str) -> Any:

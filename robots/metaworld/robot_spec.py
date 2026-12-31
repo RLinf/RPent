@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -35,8 +36,8 @@ from rpent.evaluation import write_json_atomic
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
-from rpent.robots.runtime import try_spawn_server, try_wait_server
-from rpent.tools.toolkit import Toolkit
+from rpent.robots.runtime import startup_guard, try_spawn_server, try_wait_server
+from rpent.robots.session import RobotSession
 from rpent.utils.config import (
     add_cuda_device_arg,
     get_memory_dir,
@@ -143,32 +144,17 @@ def _spawn(args, output_dir):
         log_path=str(output_dir / "env_server.log"),
     )
     daemon.start()
-    return daemon, make_rpc_client(f"http://{host}:{port}")
-
-
-def _connect_wam(endpoint: str, dashboard_events) -> Any:
-    """Bind the borrowed WAM worker; its owner keeps the service running."""
-    from components.sim.metaworld.wam_client import MetaWorldWAMClient
-
-    _, probe = try_spawn_server(
-        {}, dashboard_events, "wam", lambda: (None, make_rpc_client(endpoint))
-    )
     try:
-        return try_wait_server(
-            {},
-            dashboard_events,
-            "wam",
-            probe,
-            None,
-            30,
-            post_fn=lambda: MetaWorldWAMClient.connect(endpoint),
-        )
-    finally:
-        probe.close()
+        return daemon, make_rpc_client(f"http://{host}:{port}")
+    except BaseException:
+        with suppress(Exception):
+            daemon.stop()
+        raise
 
 
 def _init_runtime(args, output_dir, dashboard_events, components=None):
     """Bind the external WAM before starting or borrowing the environment."""
+    from components.sim.metaworld.wam_client import MetaWorldWAMClient
     from robots.metaworld.env_client import MetaWorldEnvClient
 
     available = {"env", "wam"} if args.am_endpoint else {"env"}
@@ -178,43 +164,74 @@ def _init_runtime(args, output_dir, dashboard_events, components=None):
             f"expected MetaWorld runtime components in {sorted(available)}, "
             f"got {sorted(unknown)}"
         )
+    daemons: dict[str, ProcessDaemon] = {}
     runtime_kwargs: dict[str, Any] = {}
-    if "wam" in selected:
-        runtime_kwargs["wam_client"] = _connect_wam(args.am_endpoint, dashboard_events)
-    if "env" not in selected:
-        return [], runtime_kwargs
-    daemons = {}
-    expected = {
-        "task": args.task,
-        "seed": args.seed,
-        "max_episode_steps": args.max_episode_steps,
-        "camera": args.camera,
-    }
     try:
-        daemon, rpc = try_spawn_server(
-            daemons, dashboard_events, "env", lambda: _spawn(args, output_dir)
-        )
+        with startup_guard(daemons, dashboard_events) as clients:
+            if "wam" in selected:
+                _, probe = try_spawn_server(
+                    daemons,
+                    dashboard_events,
+                    "wam",
+                    lambda: (None, make_rpc_client(args.am_endpoint)),
+                    clients=clients,
+                )
 
-        def connect() -> MetaWorldEnvClient:
-            client = MetaWorldEnvClient(rpc, expected_meta=expected)
-            write_json_atomic(
-                output_dir / "environment.json", client.get_runtime_info()
-            )
-            return client
+                def connect_wam() -> MetaWorldWAMClient:
+                    client = MetaWorldWAMClient.connect(args.am_endpoint)
+                    clients.append(client)
+                    return client
 
-        runtime_kwargs["env_client"] = try_wait_server(
-            daemons,
-            dashboard_events,
-            "env",
-            rpc,
-            daemon,
-            120,
-            post_fn=connect,
-        )
+                wam = try_wait_server(
+                    daemons,
+                    dashboard_events,
+                    "wam",
+                    probe,
+                    None,
+                    30,
+                    post_fn=connect_wam,
+                    clients=clients,
+                )
+                clients.remove(probe)
+                with suppress(Exception):
+                    probe.close()
+                runtime_kwargs["wam_client"] = wam
+            if "env" in selected:
+                expected = {
+                    "task": args.task,
+                    "seed": args.seed,
+                    "max_episode_steps": args.max_episode_steps,
+                    "camera": args.camera,
+                }
+                daemon, rpc = try_spawn_server(
+                    daemons,
+                    dashboard_events,
+                    "env",
+                    lambda: _spawn(args, output_dir),
+                    clients=clients,
+                )
+
+                def connect() -> MetaWorldEnvClient:
+                    client = MetaWorldEnvClient(rpc, expected_meta=expected)
+                    write_json_atomic(
+                        output_dir / "environment.json", client.get_runtime_info()
+                    )
+                    return client
+
+                runtime_kwargs["env_client"] = try_wait_server(
+                    daemons,
+                    dashboard_events,
+                    "env",
+                    rpc,
+                    daemon,
+                    120,
+                    post_fn=connect,
+                    clients=clients,
+                )
     except BaseException:
         if "wam_client" in runtime_kwargs:
-            runtime_kwargs["wam_client"].close()
-            dashboard_events.emit(RuntimeStatusEvent("wam", "pending"))
+            with suppress(Exception):
+                dashboard_events.emit(RuntimeStatusEvent("wam", "pending"))
         raise
     return list(daemons.values()), runtime_kwargs
 
@@ -285,7 +302,7 @@ def get_robot_spec() -> RobotSpec:
     )
 
 
-def get_toolkit(
+def open_session(
     *,
     runtime_kwargs: dict[str, Any],
     dashboard_events: DashboardEventSink,
@@ -294,13 +311,13 @@ def get_toolkit(
     attempts_per_session: int = 0,
     state_output_dir: Path | str | None = None,
     **kwargs: Any,
-) -> Toolkit:
-    """Build a composed visual toolkit for one fixed episode."""
+) -> RobotSession:
+    """Open a MetaWorld session for one fixed episode."""
     from robots.metaworld.adapter import build_metaworld_toolkit
 
     if mode != "evaluation":
         raise ValueError("MetaWorld currently supports fixed evaluation episodes only")
-    return build_metaworld_toolkit(
+    toolkit = build_metaworld_toolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
         memory=(
@@ -312,3 +329,4 @@ def get_toolkit(
         in_memory=bool(kwargs.get("in_memory", False)),
         image_delivery=kwargs.get("image_delivery", "all"),
     )
+    return RobotSession(toolkit, name="metaworld")

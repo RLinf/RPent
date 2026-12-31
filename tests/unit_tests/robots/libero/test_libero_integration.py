@@ -522,7 +522,11 @@ def test_close_saves_video_and_handles_video_errors(tmp_path, monkeypatch, failu
         SimpleNamespace(save=save),
     )
 
-    toolkit.close()
+    from rpent.robots.session import RobotSession
+
+    session = RobotSession(toolkit, name="libero")
+    session.on_close("libero.episode_video", toolkit.save_episode_video)
+    session.close()
 
     stop.assert_called_once_with()
     if failure == "stop":

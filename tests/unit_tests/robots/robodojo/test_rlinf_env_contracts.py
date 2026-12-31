@@ -495,7 +495,7 @@ def test_policy_capture_keeps_confirmed_actions(
     )
     with ToolCallCapture(state, tool_id).bind():
         feedback = toolkit.execute_tool(name, arguments)
-    toolkit.close()
+    toolkit.stop_calls()
 
     assert feedback.is_error is bool(fault)
     call = state.get_tool_call(tool_id)
@@ -570,7 +570,7 @@ def test_gripper_capture_stops_at_the_last_confirmed_action(
         with ToolCallCapture(state, call).bind():
             result = toolkit.execute_tool("set_gripper", args)
     finally:
-        toolkit.close()
+        toolkit.stop_calls()
     assert result.is_error and len(scene.executed) == 2
     (confirmed,) = state.action_records()
     assert confirmed.tool_call_id == call and confirmed.source == "tool_computed"
@@ -622,7 +622,7 @@ def test_unexecuted_actions_are_not_recorded(
             result = toolkit._primitives.env.step_joint_update("left", gripper=1.0)
             assert result["executed_actions"] == 0
 
-    toolkit.close()
+    toolkit.stop_calls()
     assert scene.executed == []
     assert state.action_records() == []
     call = state.get_tool_call(tool_id)

@@ -50,9 +50,11 @@ from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
+    startup_guard,
     try_spawn_server,
     try_wait_server,
 )
+from rpent.robots.session import RobotSession
 from rpent.utils.config import (
     add_cuda_device_arg,
     get_memory_dir,
@@ -212,7 +214,7 @@ def get_robot_spec() -> RobotSpec:
     """Return the RoboCasa robot identity, prompt bundle, and runner hooks.
 
     Tool schemas, handlers, server lifecycle, and the MCP allowlist live on
-    the RoboCasa toolkit (see :func:`get_toolkit`).
+    the RoboCasa toolkit (see :func:`open_session`).
     """
     return RobotSpec(
         name="robocasa",
@@ -234,7 +236,7 @@ def get_robot_spec() -> RobotSpec:
     )
 
 
-def get_toolkit(
+def open_session(
     *,
     runtime_kwargs: dict[str, Any],
     dashboard_events: DashboardEventSink,
@@ -242,8 +244,8 @@ def get_toolkit(
     mode: str = "evaluation",
     attempts_per_session: int = 0,
     state_output_dir: Path | str | None = None,
-):
-    """Return the RoboCasa toolkit for the current session."""
+) -> RobotSession:
+    """Open the RoboCasa session and register its video flush hook."""
     from robots.robocasa.toolkit import RoboCasaToolkit
 
     memory: MemoryManager | None = None
@@ -262,7 +264,7 @@ def get_toolkit(
             }
         )
         memory = RoboCasaMemoryManager(selection, output_dir=config.output_dir)
-    return RoboCasaToolkit(
+    toolkit = RoboCasaToolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
         memory=memory,
@@ -271,6 +273,9 @@ def get_toolkit(
         attempts_per_session=attempts_per_session,
         state_output_dir=state_output_dir,
     )
+    session = RobotSession(toolkit, name="robocasa")
+    session.on_close("robocasa.episode_video", toolkit.save_episode_video)
+    return session
 
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
@@ -549,26 +554,24 @@ def _init_runtime(
 
     pending: dict[str, tuple[ProcessDaemon | None, RpcClient]] = {}
     owned_daemons: dict[str, ProcessDaemon] = {}
-    for component, starter in starters.items():
-        if component in selected:
-            pending[component] = try_spawn_server(
+    runtime_kwargs: dict[str, Any] = {}
+    with startup_guard(owned_daemons, dashboard_events) as clients:
+        for component, starter in starters.items():
+            if component in selected:
+                pending[component] = try_spawn_server(
+                    owned_daemons, dashboard_events, component, starter, clients=clients
+                )
+
+        for component, (daemon, rpc) in pending.items():
+            runtime_kwargs |= try_wait_server(
                 owned_daemons,
                 dashboard_events,
                 component,
-                starter,
+                rpc,
+                daemon,
+                timeouts[component],
+                post_fn=partial(connectors[component], rpc),
+                clients=clients,
             )
-
-    runtime_kwargs: dict[str, Any] = {}
-    for component, (daemon, rpc) in pending.items():
-        component_kwargs = try_wait_server(
-            owned_daemons,
-            dashboard_events,
-            component,
-            rpc,
-            daemon,
-            timeouts[component],
-            post_fn=partial(connectors[component], rpc),
-        )
-        runtime_kwargs.update(component_kwargs)
 
     return list(owned_daemons.values()), runtime_kwargs

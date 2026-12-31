@@ -15,6 +15,7 @@
 """Dashboard startup memory requirements before shared robot services."""
 
 import argparse
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -176,8 +177,13 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     monkeypatch.setattr(dashboard, "build_planner", _fake_build_planner)
     monkeypatch.setattr(
         dashboard,
-        "get_toolkit",
-        lambda *args, **kwargs: _StubToolkit(tmp_path / "env"),
+        "open_robot_session",
+        lambda *args, **kwargs: SimpleNamespace(
+            toolkit=_StubToolkit(tmp_path / "env"),
+            errors=(),
+            on_close=lambda *_: None,
+            close=lambda: [],
+        ),
     )
 
     def _parse_config(a):
@@ -221,6 +227,9 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         emit=lambda event: None,
         bind_toolkit=lambda tk: None,
         unbind_toolkit=lambda tk: None,
+        bind_session=lambda tk, *, operator=None: nullcontext(operator),
+        report_task_warning=lambda warning: None,
+        request_shutdown=lambda: None,
     )
 
     # 1) Native session with task overrides keeps base args and passes task_args to RunFinalizationContext.

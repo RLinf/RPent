@@ -85,23 +85,60 @@ class DashboardServer:
         self._static_dir = dashboard_dir / "static"
         self._app = self._build_app()
         self._server: uvicorn.Server | None = None
+        self._thread: threading.Thread | None = None
+        self._stopping = threading.Event()
 
     def start(self) -> str:
         """Launch uvicorn in a daemon thread; return the base URL once serving."""
+        if self._stopping.is_set():
+            raise RuntimeError("dashboard server was stopped before start")
         port = self.port or pick_free_port(self.host)
-        config = uvicorn.Config(
-            self._app, host=self.host, port=port, log_level="warning"
+        server = uvicorn.Server(
+            uvicorn.Config(self._app, host=self.host, port=port, log_level="warning")
         )
-        self._server = uvicorn.Server(config)
-        threading.Thread(target=self._server.run, daemon=True).start()
+        thread = threading.Thread(target=server.run, daemon=True)
+        self._server, self._thread = server, thread
+        thread.start()
 
-        t0 = time.time()
-        while not self._server.started and time.time() - t0 < 10:
-            time.sleep(0.05)
-        if not self._server.started:
-            raise RuntimeError(f"dashboard server did not start on {self.host}:{port}")
+        deadline = time.monotonic() + 10.0
+        try:
+            while (
+                not server.started
+                and not self._stopping.is_set()
+                and thread.is_alive()
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
+            if self._stopping.is_set() or not server.started:
+                raise RuntimeError(
+                    f"dashboard server did not start on {self.host}:{port}"
+                )
+        except BaseException:
+            self._stopping.set()
+            server.should_exit = True
+            if thread.is_alive():
+                thread.join(timeout=1.0)
+            raise
         self.port = port
         return f"http://{self.host}:{port}"
+
+    def stop(self, timeout: float = 5.0) -> None:
+        """Stop uvicorn and unblock active SSE streams."""
+        self._stopping.set()
+        try:
+            self._state.request_shutdown()
+        finally:
+            if self._server is not None:
+                self._server.should_exit = True
+            t = self._thread
+            if t and t.is_alive() and t is not threading.current_thread():
+                t.join(timeout=timeout)
+
+    def __enter__(self) -> DashboardServer:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.stop()
 
     # -- routes ------------------------------------------------------------
 
@@ -324,12 +361,16 @@ class DashboardServer:
         def api_stream() -> StreamingResponse:
             async def gen():
                 version = -1
-                while True:
+                while not self._stopping.is_set():
                     version, snapshot = await asyncio.to_thread(
                         self._state.wait_for_snapshot,
                         version,
                         timeout=15.0,
                     )
+                    if self._stopping.is_set() or (
+                        self._server is not None and self._server.should_exit
+                    ):
+                        break
                     if snapshot is None:
                         yield ": keepalive\n\n"
                     else:

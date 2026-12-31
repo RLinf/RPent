@@ -17,14 +17,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from rpent.dashboard.state import ClaimedTask, DashboardState
-from rpent.robots.runtime import close_runtime_clients
+from rpent.robots.runtime import RobotRuntime
 from rpent.utils.logging import get_logger
-
-if TYPE_CHECKING:
-    from rpent.utils.daemon import ProcessDaemon
 
 logger = get_logger("dashboard_session")
 
@@ -40,10 +37,7 @@ class DashboardSessionController:
         self,
         *,
         state: DashboardState,
-        start_shared: Callable[
-            [],
-            tuple[list[ProcessDaemon], dict[str, Any]],
-        ],
+        start_shared: Callable[[], RobotRuntime],
         run_task: Callable[
             [ClaimedTask, dict[str, Any]],
             BaseException | str | None,
@@ -55,50 +49,40 @@ class DashboardSessionController:
 
     def run(self) -> None:
         """Start shared services, then consume last-write-wins task commands."""
-        shared_daemons: list[ProcessDaemon] = []
-        shared_runtime_kwargs: dict[str, Any] = {}
         try:
-            try:
-                shared_daemons, shared_runtime_kwargs = self._start_shared()
-            except Exception as exc:
-                self._state.fail_session(exc)
-                return
+            shared_runtime = self._start_shared()
+        except Exception as exc:
+            self._state.fail_session(exc)
+            return
 
-            self._state.shared_services_ready()
-            while True:
-                claimed = self._state.wait_for_task()
-                if claimed is None:
-                    break
-                try:
-                    error = self._run_task(claimed, shared_runtime_kwargs)
-                except DashboardTaskCancelled:
-                    self._state.complete_task(state="cancelled")
-                    continue
-                except Exception as exc:
-                    error = exc
+        try:
+            with shared_runtime:
+                self._state.shared_services_ready()
+                while True:
+                    claimed = self._state.wait_for_task()
+                    if claimed is None:
+                        break
+                    try:
+                        error = self._run_task(claimed, shared_runtime.resources)
+                    except DashboardTaskCancelled:
+                        self._state.complete_task(state="cancelled")
+                        continue
+                    except Exception as exc:
+                        error = exc
 
-                if error:
-                    state = "failed"
-                elif (
-                    self._state.task_finalization_cancelled
-                    or self._state.task_replacement_requested
-                ):
-                    state = "cancelled"
-                else:
-                    state = "succeeded"
-                self._state.complete_task(
-                    state=state,
-                    error=error,
-                )
+                    if error:
+                        state = "failed"
+                    elif (
+                        self._state.task_finalization_cancelled
+                        or self._state.task_replacement_requested
+                    ):
+                        state = "cancelled"
+                    else:
+                        state = "succeeded"
+                    self._state.complete_task(state=state, error=error)
         finally:
-            cleanup_errors = close_runtime_clients(shared_runtime_kwargs)
-            for daemon in reversed(shared_daemons):
-                try:
-                    daemon.stop()
-                except Exception as exc:
-                    cleanup_errors.append(str(exc))
-            if cleanup_errors:
+            if shared_runtime.cleanup_errors:
                 logger.warning(
                     "shared runtime cleanup failed: %s",
-                    "; ".join(cleanup_errors),
+                    "; ".join(str(err) for err in shared_runtime.cleanup_errors),
                 )

@@ -79,7 +79,7 @@ def test_stateless_policy_tools_excludes_observe_and_records_cells(
         blocked = tools.execute_tool("python", {"code": "x = 1"})
         assert blocked.data.get("code") == "already_finished"
     finally:
-        tools.close()
+        tools.stop_calls()
 
 
 def test_interrupted_call_rolls_back_memo_and_tracks_uncertain(
@@ -98,7 +98,7 @@ def test_interrupted_call_rolls_back_memo_and_tracks_uncertain(
         assert tools.execution_uncertain is True
         assert tools.memo == {}
     finally:
-        tools.close()
+        tools.stop_calls()
 
 
 def test_execute_python_cell_safely_and_summary_fallback(
@@ -111,7 +111,7 @@ def test_execute_python_cell_safely_and_summary_fallback(
         res = asyncio.run(_execute_python_cell_safely(tools, "robo.move(dx=0.25)"))
         assert not res.is_error and robot.moves == [0.25]
     finally:
-        tools.close()
+        tools.stop_calls()
 
     assert summarize_cell_tool_result(None, fallback_error="boom") == "error=boom"
     assert summarize_cell_tool_result(None) == "completed"

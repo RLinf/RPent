@@ -111,8 +111,8 @@ def _policy_ctx(
         yield provider, robot
     finally:
         robot.release.set()
-        provider.close()
-        robot.close()
+        provider.stop_calls()
+        robot.stop_calls()
 
 
 @pytest.fixture
@@ -423,7 +423,7 @@ def test_external_cancel_during_robot_call_drains_and_requires_resume(policy):
     assert _run(provider, "print(memo['kept'])")["stdout"] == "123\n"
 
 
-def test_external_cancel_when_idle_pauses_both_and_close_resumes(policy):
+def test_external_cancel_when_idle_pauses_both_and_stop_calls_resumes(policy):
     provider, robot = policy
     provider.cancel_active_and_wait()
     assert robot.cancel_count == 1
@@ -432,7 +432,7 @@ def test_external_cancel_when_idle_pauses_both_and_close_resumes(policy):
     assert _run(provider, "42")["code"] == "tool_cancelled"
     assert robot.execute_tool("move", {"distance": 1}).data["code"] == "tool_cancelled"
 
-    provider.close()
+    provider.stop_calls()
     assert robot.resume_count == 1
     assert robot._scheduler.paused is False
     assert robot.execute_tool("move", {"distance": 2}).data == {"distance": 2}
@@ -505,10 +505,10 @@ def test_python_returns_finish_without_closing_borrowed_robot(
     assert cell["stdout"] == "before finish\n"
     assert _run(provider, "x = 2")["code"] == "tool_cancelled"
 
-    # finish -> cancel_active_and_wait() -> close() performs zero redundant
+    # finish -> cancel_active_and_wait() -> stop_calls() performs zero redundant
     # pause/resume calls on the underlying toolkit.
     provider.cancel_active_and_wait()
-    provider.close()
+    provider.stop_calls()
     assert robot.cancel_count == 0
     assert robot.resume_count == 0
     assert not robot.execute_tool("move", {"distance": 1}).is_error
@@ -561,10 +561,10 @@ def test_finish_accepted_before_cancel_latches_verdict_and_skips_underlying_paus
         finish_release.set()
 
 
-def test_close_catches_and_logs_resume_error_without_masking_primary_exception(
+def test_stop_calls_catches_and_logs_resume_error_without_masking_primary_exception(
     tmp_path, monkeypatch, caplog
 ):
-    # Case 1: unresumed external cancel where resume_calls() fails during close().
+    # Case 1: unresumed external cancel where resume_calls() fails during stop_calls().
     with _policy_ctx(tmp_path, monkeypatch, subdir="p1") as (provider1, robot1):
 
         def _failing_resume1() -> None:
@@ -573,10 +573,12 @@ def test_close_catches_and_logs_resume_error_without_masking_primary_exception(
         robot1.resume_calls = _failing_resume1
         provider1.cancel_active_and_wait()
         with caplog.at_level(logging.WARNING):
-            provider1.close()
-        assert "resume_calls() raised during CodePolicyTools.close()" in caplog.text
+            provider1.stop_calls()
+        assert (
+            "resume_calls() raised during CodePolicyTools.stop_calls()" in caplog.text
+        )
 
-    # Case 2: active call during close() where cancel fails AND resume fails ->
+    # Case 2: active call during stop_calls() where cancel fails AND resume fails ->
     # primary cancel exception is NOT masked.
     with _policy_ctx(tmp_path, monkeypatch, subdir="p2") as (provider2, robot2):
 
@@ -595,7 +597,7 @@ def test_close_catches_and_logs_resume_error_without_masking_primary_exception(
                 running = pool.submit(_run, provider2, "robo.block()")
                 try:
                     assert robot2.entered.wait(3)
-                    closing = pool.submit(provider2.close)
+                    closing = pool.submit(provider2.stop_calls)
                     assert robot2.stopping.wait(3)
                 finally:
                     robot2.release.set()
@@ -604,7 +606,10 @@ def test_close_catches_and_logs_resume_error_without_masking_primary_exception(
                     with pytest.raises(RuntimeError, match="cancel boom"):
                         closing.result(timeout=3)
             assert provider2.execution_uncertain is True
-            assert "resume_calls() raised during CodePolicyTools.close()" in caplog.text
+            assert (
+                "resume_calls() raised during CodePolicyTools.stop_calls()"
+                in caplog.text
+            )
         finally:
             del robot2.cancel_active_and_wait
             del robot2.resume_calls
@@ -640,8 +645,8 @@ def test_resume_calls_waits_for_active_calls_and_only_resumes_when_paused_by_us(
         assert robot.resume_count == 1
         assert robot._scheduler.paused is True
 
-        # 3. resume_calls() after close() is an idempotent no-op.
-        provider.close()
+        # 3. resume_calls() after stop_calls() is an idempotent no-op.
+        provider.stop_calls()
         provider.resume_calls()
         assert robot.resume_count == 1
         assert _run(provider, "42")["code"] == "tool_cancelled"
@@ -677,7 +682,7 @@ def test_concurrent_cancels_propagate_error_and_mark_uncertain(tmp_path, monkeyp
             assert provider.execution_uncertain is True
         finally:
             robot.cancel_active_and_wait = orig_cancel
-            provider.close()
+            provider.stop_calls()
             assert robot.resume_count == 1
 
 
@@ -894,3 +899,50 @@ def test_code_policy_cancel_interrupts_time_sleep(tmp_path, monkeypatch):
         assert result["outcome"] == CellOutcome.CANCELLED.value
         assert provider.memo == {}
         assert wake_elapsed < 1.5
+
+
+def test_stop_calls_waits_for_concurrent_idle_cancel_drain_before_resuming(
+    tmp_path, monkeypatch
+):
+    drain_entered = threading.Event()
+    drain_release = threading.Event()
+    events: list[str] = []
+
+    with _policy_ctx(tmp_path, monkeypatch, subdir="drain-race") as (provider, robot):
+        orig_cancel = robot.cancel_active_and_wait
+        orig_resume = robot.resume_calls
+
+        def _slow_cancel() -> None:
+            events.append("cancel_enter")
+            drain_entered.set()
+            try:
+                assert drain_release.wait(3.0)
+                orig_cancel()
+            finally:
+                events.append("cancel_exit")
+
+        def _tracked_resume() -> None:
+            events.append("resume")
+            orig_resume()
+
+        robot.cancel_active_and_wait = _slow_cancel
+        robot.resume_calls = _tracked_resume
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                cancelling = pool.submit(provider.cancel_active_and_wait)
+                assert drain_entered.wait(3.0)
+                stopping = pool.submit(provider.stop_calls)
+                time.sleep(0.05)
+                assert not stopping.done()
+                assert "resume" not in events
+                drain_release.set()
+                cancelling.result(timeout=3.0)
+                stopping.result(timeout=3.0)
+        finally:
+            drain_release.set()
+            del robot.cancel_active_and_wait
+            del robot.resume_calls
+
+        assert events == ["cancel_enter", "cancel_exit", "resume"]
+        assert robot.resume_count == 1
+        assert robot._scheduler.paused is False

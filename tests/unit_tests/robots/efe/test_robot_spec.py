@@ -32,7 +32,7 @@ from robots.efe.robot_spec import (
     _prepare_prompt_vars,
     _validate_args,
     get_robot_spec,
-    get_toolkit,
+    open_session,
 )
 from robots.efe.toolkit import EfeToolkit
 from rpent.dashboard.events import NullDashboardEventSink
@@ -241,11 +241,12 @@ def test_toolkit_is_built_from_the_configured_memory_and_skills(tmp_path):
     config.prompt_vars["memory_dir"] = str(tmp_path / "memory")
     config.prompt_vars["skills"] = False
 
-    toolkit = get_toolkit(
+    session = open_session(
         runtime_kwargs={"client": FakeEfeClient()},
         dashboard_events=NullDashboardEventSink(),
         config=config,
     )
+    toolkit = session.toolkit
 
     assert isinstance(toolkit, EfeToolkit)
     names = [declaration.name for declaration in toolkit.list_tools()]

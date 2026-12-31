@@ -36,9 +36,11 @@ from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
+    startup_guard,
     try_spawn_server,
     try_wait_server,
 )
+from rpent.robots.session import RobotSession
 from rpent.utils.config import (
     add_cuda_device_arg,
     get_memory_dir,
@@ -122,16 +124,16 @@ def finalize_run(context: RunFinalizationContext) -> Path:
     )
 
 
-def get_toolkit(
+def open_session(
     *,
     runtime_kwargs: dict[str, Any],
     dashboard_events: DashboardEventSink,
     config: RunConfig,
-):
-    """Build the RoboLab toolkit for one episode."""
+) -> RobotSession:
+    """Open the RoboLab session for one episode."""
     from robots.robolab.toolkit import RoboLabToolkit
 
-    return RoboLabToolkit(
+    toolkit = RoboLabToolkit(
         **runtime_kwargs,
         dashboard_events=dashboard_events,
         memory=MemoryManager(config.prompt_vars["memory_dir"])
@@ -139,6 +141,7 @@ def get_toolkit(
         else None,
         output_dir=config.output_dir,
     )
+    return RobotSession(toolkit, name="robolab")
 
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
@@ -341,40 +344,37 @@ def _init_runtime(
     if "vla" in selected and args.policy_backend == "none":
         raise ValueError("Pi0.5 is disabled")
     starters = {"env": _spawn_env, "vla": _spawn_vla}
-    pending = {}
+    pending: dict[str, tuple[ProcessDaemon | None, Any]] = {}
     owned: dict[str, ProcessDaemon] = {}
-    for name in ("env", "vla"):
-        if name in selected:
-            pending[name] = try_spawn_server(
+    runtime: dict[str, Any] = {"model": None}
+    with startup_guard(owned, dashboard_events) as clients:
+        for name in ("env", "vla"):
+            if name in selected:
+                pending[name] = try_spawn_server(
+                    owned,
+                    dashboard_events,
+                    name,
+                    lambda name=name: starters[name](args, output_dir),
+                    clients=clients,
+                )
+        for name, (daemon, rpc) in pending.items():
+            post = (
+                partial(
+                    RoboLabEnvClient,
+                    rpc,
+                    expected_meta={"task": args.task, "seed": args.seed},
+                )
+                if name == "env"
+                else partial(Pi05VLAClient, rpc, embodiment="robolab")
+            )
+            runtime["env" if name == "env" else "model"] = try_wait_server(
                 owned,
                 dashboard_events,
                 name,
-                lambda name=name: starters[name](args, output_dir),
-            )
-    runtime: dict[str, Any] = {"model": None}
-    for name in ("env", "vla"):
-        if name not in pending:
-            continue
-        daemon, rpc = pending[name]
-        if name == "env":
-            post = partial(
-                RoboLabEnvClient,
                 rpc,
-                expected_meta={
-                    "task": args.task,
-                    "seed": args.seed,
-                },
+                daemon,
+                900.0 if name == "env" else 1800.0,
+                post_fn=post,
+                clients=clients,
             )
-        else:
-            post = partial(Pi05VLAClient, rpc, embodiment="robolab")
-        connected = try_wait_server(
-            owned,
-            dashboard_events,
-            name,
-            rpc,
-            daemon,
-            900.0 if name == "env" else 1800.0,
-            post_fn=post,
-        )
-        runtime["env" if name == "env" else "model"] = connected
     return list(owned.values()), runtime

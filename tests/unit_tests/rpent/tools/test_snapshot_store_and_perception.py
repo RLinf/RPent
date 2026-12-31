@@ -1113,7 +1113,7 @@ def test_snapshot_store_lazy_capture_observation_provider_and_rgb_only_segment(
         assert res.data["found"] is True
         assert res.data["world_xyz"] is None
         assert res.data["definition"] == "visible_mask_2d_only"
-    tk.close()
+    tk.stop_calls()
 
     # A failing BatchScopeProvider returns structured ToolResult errors instead of crashing.
     from contextlib import contextmanager
@@ -1146,7 +1146,7 @@ def test_snapshot_store_lazy_capture_observation_provider_and_rgb_only_segment(
     out = tk_broken.execute_readonly_batch([("probe", {})])
     assert broken.seen_args == [{"step": -1}]
     assert out[0].is_error and "scope init exploded" in out[0].data["error"]
-    tk_broken.close()
+    tk_broken.stop_calls()
 
 
 def test_disk_snapshot_store_additional_observations_reset_isolation_and_reserved_extras(

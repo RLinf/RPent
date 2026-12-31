@@ -107,7 +107,7 @@ class Toolkit:
 
     Callers can compose toolkits via :meth:`mount` (:class:`ToolProvider`), or
     subclass ``Toolkit`` and register tools with :meth:`add_tool`. Top-level
-    assembly entrypoints (such as :func:`rpent.robots.base.get_toolkit` after
+    session entrypoints (such as :func:`rpent.robots.base.open_robot_session` after
     attaching external MCP servers) call :meth:`freeze` to lock the tool
     manifest before rendering prompts or wrapping in :class:`CodePolicyTools`.
     """
@@ -131,8 +131,6 @@ class Toolkit:
         self._provider_mounted_orig_names: dict[int, set[str]] = {}
         self._hooks = hooks
         self._frozen = False
-        self._closing_providers = False
-        self._providers_closed = False
         self._dashboard_events: DashboardEventSink = (
             NullDashboardEventSink() if dashboard_events is None else dashboard_events
         )
@@ -401,7 +399,7 @@ class Toolkit:
         Servers already registered explicitly via :meth:`add_mcp_tools` or a
         mounted :class:`~rpent.tools.mcp_tools.McpToolProvider` are skipped so
         a robot can customize specific servers without duplicating them when
-        ``get_toolkit`` attaches remaining ``RunConfig.mcp_servers``.
+        ``open_robot_session`` attaches remaining ``RunConfig.mcp_servers``.
 
         Args:
             servers: Validated MCP server specs, usually ``RunConfig.mcp_servers``.
@@ -1283,16 +1281,33 @@ class Toolkit:
         raise NotImplementedError
 
     # ------------------------------------------------------------------
-    # Server lifecycle hooks (providers + backward-compatible subclasses)
+    # Call concurrency and cancellation controls
     # ------------------------------------------------------------------
 
     def cancel_active_and_wait(self) -> None:
-        """Pause admission, cancel queued and active calls, and wait for cleanup."""
-        self._scheduler.wait(self._scheduler.cancel())
+        """Cancel in-flight tool calls and wait for them to finish."""
+        self._cancel_and_wait(permanent=False)
+
+    def stop_calls(self) -> None:
+        """Permanently stop future tool calls, cancel in-flight calls, and wait."""
+        self._cancel_and_wait(permanent=True)
+
+    def _cancel_and_wait(self, *, permanent: bool) -> None:
+        outcome = self._scheduler.cancel_guarded(close=permanent)
+        try:
+            self._on_calls_cancelled(had_active=outcome.had_active)
+        finally:
+            self._scheduler.wait(outcome.calls)
+
+    def _on_calls_cancelled(self, *, had_active: bool) -> None:
+        """Hook called after cancelling calls and before waiting for them to drain."""
 
     def resume_calls(self) -> None:
         """Reopen admission after interrupted calls and their workers have drained."""
-        self._scheduler.resume()
+        self._scheduler.resume(before_resume_locked=self._on_calls_resumed)
+
+    def _on_calls_resumed(self) -> None:
+        """Hook called under scheduler lock before reopening admission (skipped when closed)."""
 
     def raise_if_cancelled(self) -> None:
         """Raise at an environment-defined safe cancellation boundary."""
@@ -1306,46 +1321,6 @@ class Toolkit:
                 or any(call.cancel_event.is_set() for call in self._scheduler.active)
             ):
                 raise ToolCancelled("tool operation interrupted")
-
-    def _close_providers(self) -> None:
-        """Close all mounted providers in reverse order, safe against concurrency and BaseException."""
-        with self._scheduler.condition:
-            while self._closing_providers:
-                self._scheduler.condition.wait()
-            if self._providers_closed:
-                return
-            self._closing_providers = True
-
-        try:
-            while True:
-                with self._scheduler.condition:
-                    if not self._providers:
-                        self._provider_tool_names.clear()
-                        self._provider_mounted_orig_names.clear()
-                        self._providers_closed = True
-                        break
-                    provider = self._providers.pop()
-                    self._provider_tool_names.pop(id(provider), None)
-                    self._provider_mounted_orig_names.pop(id(provider), None)
-                try:
-                    provider.close()
-                except Exception:
-                    logger.warning(
-                        "Provider %s close() failed", provider.name, exc_info=True
-                    )
-        finally:
-            with self._scheduler.condition:
-                self._closing_providers = False
-                self._scheduler.condition.notify_all()
-
-    def close(self) -> None:
-        """Idempotently drain active calls, honor subclass cancel hooks, and close providers."""
-        calls = self._scheduler.cancel(close=True)
-        try:
-            self.cancel_active_and_wait()
-        finally:
-            self._scheduler.wait(calls)
-            self._close_providers()
 
     def exploration_continuation(self, *, explicit: bool = False) -> str | None:
         """Return a rule-checked continuation at an idle planner boundary."""

@@ -507,3 +507,52 @@ def test_interrupt_withdraws_unsent_automatic_continuation(tmp_path):
     state.continue_exploration()
     state.request_interrupt()
     assert state.claim_next_pending_message() is None
+
+
+def test_bind_session_already_bound_closes_passed_operator_once(tmp_path: Path) -> None:
+    state = _ready_state(tmp_path)
+    tk1 = MagicMock(spec=Toolkit)
+    op1 = MagicMock()
+    tk2 = MagicMock(spec=Toolkit)
+    op2 = MagicMock()
+
+    state.bind_toolkit(tk1, operator=op1)
+    with pytest.raises(RuntimeError, match="already bound"):
+        with state.bind_session(tk2, operator=op2):
+            raise AssertionError("should not enter context")
+
+    op2.close.assert_called_once()
+    op1.close.assert_not_called()
+    assert state.operator is op1
+    assert state.operator_snapshot()["active"] is True
+
+
+def test_bind_session_stale_operator_close_failure_unbinds_cleanly(
+    tmp_path: Path,
+) -> None:
+    state = _ready_state(tmp_path)
+    tk1 = MagicMock(spec=Toolkit)
+    stale_op = MagicMock()
+    stale_op.close.side_effect = RuntimeError("stale close boom")
+    new_op = MagicMock()
+
+    state.bind_toolkit(tk1, operator=stale_op)
+    with pytest.raises(RuntimeError, match="stale close boom"):
+        with state.bind_session(tk1, operator=new_op):
+            raise AssertionError("should not enter context")
+
+    stale_op.close.assert_called_once()
+    new_op.close.assert_called_once()
+    tk1.cancel_active_and_wait.assert_called_once()
+    assert state.operator is None
+    assert state.operator_snapshot()["active"] is False
+
+    # DashboardState remains usable for a subsequent TaskRun.
+    tk2 = MagicMock(spec=Toolkit)
+    op2 = MagicMock()
+    with state.bind_session(tk2, operator=op2) as bound:
+        assert bound is op2
+        assert state.operator is op2
+        assert state.operator_snapshot()["active"] is True
+    op2.close.assert_called_once()
+    tk2.cancel_active_and_wait.assert_called_once()

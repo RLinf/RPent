@@ -41,7 +41,7 @@ def test_check_exports_handles_direct_and_lazy_getattr_and_flags_missing(tmp_pat
     direct = tmp_path / "robots" / "direct"
     direct.mkdir(parents=True)
     (direct / "__init__.py").write_text(
-        "from robots.direct.spec import get_robot_spec, get_toolkit\n",
+        "from robots.direct.spec import get_robot_spec, open_session\n",
         encoding="utf-8",
     )
     assert robots_check["check_exports"]("robots/direct", tmp_path) == []
@@ -49,7 +49,7 @@ def test_check_exports_handles_direct_and_lazy_getattr_and_flags_missing(tmp_pat
     lazy = tmp_path / "robots" / "lazy"
     lazy.mkdir(parents=True)
     (lazy / "__init__.py").write_text(
-        "__all__ = ['get_robot_spec', 'get_toolkit']\ndef __getattr__(name): ...\n",
+        "__all__ = ['get_robot_spec', 'open_session']\ndef __getattr__(name): ...\n",
         encoding="utf-8",
     )
     assert robots_check["check_exports"]("robots/lazy", tmp_path) == []
@@ -59,7 +59,7 @@ def test_check_exports_handles_direct_and_lazy_getattr_and_flags_missing(tmp_pat
     (broken / "__init__.py").write_text("def get_robot_spec(): ...\n", encoding="utf-8")
     findings = robots_check["check_exports"]("robots/broken", tmp_path)
     assert len(findings) == 1
-    assert "get_toolkit" in findings[0].message
+    assert "open_session" in findings[0].message
 
 
 def test_check_lazy_imports_allows_function_and_type_checking_imports(tmp_path):

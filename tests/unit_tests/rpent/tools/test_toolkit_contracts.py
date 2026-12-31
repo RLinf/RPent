@@ -908,7 +908,7 @@ def test_refresh_observation_is_outside_the_tool_budget(tmp_path, refresh_first)
 def test_refresh_observation_rejects_paused_or_closed_toolkits(tmp_path, close):
     toolkit = _ContractToolkit(tmp_path)
     if close:
-        toolkit.close()
+        toolkit.stop_calls()
     else:
         toolkit.cancel_active_and_wait()
     with pytest.raises(ToolCancelled):

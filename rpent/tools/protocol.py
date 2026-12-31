@@ -70,7 +70,7 @@ class BatchScopeProvider(Protocol):
 
 @runtime_checkable
 class ToolProvider(Protocol):
-    """Composable source of bound :class:`Tool` declarations and lifecycle cleanup."""
+    """Composable source of bound :class:`Tool` declarations."""
 
     @property
     def name(self) -> str:
@@ -79,10 +79,6 @@ class ToolProvider(Protocol):
 
     def tools(self) -> Sequence[Tool]:
         """Return the bound tools exposed by this provider."""
-        ...
-
-    def close(self) -> None:
-        """Release resources owned by this provider when the toolkit closes."""
         ...
 
 
@@ -102,6 +98,3 @@ class BaseToolProvider:
     def tools(self) -> Sequence[Tool]:
         """Collect decorated tools bound to this provider instance."""
         return tuple(iter_tools(self))
-
-    def close(self) -> None:
-        """Release provider-owned resources (no-op by default)."""

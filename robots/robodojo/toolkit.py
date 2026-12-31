@@ -74,18 +74,17 @@ class RoboDojoToolkit(Toolkit):
     ) -> None:
         from robots.robodojo import tools as robodojo_tools
 
-        self.eval_fair = eval_fair
         if eval_fair and primitives_kwargs.get("vla_backend") == "awomo05":
             raise ValueError("Stateful policy execution is not supported in eval-fair")
-
         if mode not in {"evaluation", "exploration"}:
             raise ValueError(f"unsupported mode: {mode}")
-        self._attempt_budget = AttemptBudget(attempts_per_session)
         if eval_fair and mode == "exploration":
             raise ValueError("eval-fair cannot enable exploration")
-        self._mode = mode
         if eval_fair and not getattr(primitives_kwargs.get("env"), "eval_fair", False):
             raise ValueError("eval-fair requires a mode-validated environment client")
+        self.eval_fair = eval_fair
+        self._attempt_budget = AttemptBudget(attempts_per_session)
+        self._mode = mode
         state = EnvState(Path(state_output_dir or get_output_dir()))
         super().__init__(
             dashboard_events=dashboard_events,
@@ -102,7 +101,7 @@ class RoboDojoToolkit(Toolkit):
             self._publish_step(
                 robodojo_tools.dump_state(self._primitives, self._state, log=None)
             )
-        except Exception:
+        except BaseException:
             try:
                 self._primitives.close()
             except Exception:
@@ -110,6 +109,10 @@ class RoboDojoToolkit(Toolkit):
                     "Failed to release primitives after startup error", exc_info=True
                 )
             raise
+
+    def close_primitives(self) -> None:
+        """Close the RoboDojo primitives handle owned by this toolkit."""
+        self._primitives.close()
 
     def flash_observation(self) -> dict:
         """Refresh the public observation used by live Flash grounding."""
@@ -128,9 +131,7 @@ class RoboDojoToolkit(Toolkit):
         env = primitives_kwargs["env"]
         self._primitives = RoboDojoPrimitives(
             env=_CapturingRoboDojoEnvClient(
-                env,
-                self._state,
-                capture_call=partial(_capture_robodojo_call, env),
+                env, self._state, capture_call=partial(_capture_robodojo_call, env)
             ),
             sam3_client=primitives_kwargs.get("sam3_client"),
             vla_client=primitives_kwargs.get("vla_client"),
@@ -299,27 +300,12 @@ class RoboDojoToolkit(Toolkit):
         self._pending_perception = []
         return robodojo_tools.view_env_state(record.step_idx, state=self._state)
 
-    def close(self) -> None:
-        """Drain tools; the runtime owns the environment across planner sessions."""
-        drained = False
-        try:
-            super().close()
-            drained = True
-        finally:
-            try:
-                self._primitives.close()
-            except ExecutionSyncError:
-                if drained:
-                    raise
-                logger.exception("Failed to close execution after tool cleanup failed")
-
-    def cancel_active_and_wait(self) -> None:
-        super().cancel_active_and_wait()
+    def _cancel_and_wait(self, *, permanent: bool) -> None:
+        super()._cancel_and_wait(permanent=permanent)
         self._primitives.env.pause_execution()
 
-    def resume_calls(self) -> None:
+    def _on_calls_resumed(self) -> None:
         self._primitives.env.resume_execution()
-        super().resume_calls()
 
     def _call_robodojo_tool(self, definition, **kwargs):
         name = definition.name

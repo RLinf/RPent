@@ -19,7 +19,7 @@ the next decision. The sequence below follows one run from CLI setup to cleanup.
 1. The CLI reads shared arguments, loads the environment selected by ``--robot``, and registers and validates its arguments.
 2. ``parse_config`` creates a ``RunConfig`` with the task, output directory, and prompt variables.
 3. The runner synchronizes or uses local memory according to the profile, constructs the planner, and renders prompts.
-4. ``init_runtime`` starts or connects to services and returns runtime inputs and owned processes; ``get_toolkit`` creates tools and their memory manager.
+4. ``open_robot_runtime`` starts or connects to services and returns a :class:`~rpent.robots.runtime.RobotRuntime` managing runtime-level processes and clients; ``open_robot_session`` creates a :class:`~rpent.robots.session.RobotSession` wrapping the robot's zero-lifecycle ``Toolkit``, memory manager, and session-scoped ``on_close`` callbacks.
 5. The planner obtains schemas through ``list_tools``, dispatches calls through ``execute_tool``, and consumes text and image results.
 6. Action tools call a VLA or scripted motion. The environment records updated state and observations for the next planning turn.
 7. ``finish``, a run limit, or an error ends planning. The runner saves the transcript, finalizes recordings, and cleans up. Environments that publish evaluation artifacts use their finalization hook.
@@ -153,9 +153,9 @@ Environment Discovery
 
    def get_robot_spec() -> RobotSpec: ...
 
-   def get_toolkit(*, runtime_kwargs, dashboard_events, config): ...
+   def open_session(*, runtime_kwargs, dashboard_events, config) -> RobotSession: ...
 
-``RobotSpec`` declares prompts, CLI arguments, run configuration, service startup, and optional Dashboard and exploration capabilities. ``get_toolkit`` receives the run configuration and constructs tools; some environments accept additional mode or state-directory arguments. See :doc:`interfaces` for contracts and :doc:`add_robot` for integration steps.
+``RobotSpec`` declares prompts, CLI arguments, run configuration, service startup, and optional Dashboard and exploration capabilities. ``open_session`` constructs tools on an unfrozen, zero-lifecycle ``Toolkit``, wraps it in ``RobotSession``, registers session teardown callbacks via ``session.on_close(...)``, and returns that ``session``; some environments accept additional mode or state-directory arguments. ``RobotRuntime`` owns runtime-level services and daemons, while ``RobotSession`` owns session-level teardown (calling ``toolkit.stop_calls()`` first, then running ``on_close`` callbacks in LIFO order). See :doc:`interfaces` for contracts and :doc:`add_robot` for integration steps.
 
 Dashboard Sessions
 ------------------

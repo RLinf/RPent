@@ -202,6 +202,7 @@ def test_dashboard_uses_each_claimed_model(tmp_path, monkeypatch, hub):
             task_finalization_cancelled=False,
             session_state="task_starting",
             operator_verdict=None,
+            report_task_warning=lambda warning: None,
         ),
         claimed=ClaimedTask(
             number=1,

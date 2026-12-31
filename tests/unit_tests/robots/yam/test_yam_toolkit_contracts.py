@@ -457,3 +457,64 @@ def test_cancel_active_and_wait_runs_hooks_unlocked_and_skips_stop_when_idle(
     assert callback_unlocked == [True]
     assert stops == [True]
     assert stop_unlocked == [True]
+
+
+@pytest.mark.parametrize(
+    "failure", [None, RuntimeError("rpc down"), KeyboardInterrupt()]
+)
+def test_open_session_close_order_and_stop_error_semantics(
+    ready_client, tmp_path, monkeypatch, failure
+):
+    from robots.yam import robot_spec
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.robots.robot_spec import RunConfig
+
+    events = []
+    config = RunConfig(
+        recipe_tag="yam_t1_s12",
+        output_dir=tmp_path / "run",
+        prompt_vars={"task_id": 1, "memory_dir": str(tmp_path / "memory")},
+        task_desc={"task_id": 1},
+        use_memory=False,
+    )
+    session = robot_spec.open_session(
+        runtime_kwargs={"env": ready_client, "model": None},
+        dashboard_events=NullDashboardEventSink(),
+        config=config,
+        mode="exploration",
+        state_output_dir=tmp_path / "state",
+    )
+    orig_stop_calls = session.toolkit.stop_calls
+
+    def tracked_stop_calls():
+        events.append("stop_calls")
+        orig_stop_calls()
+
+    def tracked_request_stop():
+        events.append("request_stop")
+        if failure is not None:
+            raise failure
+
+    monkeypatch.setattr(session.toolkit, "stop_calls", tracked_stop_calls)
+    monkeypatch.setattr(ready_client, "request_stop", tracked_request_stop)
+    monkeypatch.setattr(
+        session.toolkit._primitives,
+        "stop_recording",
+        lambda: events.append("save_episode_video") or [],
+    )
+
+    if isinstance(failure, RuntimeError):
+        with pytest.raises(
+            RuntimeError,
+            match="Could not deliver YAM stop request during session exit",
+        ) as exc_info:
+            session.close()
+        assert exc_info.value.__cause__ is failure
+    elif isinstance(failure, BaseException):
+        with pytest.raises(type(failure)) as exc_info:
+            session.close()
+        assert exc_info.value is failure
+    else:
+        session.close()
+
+    assert events == ["stop_calls", "request_stop", "save_episode_video"]

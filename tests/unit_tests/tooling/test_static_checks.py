@@ -70,7 +70,7 @@ def test_check_exports_and_lazy_imports(tmp_path: Path) -> None:
     missing_findings = static_checks.check_exports("robots/missing", tmp_path)
     assert len(missing_findings) == 1
     assert missing_findings[0].severity == "major"
-    assert "get_toolkit" in missing_findings[0].message
+    assert "open_session" in missing_findings[0].message
 
     spec = tmp_path / "robots" / "demo" / "robot_spec.py"
     spec.parent.mkdir(parents=True)

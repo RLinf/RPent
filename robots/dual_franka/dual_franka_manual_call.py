@@ -28,7 +28,7 @@ import os
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +57,8 @@ from robots.franka.runtime_config import (
 from robots.franka.tools import view_camera_meta
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory.manager import MemoryManager
+from rpent.robots.runtime import close_runtime_clients
+from rpent.robots.session import RobotSession
 from rpent.session import EnvState
 from rpent.utils.config import get_repo_root
 from rpent.utils.rpc import make_rpc_client, wait_for_ready
@@ -203,7 +205,16 @@ class ManualDualFrankaEnv:
 
     def __init__(self, endpoint: str):
         self._client = make_rpc_client(endpoint)
-        self.meta = self._client.call("env.get_env_meta", timeout_s=30.0)
+        try:
+            self.meta = self._client.call("env.get_env_meta", timeout_s=30.0)
+        except BaseException:
+            with suppress(Exception):
+                self._client.close()
+            raise
+
+    def close_transport(self) -> None:
+        """Close the underlying RPC transport without shutting down the env."""
+        self._client.close()
 
     def reset(self) -> dict[str, Any]:
         return self._client.call("env.reset", timeout_s=180.0)
@@ -470,10 +481,8 @@ def _call_toolkit_tool(
         attempts_per_session=2,
         state_output_dir=output_dir,
     )
-    try:
-        return toolkit.execute_tool(primitive, params).to_dict()
-    finally:
-        toolkit.close()
+    with RobotSession(toolkit, name="dual_franka") as session:
+        return session.toolkit.execute_tool(primitive, params).to_dict()
 
 
 @contextmanager
@@ -482,6 +491,10 @@ def _connect_components(
 ) -> Iterator[tuple[Any, Pi05VLAClient | None, Sam3Client | None]]:
     """Start missing services through the normal runtime and stop only owned ones."""
     from robots.dual_franka.robot_spec import _init_runtime
+
+    def close_quietly(fn: Any, *a: Any) -> None:
+        with suppress(Exception):
+            fn(*a)
 
     components = set()
     if args.env_endpoint is None:
@@ -498,25 +511,30 @@ def _connect_components(
         task_description="",
         vla_instruction=args.instruction if primitive in _VLA_PRIMITIVES else None,
     )
-    try:
+    with ExitStack() as stack:
+        for daemon in daemons:
+            stack.callback(close_quietly, daemon.stop)
+        stack.callback(close_quietly, close_runtime_clients, runtime)
         if args.env_endpoint is None:
             env = runtime["env"]
         else:
             if not args.no_ready_check:
-                wait_for_ready(
-                    make_rpc_client(args.env_endpoint),
-                    timeout_s=min(args.timeout_s, 60.0),
-                )
+                wait_rpc = make_rpc_client(args.env_endpoint)
+                stack.callback(close_quietly, wait_rpc.close)
+                wait_for_ready(wait_rpc, timeout_s=min(args.timeout_s, 60.0))
             env = ManualDualFrankaEnv(args.env_endpoint)
+            stack.callback(close_quietly, env.close_transport)
         model = runtime.get("model")
         if primitive in _VLA_PRIMITIVES and args.am_endpoint is not None:
             rpc = make_rpc_client(args.am_endpoint)
+            stack.callback(close_quietly, rpc.close)
             if not args.no_ready_check:
                 wait_for_ready(rpc, timeout_s=min(args.timeout_s, 60.0))
             model = Pi05VLAClient(rpc, embodiment="dual_franka")
         sam3 = runtime.get("sam3_client")
         if primitive in _SAM3_PRIMITIVES and args.sam3_endpoint is not None:
             rpc = make_rpc_client(args.sam3_endpoint)
+            stack.callback(close_quietly, rpc.close)
             if not args.no_ready_check:
                 wait_for_ready(rpc, timeout_s=min(args.timeout_s, 60.0))
             sam3 = Sam3Client(rpc)
@@ -544,9 +562,6 @@ def _connect_components(
             ):
                 raise RuntimeError(f"Manual startup reset not completed: {result}")
         yield env, model, sam3
-    finally:
-        for daemon in reversed(daemons):
-            daemon.stop()
 
 
 def main() -> int:

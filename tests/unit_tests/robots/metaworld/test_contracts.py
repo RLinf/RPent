@@ -261,7 +261,7 @@ def test_bad_motion_input_cannot_act(tmp_path, target, gripper, budget):
     )
     assert res.is_error
     env.step.assert_not_called()
-    tk.close()
+    tk.stop_calls()
 
 
 def test_native_dispatch_keeps_images_motion_and_readonly_state(tmp_path):
@@ -340,7 +340,7 @@ def test_native_dispatch_keeps_images_motion_and_readonly_state(tmp_path):
     finished = tk.execute_tool("finish", {"status": "stuck", "summary": "test"})
     assert finished.data["_finish"]
     assert tk.state.latest_record() is record
-    tk.close()
+    tk.stop_calls()
 
 
 def test_in_memory_rollout_mode_exposes_initial_observation_and_status(tmp_path):
@@ -377,11 +377,11 @@ def test_in_memory_rollout_mode_exposes_initial_observation_and_status(tmp_path)
     assert "success" not in init_obs.data
     assert tk.episode_status()["success"] is True
     assert tk.solved() is True
-    tk.close()
+    tk.stop_calls()
 
 
-def test_get_toolkit_skips_memory_when_use_memory_is_false(tmp_path):
-    from robots.metaworld.robot_spec import get_toolkit
+def test_open_session_skips_memory_when_use_memory_is_false(tmp_path):
+    from robots.metaworld.robot_spec import open_session
     from rpent.robots.robot_spec import RunConfig
 
     _, _, env, _ = adapter_harness()
@@ -410,9 +410,10 @@ def test_get_toolkit_skips_memory_when_use_memory_is_false(tmp_path):
         prompt_vars={"policy_mode": "code", "no_am": False},
         use_memory=False,
     )
-    tk = get_toolkit(
+    session = open_session(
         runtime_kwargs={"env_client": env},
         dashboard_events=NullDashboardEventSink(),
         config=config,
     )
+    tk = session.toolkit
     assert tk.memory is None

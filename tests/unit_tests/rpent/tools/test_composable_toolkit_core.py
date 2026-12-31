@@ -34,6 +34,7 @@ from rpent.tools import (
     BaseToolProvider,
     CameraMetadata,
     Toolkit,
+    ToolProvider,
     ToolResult,
     ToolSpec,
     current_tool_operation,
@@ -323,24 +324,17 @@ def test_execute_readonly_batch_lock_groups_and_positional_budget_order() -> Non
     finally:
         release_robot.set()
         release_ws_write.set()
-        tk.close()
+        tk.stop_calls()
 
 
-def test_mount_validation_casefold_freeze_and_concurrent_close() -> None:
-    """Uniform casefold checks, mount validation, freeze(), and concurrent close() waiting for provider teardown."""
-    closed: list[str] = []
-    close_started = threading.Event()
-    release_close = threading.Event()
+def test_mount_validation_casefold_freeze_and_concurrent_stop_calls() -> None:
+    """Uniform casefold checks, mount validation, freeze(), and concurrent stop_calls() waiting for active calls."""
     entered = threading.Event()
     release = threading.Event()
 
     class _Provider(BaseToolProvider):
-        def __init__(
-            self, name: str, *, fail_close: bool = False, slow_close: bool = False
-        ) -> None:
+        def __init__(self, name: str) -> None:
             super().__init__(name)
-            self._fail = fail_close
-            self._slow_close = slow_close
 
         @tool(readonly=True, lock_group=None, observation_mode="none")
         def alpha(self) -> ToolResult:
@@ -352,17 +346,9 @@ def test_mount_validation_casefold_freeze_and_concurrent_close() -> None:
             assert release.wait(5)
             return ToolResult(data={"v": "slow"})
 
-        def close(self) -> None:
-            if self._slow_close:
-                close_started.set()
-                assert release_close.wait(5)
-            closed.append(self.name)
-            if self._fail:
-                raise RuntimeError("boom")
-
     tk = Toolkit(memory=None, action_model_available=False, include_common_tools=False)
-    p1 = _Provider("first", slow_close=True)
-    p2 = _Provider("second", fail_close=True)
+    p1 = _Provider("first")
+    p2 = _Provider("second")
     assert tk.mount(p1) == ("alpha", "slow")
     assert tk.mount(p2, prefix="aux", include=("alpha",)) == ("aux_alpha",)
 
@@ -401,37 +387,34 @@ def test_mount_validation_casefold_freeze_and_concurrent_close() -> None:
         tk_frozen.mount(_Provider("late"), prefix="late")
     with pytest.raises(RuntimeError, match="frozen"):
         tk_frozen.remove_tool("alpha")
-    tk_frozen.close()
-    assert closed == ["p"]
-    closed.clear()
+    tk_frozen.stop_calls()
 
-    # Concurrent close() must wait for BOTH active calls AND slow provider.close() teardown.
+    # Concurrent stop_calls() must wait for active calls and permanently reject mutations/admissions.
     with ThreadPoolExecutor(max_workers=3) as pool:
         slow_fut = pool.submit(tk.execute_tool, "slow", {})
         assert entered.wait(3)
-        close1 = pool.submit(tk.close)
+        stop1 = pool.submit(tk.stop_calls)
         with tk._scheduler.condition:
             assert tk._scheduler.condition.wait_for(
                 lambda: tk._scheduler.closed, timeout=3
             )
         with pytest.raises(RuntimeError, match="closed"):
             tk.mount(_Provider("leaked"), prefix="leaked")
+        stop2 = pool.submit(tk.stop_calls)
+        assert not stop2.done()
         release.set()
         slow_fut.result(timeout=3)
-        assert close_started.wait(3)
-        close2 = pool.submit(tk.close)
-        assert not close2.done()
-        release_close.set()
-        close1.result(timeout=3)
-        close2.result(timeout=3)
+        stop1.result(timeout=3)
+        stop2.result(timeout=3)
 
-    assert closed == ["second", "first"]
+    tk.resume_calls()
+    assert tk.execute_tool("alpha", {}).data["code"] == "tool_cancelled"
 
 
 def test_direct_mount_mcp_provider_decoupled_tracking_and_safe_defaults(
     monkeypatch,
 ) -> None:
-    """MCP server deduplication respects include filters, uses safe robot-uncertainty defaults, and clears cache on close."""
+    """MCP server deduplication respects include filters and uses safe robot-uncertainty defaults."""
     discovered_servers: list[str] = []
 
     def fake_list(spec: McpServerSpec) -> list[Any]:
@@ -485,12 +468,11 @@ def test_direct_mount_mcp_provider_decoupled_tracking_and_safe_defaults(
         assert unannotated.may_have_side_effects_on_error is False
         assert unannotated.mcp_annotations()["destructiveHint"] is True
     finally:
-        tk.close()
-    assert provider._cached_tools is None
+        tk.stop_calls()
 
 
-def test_code_policy_isolation_passthrough_batch_lock_and_close() -> None:
-    """CodePolicyTools validates before freezing, preserves lock groups on batch passthrough, keeps MCP images, and closes own providers."""
+def test_code_policy_isolation_passthrough_batch_lock_and_stop_calls() -> None:
+    """CodePolicyTools validates before freezing, preserves lock groups on batch passthrough, keeps MCP images, and stops calls cleanly."""
     robot_entered = threading.Event()
     release_robot = threading.Event()
     robot_batch_entered = threading.Event()
@@ -577,18 +559,15 @@ def test_code_policy_isolation_passthrough_batch_lock_and_close() -> None:
         assert len(cell_out.images) == 1
         assert [meta.camera for _, meta in cell_out.iter_images()] == ["head"]
     finally:
-        cp_default.close()
-        unfrozen.close()
+        cp_default.stop_calls()
+        unfrozen.stop_calls()
 
-    # Passthrough batch respects lock_group="robot" vs active python cell, honors latch_finish,
-    # and CodePolicyTools.close() closes its own mounted providers.
+    # Passthrough batch respects lock_group="robot" vs active python cell and honors latch_finish.
     release_robot.clear()
     robot_entered.clear()
     inner = Toolkit(memory=None)
     inner.add_tools((move, robot_probe, lims__query))
     inner.freeze()
-
-    own_closed: list[str] = []
 
     class _OwnProvider(BaseToolProvider):
         def __init__(self) -> None:
@@ -602,9 +581,6 @@ def test_code_policy_isolation_passthrough_batch_lock_and_close() -> None:
         )
         def local_info(self) -> ToolResult:
             return ToolResult(data={"local": True})
-
-        def close(self) -> None:
-            own_closed.append(self.name)
 
     cp = CodePolicyTools(
         inner,
@@ -653,9 +629,8 @@ def test_code_policy_isolation_passthrough_batch_lock_and_close() -> None:
         assert batch_after[0].data["code"] == "already_finished"
     finally:
         release_robot.set()
-        cp.close()
-        inner.close()
-    assert own_closed == ["own"]
+        cp.stop_calls()
+        inner.stop_calls()
 
 
 def test_image_delivery_cancel_in_get_env_state_and_observation_readers(
@@ -684,8 +659,8 @@ def test_image_delivery_cancel_in_get_env_state_and_observation_readers(
             cp_mem.execute_host_tool(
                 "write_text_file", {"path": "x.txt", "content": "hi"}
             )
-        cp_mem.close()
-        tk_mem.close()
+        cp_mem.stop_calls()
+        tk_mem.stop_calls()
 
     # Combined native tool_image + observed images reconcile cleanly, and ToolCancelled inside get_env_state is preserved.
     class _ObsToolkit(Toolkit):
@@ -831,9 +806,9 @@ def test_image_delivery_cancel_in_get_env_state_and_observation_readers(
     assert tool_only_res.data["images"] == []
     assert tool_only_res.data["camera_images"] == {}
 
-    tk_primary.close()
-    tk_none.close()
-    tk_tool_only.close()
+    tk_primary.stop_calls()
+    tk_none.stop_calls()
+    tk_tool_only.stop_calls()
 
     # StatelessCodePolicyTools never exposes unlocked tools outside python.
     @tool(readonly=True, lock_group=None, observation_mode="none")
@@ -844,8 +819,8 @@ def test_image_delivery_cancel_in_get_env_state_and_observation_readers(
     tk_stateless.add_tool(ext__ping)
     scp = StatelessCodePolicyTools(tk_stateless, output_dir=tmp_path / "stateless")
     assert [t.name for t in scp.list_tools()] == ["python"]
-    scp.close()
-    tk_stateless.close()
+    scp.stop_calls()
+    tk_stateless.stop_calls()
 
 
 @pytest.mark.timeout(5)
@@ -908,7 +883,7 @@ def test_finish_scheduling_annotations_and_http_mcp_server_bridge() -> None:
     assert by_name["finish"].annotations.destructiveHint is False
     assert by_name["act"].annotations is not None
     assert by_name["act"].annotations.destructiveHint is True
-    tk.close()
+    tk.stop_calls()
 
     bridge = _BridgeToolkit()
     bridge_mcp = build_mcp_server(bridge)
@@ -919,13 +894,13 @@ def test_finish_scheduling_annotations_and_http_mcp_server_bridge() -> None:
     assert python_tool.name == "python"
     assert python_tool.annotations is not None
     assert python_tool.annotations.readOnlyHint is False
-    bridge.close()
+    bridge.stop_calls()
 
 
-def test_toolkit_close_invokes_subclass_cancel_active_and_wait_and_code_policy_regressions(
+def test_toolkit_stop_calls_invokes_on_calls_cancelled_and_code_policy_regressions(
     monkeypatch,
 ) -> None:
-    """F2/F4/F5/F7/F11 regressions: YAM close hook, CodePolicyTools budget/delivery/hooks, MCP dedup, _leaf_error."""
+    """F2/F4/F5/F7/F11 regressions: _on_calls_cancelled hook, CodePolicyTools budget/delivery/hooks, MCP dedup, _leaf_error."""
     import sys
     from contextlib import contextmanager
     from types import SimpleNamespace
@@ -940,20 +915,10 @@ def test_toolkit_close_invokes_subclass_cancel_active_and_wait_and_code_policy_r
     assert not hasattr(media_mod, "reconcile_delivered_image_data")
     assert not hasattr(tools_pkg, "reconcile_delivered_image_data")
 
-    # F2: Toolkit.close() must call subclass cancel_active_and_wait() (e.g. hardware stop) before wait/close.
+    # Toolkit.stop_calls() invokes _on_calls_cancelled(had_active=...) before waiting.
     events: list[str] = []
     started = threading.Event()
     stop_requested = threading.Event()
-
-    class _Provider(BaseToolProvider):
-        def __init__(self) -> None:
-            super().__init__("p")
-
-        def tools(self):
-            return ()
-
-        def close(self) -> None:
-            events.append("provider_close")
 
     class _HardwareToolkit(Toolkit):
         _capture_observations = False
@@ -962,26 +927,24 @@ def test_toolkit_close_invokes_subclass_cancel_active_and_wait_and_code_policy_r
             super().__init__(memory=None, include_common_tools=False)
             self.add_tool(self.long_move)
 
-        def cancel_active_and_wait(self) -> None:
-            events.append("request_stop")
+        def _on_calls_cancelled(self, *, had_active: bool) -> None:
+            events.append(f"on_calls_cancelled:{had_active}")
             stop_requested.set()
-            super().cancel_active_and_wait()
 
         @tool(readonly=False, lock_group="robot", observation_mode="none")
         def long_move(self) -> ToolResult:
             started.set()
-            assert stop_requested.wait(2.0), "cancel_active_and_wait was bypassed"
+            assert stop_requested.wait(2.0), "_on_calls_cancelled was bypassed"
             events.append("move_unblocked")
             return ToolResult(data={"ok": True})
 
     hw = _HardwareToolkit()
-    hw.mount(_Provider())
     worker = threading.Thread(target=lambda: hw.execute_tool("long_move", {}))
     worker.start()
     assert started.wait(2.0)
-    hw.close()
+    hw.stop_calls()
     worker.join(2.0)
-    assert events == ["request_stop", "move_unblocked", "provider_close"]
+    assert events == ["on_calls_cancelled:True", "move_unblocked"]
 
     # F4: CodePolicyTools host reads don't burn underlying budget; image_delivery overrides don't double-filter;
     # local BatchScopeProvider runs; EpisodeHooks delegate; mounted stateful tool doesn't crash on get_env_state.
@@ -1102,8 +1065,8 @@ def test_toolkit_close_invokes_subclass_cancel_active_and_wait_and_code_policy_r
     )
     assert [r.data["tag"] for r in local_out] == ["a", "b"]
     assert batch_seen == [["ping", "ping"]]
-    cp.close()
-    base_tk.close()
+    cp.stop_calls()
+    base_tk.stop_calls()
 
     # F5: McpToolProvider dedup survives replace_tool / prefix / remove_tool.
     fake_remote_tools = [
@@ -1137,12 +1100,12 @@ def test_toolkit_close_invokes_subclass_cancel_active_and_wait_and_code_policy_r
     # Subsequent add_mcp_servers must see "srv" as already attached and not re-discover/conflict.
     assert mcp_tk.add_mcp_servers([spec]) == ()
     assert discover_calls == 1
-    mcp_tk.close()
+    mcp_tk.stop_calls()
 
     prefixed_tk = Toolkit(memory=None, include_common_tools=False)
     prefixed_tk.mount(McpToolProvider([spec]), prefix="lab")
     assert prefixed_tk.add_mcp_servers([spec]) == ()
-    prefixed_tk.close()
+    prefixed_tk.stop_calls()
 
     # F7: _leaf_error unwraps nested ExceptionGroups and preserves fatal BaseExceptions.
     if sys.version_info >= (3, 11):
@@ -1417,8 +1380,8 @@ def test_code_policy_delegation_image_reconciliation_host_locks_and_contracts() 
     cancel_batch = cp.execute_readonly_batch([("fast_query", {"x": 5})])
     assert cancel_batch[0].data["code"] == "tool_cancelled"
     assert cancel_batch[0].data["action_contract"] == "rpent.query.v1"
-    cp.close()
-    sub.close()
+    cp.stop_calls()
+    sub.stop_calls()
 
     # M2 under primary_only and tool_only policies.
     for policy, expected_imgs, expected_cams in (
@@ -1448,8 +1411,8 @@ def test_code_policy_delegation_image_reconciliation_host_locks_and_contracts() 
             item["camera"] for item in py_p.data["last_tool_result"]["images"]
         ] == expected_cams
         assert py_p.data["last_tool_result"]["image_block_order"] == expected_cams
-        cp_p.close()
-        tk_p.close()
+        cp_p.stop_calls()
+        tk_p.stop_calls()
 
 
 def test_tool_refused_skips_state_capture_and_non_finite_checks_nested_models() -> None:
@@ -1491,7 +1454,7 @@ def test_tool_refused_skips_state_capture_and_non_finite_checks_nested_models() 
     assert refused.data["action_contract"] == "rpent.refuse.v1"
     assert refused.execution_uncertain is False
     assert capture_calls == 0
-    rtk.close()
+    rtk.stop_calls()
 
     # F5: JSON-Schema-only validation rejects NaN/Inf nested inside Pydantic BaseModel values.
     class _NestedFloat(BaseModel):
@@ -1521,3 +1484,136 @@ def test_tool_refused_skips_state_capture_and_non_finite_checks_nested_models() 
         assert exc_info.value.errors[0]["loc"] == ("m", "x")
     validated = schema_only.validate({"m": _NestedFloat(x=1.5)})
     assert isinstance(validated["m"], _NestedFloat) and validated["m"].x == 1.5
+
+
+def test_toolkit_and_providers_have_no_lifecycle_close_methods() -> None:
+    """Toolkit and providers are pure registry/concurrency types without close/assemble lifecycle APIs."""
+    for attr in (
+        "close",
+        "assemble",
+        "__enter__",
+        "__exit__",
+        "_on_close",
+        "_run_on_close",
+        "_close_providers",
+        "_is_reentrant_close_locked",
+    ):
+        assert not hasattr(Toolkit, attr), f"Toolkit must not define {attr}"
+    assert not hasattr(BaseToolProvider, "close")
+    assert not hasattr(McpToolProvider, "close")
+    if hasattr(ToolProvider, "__protocol_attrs__"):
+        assert "close" not in ToolProvider.__protocol_attrs__
+    else:
+        assert not hasattr(ToolProvider, "close")
+
+
+def test_cancel_active_and_wait_vs_stop_calls_and_hook_ordering() -> None:
+    """cancel_active_and_wait is resumable; stop_calls permanently closes; _on_calls_cancelled runs before wait even on error."""
+    events: list[str] = []
+    entered = threading.Event()
+    release = threading.Event()
+    fail_hook = False
+
+    class _HookedToolkit(Toolkit):
+        _capture_observations = False
+
+        def __init__(self) -> None:
+            super().__init__(memory=None, include_common_tools=False)
+            self.add_tool(self.work)
+
+        def _on_calls_cancelled(self, *, had_active: bool) -> None:
+            events.append(f"hook:{had_active}")
+            release.set()
+            if fail_hook:
+                raise RuntimeError("hook failed")
+
+        @tool(readonly=False, lock_group="robot", observation_mode="none")
+        def work(self) -> ToolResult:
+            entered.set()
+            assert release.wait(2.0)
+            events.append("work_exit")
+            return ToolResult(data={"ok": True})
+
+    tk = _HookedToolkit()
+    # Idle cancel_active_and_wait passes had_active=False and remains resumable.
+    tk.cancel_active_and_wait()
+    assert events == ["hook:False"]
+    assert tk.execute_tool("work", {}).data["code"] == "tool_cancelled"
+    tk.resume_calls()
+
+    # Active cancel_active_and_wait passes had_active=True, runs hook before wait, and is resumable.
+    events.clear()
+    release.clear()
+    worker = threading.Thread(target=lambda: tk.execute_tool("work", {}))
+    worker.start()
+    assert entered.wait(2.0)
+    tk.cancel_active_and_wait()
+    worker.join(2.0)
+    assert events == ["hook:True", "work_exit"]
+    tk.resume_calls()
+    entered.clear()
+    release.set()
+    assert tk.execute_tool("work", {}).data == {"ok": True}
+
+    # stop_calls still waits for active call even if _on_calls_cancelled raises, and permanently closes scheduler.
+    events.clear()
+    entered.clear()
+    release.clear()
+    fail_hook = True
+    worker2 = threading.Thread(target=lambda: tk.execute_tool("work", {}))
+    worker2.start()
+    assert entered.wait(2.0)
+    with pytest.raises(RuntimeError, match="hook failed"):
+        tk.stop_calls()
+    worker2.join(2.0)
+    assert events == ["hook:True", "work_exit"]
+    assert tk._scheduler.closed is True
+    tk.resume_calls()
+    assert tk.execute_tool("work", {}).data["code"] == "tool_cancelled"
+
+
+def test_on_calls_resumed_hook_skipped_on_close_or_drain_error() -> None:
+    """_on_calls_resumed runs only when admission actually reopens."""
+    resumed = 0
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _ResumeHookToolkit(Toolkit):
+        _capture_observations = False
+
+        def __init__(self) -> None:
+            super().__init__(memory=None, include_common_tools=False)
+            self.add_tool(self.work)
+
+        def _on_calls_resumed(self) -> None:
+            nonlocal resumed
+            resumed += 1
+
+        @tool(readonly=False, lock_group="robot", observation_mode="none")
+        def work(self) -> ToolResult:
+            entered.set()
+            assert release.wait(2.0)
+            return ToolResult(data={"ok": True})
+
+    tk = _ResumeHookToolkit()
+    # Normal cancel + resume invokes the hook once.
+    tk.cancel_active_and_wait()
+    tk.resume_calls()
+    assert resumed == 1
+
+    # Active call still draining -> resume_calls raises and skips the hook.
+    worker = threading.Thread(target=lambda: tk.execute_tool("work", {}))
+    worker.start()
+    try:
+        assert entered.wait(2.0)
+        with pytest.raises(RuntimeError, match="Wait for tool cleanup"):
+            tk.resume_calls()
+        assert resumed == 1
+    finally:
+        release.set()
+        worker.join(2.0)
+
+    # Permanently closed via stop_calls -> resume_calls is a no-op and skips the hook.
+    tk.stop_calls()
+    tk.resume_calls()
+    assert resumed == 1

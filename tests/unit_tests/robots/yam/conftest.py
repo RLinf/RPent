@@ -193,4 +193,4 @@ def toolkit_factory(client, tmp_path):
 
     yield make
     for toolkit in created:
-        toolkit.close()
+        toolkit.stop_calls()

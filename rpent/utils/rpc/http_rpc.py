@@ -188,16 +188,24 @@ class HttpRpcClient(RpcClient):
 
     def close(self) -> None:
         """Close the RPC session (if any) and tear down the pooled HTTP client."""
-        super().close()
-        with self._lock:
-            self._transport_closed = True
-            client = self._httpx_client
-            self._httpx_client = None
-        if client is not None:
+        with self._close_lock:
+            if self._closed or self._closing or self._transport_closed:
+                return
             try:
-                client.close()
-            except Exception:
-                pass
+                super().close()
+            finally:
+                with self._lock:
+                    self._transport_closed = True
+                    client = self._httpx_client
+                    self._httpx_client = None
+                if client is not None:
+                    try:
+                        client.close()
+                    except Exception:
+                        logger.warning(
+                            "Failed to close pooled HTTP RPC client.",
+                            exc_info=True,
+                        )
 
 
 class _HttpRpcHandler(BaseHTTPRequestHandler):
