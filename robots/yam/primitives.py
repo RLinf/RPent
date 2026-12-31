@@ -30,6 +30,8 @@ from rpent.tools.robot.action_model import (
 )
 from rpent.tools.robot.capabilities import EpisodeState
 
+YAM_PI05_MAX_CHUNKS_CAP = 100
+
 
 def _episode_state_from_status(status: Mapping[str, Any]) -> EpisodeState:
     terminated = bool(status.get("eval_success") is True)
@@ -183,8 +185,13 @@ class YamPrimitives:
             raise RuntimeError(
                 "YAM VLA is not connected; pi05_act requires a trained --am-endpoint"
             )
-        if type(max_chunks) is not int or max_chunks < 1:
-            raise ValueError("max_chunks must be a positive integer")
+        if (
+            type(max_chunks) is not int
+            or not 1 <= max_chunks <= YAM_PI05_MAX_CHUNKS_CAP
+        ):
+            raise ValueError(
+                f"max_chunks must be an integer in [1, {YAM_PI05_MAX_CHUNKS_CAP}]"
+            )
         if type(use_length) is not int or use_length != MODEL_SPEC.use_length:
             raise ValueError(f"YAM Pi0.5 requires use_length={MODEL_SPEC.use_length}")
         predict_is_stateless = resolve_predict_is_stateless(self.model)

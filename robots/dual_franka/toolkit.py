@@ -42,24 +42,20 @@ from rpent.utils.logging import get_output_dir
 
 
 class _GuardedVlaProvider(BaseToolProvider):
-    """Wrap an ActionModelProvider with DualFranka motion and run guards."""
+    """Wrap an ActionModelProvider with the DualFranka motion guard."""
 
     def __init__(
         self,
         provider: ActionModelProvider,
-        driver: dual_franka_tools.DualFrankaActionModelDriver,
-        guard_vla: Callable[..., ToolResult],
+        guard_motion: Callable[..., ToolResult],
     ) -> None:
         super().__init__(provider.name)
         self._provider = provider
-        self._driver = driver
-        self._guard_vla = guard_vla
+        self._guard_motion = guard_motion
 
     def tools(self) -> tuple[Tool, ...]:
         return tuple(
-            tool_def.with_handler(
-                partial(self._guard_vla, tool_def.handler, self._driver)
-            )
+            tool_def.with_handler(partial(self._guard_motion, tool_def.handler))
             for tool_def in self._provider.tools()
         )
 
@@ -584,31 +580,16 @@ class DualFrankaToolkit(FrankaToolkit):
             ),
         ]
 
-    def _guard_vla(
-        self,
-        inner: Callable[..., ToolResult],
-        driver: dual_franka_tools.DualFrankaActionModelDriver,
-        **kwargs: Any,
-    ) -> ToolResult:
-        def _invoke(**call_kwargs: Any) -> ToolResult:
-            driver.begin_run(requested_prompt=call_kwargs.get("prompt", ""))
-            try:
-                return inner(**call_kwargs)
-            finally:
-                driver.end_run()
-
-        return self._guard_motion(_invoke, **kwargs)
-
     def _mount_vla_providers(self) -> None:
         for spec in dual_franka_tools._VLA_SKILL_SPECS:
-            provider, driver = dual_franka_tools.build_vla_provider(
+            provider, _driver = dual_franka_tools.build_vla_provider(
                 spec=spec,
                 env=self._primitives.env,
                 model=self._primitives.model,
                 vla_instruction=self._primitives._vla_instruction,
                 check_cancelled=self.raise_if_cancelled,
             )
-            self.mount(_GuardedVlaProvider(provider, driver, self._guard_vla))
+            self.mount(_GuardedVlaProvider(provider, self._guard_motion))
 
     def _register_tools(self) -> None:
         state_handlers = {

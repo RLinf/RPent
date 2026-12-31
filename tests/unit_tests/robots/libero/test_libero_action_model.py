@@ -208,7 +208,7 @@ def test_toolkit_mounts_action_model_providers_by_policy_kind(tmp_path, monkeypa
             state_output_dir=tmp_path / f"state_{policy_kind}",
             policy_kind=policy_kind,
         )
-        am_providers = [p for p in tk.providers if isinstance(p, ActionModelProvider)]
+        am_providers = [p for p in tk.providers if type(p) is ActionModelProvider]
         assert len(am_providers) == len(expected_tools)
         mounted_names = {t.name for p in am_providers for t in p.tools()}
         assert mounted_names == expected_tools

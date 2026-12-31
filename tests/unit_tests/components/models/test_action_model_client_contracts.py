@@ -155,10 +155,6 @@ def test_lingbot_single_arg_predict_encodes_and_validates(
     assert payload["observation.state"].shape == (16,)
     assert payload["task"] == "pick up the cup"
 
-    # infer() delegates to predict().
-    out_infer = client.infer(_robotwin_obs())
-    np.testing.assert_array_equal(out_infer, expected)
-
     # Wrong shape fails loudly.
     policy.infer.return_value = {"action": np.zeros((2, 14))}
     with pytest.raises(RuntimeError, match=r"expected \[chunk, 16\]"):
@@ -169,8 +165,14 @@ def test_vpp2_single_arg_predict_validates_instruction_and_output() -> None:
     rpc = Mock()
     client = VPP2Client(rpc)
 
-    with pytest.raises(ValueError, match="instruction"):
-        client.predict({"state": np.zeros(16)})
+    for bad_obs in (
+        {"state": np.zeros(16)},
+        {"instruction": ""},
+        {"instruction": "   "},
+        {"instruction": 123},
+    ):
+        with pytest.raises(ValueError, match="instruction"):
+            client.predict(bad_obs)
     rpc.call.assert_not_called()
 
     raw = np.arange(VPP2_ACTION_HORIZON * 16, dtype=np.float32).reshape(
@@ -186,9 +188,6 @@ def test_vpp2_single_arg_predict_validates_instruction_and_output() -> None:
         "right_ee_joint_state",
     }
     assert rpc.call.call_args.kwargs["args"][1] is None
-
-    # infer() delegates to predict().
-    assert len(client.infer({}, "pick block")) == VPP2_REPLAN_STEPS
 
     # Non-finite or wrong-shape output raises exact ValueError.
     rpc.call.return_value = np.zeros((24, 16), dtype=np.float32)

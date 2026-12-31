@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from robots.yam import tools
-from robots.yam.primitives import YamPrimitives
+from robots.yam.primitives import YAM_PI05_MAX_CHUNKS_CAP, YamPrimitives
 from rpent.session import EnvState
 from rpent.tools import tool
 from rpent.tools.exploration import AttemptBudget
@@ -194,6 +194,11 @@ def test_pi05_executes_five_steps_per_chunk(ready_client, env):
     )
     with pytest.raises(ValueError, match="use_length=5"):
         primitives.pi05_act(use_length=30)
+    with pytest.raises(
+        ValueError,
+        match=rf"max_chunks must be an integer in \[1, {YAM_PI05_MAX_CHUNKS_CAP}\]",
+    ):
+        primitives.pi05_act(max_chunks=YAM_PI05_MAX_CHUNKS_CAP + 1)
     assert not calls and not env._runtime.commands
     result = primitives.pi05_act(max_chunks=2)
     assert result["completed"] and result["executed_steps"] == 10

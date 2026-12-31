@@ -180,7 +180,7 @@ MetaWorld 训练的 worker 需要由你自行启动和关闭；RPent 不附带�
 
 .. dropdown:: WAM worker 要求
 
-   worker 需要实现 :doc:`../development/add_action_model` 中的 WAM 接口，并报告布尔值 ``uses_sessions``、本体标识（``embodiment``）\ ``metaworld_sawyer_4d`` 和动作空间 ``metaworld.cartesian.delta.v1``。它只能请求 ``primary`` 相机、``eef_position``\ （3 个值）和 ``gripper_opening``\ （1 个值），不能声明关节目标历史。
+   worker 需要实现 :doc:`../development/add_action_model` 中的 WAM 接口，并报告布尔值 ``uses_sessions``，本体标识（``embodiment``）为 ``metaworld_sawyer_4d``，动作空间为 ``metaworld.cartesian.delta.v1``。它只能请求 ``primary`` 相机、``eef_position``\ （3 个值）和 ``gripper_opening``\ （1 个值），不能声明关节目标历史。
 
    每个请求包含 ``images.primary`` 下以左上角为原点的 RGB 图像、``state.eef_position`` 下以米为单位的末端世界坐标、``state.gripper_opening`` 下形状为 ``[1]`` 的归一化夹爪开度，以及任务指令。worker 返回有限的 ``[N, 4]`` 动作，取值在 ``[-1, 1]`` 内。前三维是按 0.01 米缩放的世界坐标 XYZ 增量，第四维是夹爪命令（+1 闭合，-1 张开）。控制频率为 80 Hz，手腕朝向固定。
 

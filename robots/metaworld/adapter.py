@@ -104,18 +104,24 @@ class MetaWorldAdapter:
         """Bind the toolkit's cancellation check after toolkit construction."""
         self.check_cancelled = check_cancelled
 
-    def _step(self, action: list[float]) -> None:
-        self.check_cancelled()
+    def _step(self, action: list[float], *, check_cancelled: bool = True) -> None:
+        if check_cancelled:
+            self.check_cancelled()
         if self.obs["terminated"] or self.obs["truncated"]:
             raise RuntimeError("episode ended; call finish")
         self.obs = self.env.step(action)[0]
 
-    def step_action(self, action: Sequence[float]) -> None:
-        """Apply one native 4-DoF MetaWorld action and keep ``_last_gripper_cmd`` synced."""
+    def _apply_action(
+        self, action: Sequence[float], *, check_cancelled: bool = True
+    ) -> None:
         raw = [float(v) for v in action]
-        self._step(raw)
+        self._step(raw, check_cancelled=check_cancelled)
         if len(raw) >= 4:
             self._last_gripper_cmd = float(np.clip(raw[3], -1.0, 1.0))
+
+    def step_action(self, action: Sequence[float]) -> None:
+        """Apply one native 4-DoF MetaWorld action and keep ``_last_gripper_cmd`` synced."""
+        self._apply_action(action, check_cancelled=True)
 
     def episode_state(self) -> EpisodeState:
         """Return termination and truncation flags from the cached observation."""
@@ -135,7 +141,8 @@ class MetaWorldAdapter:
         """Execute one action chunk, stopping on cancellation or episode end."""
         return step_actions_with_cancel(
             actions,
-            self.step_action,
+            lambda action: self._apply_action(action, check_cancelled=False),
+            check_cancelled=self.check_cancelled,
             episode_state=self.episode_state,
         )
 

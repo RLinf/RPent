@@ -1200,3 +1200,162 @@ def test_provider_preserve_result_and_public_resolve_stateless_helper() -> None:
         )
         is False
     )
+
+
+def test_provider_call_scope_validation_params_and_format_wrapping() -> None:
+    class _ExtraArgs(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        prompt: str
+
+    events: list[str] = []
+    scope_seen: list[dict[str, Any]] = []
+    prepare_seen: list[dict[str, Any]] = []
+
+    @contextmanager
+    def _scope(params: Any):
+        scope_seen.append(dict(params))
+        events.append("scope_enter")
+        try:
+            yield
+        except BaseException as exc:
+            events.append(f"scope_exit_err:{type(exc).__name__}")
+            raise
+        else:
+            events.append("scope_exit_ok")
+
+    def _prepare(drv: ActionModelDriver, params: Any) -> Any:
+        prepare_seen.append(dict(params))
+        events.append("prepare")
+        return drv.get_policy_observation()
+
+    def _format(res: ActionModelRunResult) -> dict[str, Any]:
+        events.append("format")
+        return {"steps": res.steps_executed}
+
+    provider = ActionModelProvider(
+        driver=_FakeDriver(),
+        model=_FakeModel(),
+        tool_name="wam_act",
+        max_chunks_default=1,
+        max_chunks_cap=5,
+        extra_args=_ExtraArgs,
+        prepare_input=_prepare,
+        call_scope=_scope,
+        format_result=_format,
+    )
+    tool = provider.tools()[0]
+
+    # Invalid max_chunks fails before entering call_scope.
+    with pytest.raises(ToolRefusedError, match="max_chunks"):
+        tool(prompt="pick", max_chunks=99)
+    assert events == []
+    assert scope_seen == []
+
+    # Valid call passes max_chunks + extra_params to call_scope, only extra_params to prepare_input,
+    # and keeps call_scope active across format_result.
+    out = tool(prompt="pick", max_chunks=2)
+    assert out.data == {"steps": 2}
+    assert scope_seen == [{"max_chunks": 2, "prompt": "pick"}]
+    assert prepare_seen == [{"prompt": "pick"}, {"prompt": "pick"}]
+    assert events == [
+        "scope_enter",
+        "prepare",
+        "prepare",
+        "format",
+        "scope_exit_ok",
+    ]
+
+    # call_scope exits cleanly when format_result raises.
+    events.clear()
+    failing_provider = ActionModelProvider(
+        driver=_FakeDriver(),
+        model=_FakeModel(),
+        tool_name="wam_act",
+        call_scope=_scope,
+        format_result=lambda _res: (_ for _ in ()).throw(ValueError("fmt boom")),
+    )
+    with pytest.raises(ValueError, match="fmt boom"):
+        failing_provider.tools()[0]()
+    assert events == ["scope_enter", "scope_exit_err:ValueError"]
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: ToolRefusedError("exit refused", code="exit_refused"),
+        lambda: ToolPreExecutionError("exit pre", code="exit_pre"),
+    ],
+)
+@pytest.mark.parametrize("steps_executed", [0, 2])
+def test_provider_call_scope_exit_error_wrapping(
+    exc_factory: Any,
+    steps_executed: int,
+) -> None:
+    exc = exc_factory()
+
+    @contextmanager
+    def _exit_fail_scope(_params: Any):
+        try:
+            yield
+        finally:
+            raise exc
+
+    provider = ActionModelProvider(
+        driver=_FakeDriver(
+            execute_fn=lambda _acts: ChunkOutcome(steps_executed=steps_executed)
+        ),
+        model=_FakeModel(),
+        tool_name="wam_act",
+        call_scope=_exit_fail_scope,
+    )
+
+    if steps_executed > 0:
+        with pytest.raises(
+            RuntimeError,
+            match=f"Action model failed after {steps_executed} executed step\\(s\\)",
+        ) as exc_info:
+            provider.tools()[0]()
+        assert exc_info.value.__cause__ is exc
+    else:
+        with pytest.raises(type(exc)) as exc_info:
+            provider.tools()[0]()
+        assert exc_info.value is exc
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: ToolRefusedError("fmt refused", code="fmt_refused"),
+        lambda: ToolPreExecutionError("fmt pre", code="fmt_pre"),
+    ],
+)
+@pytest.mark.parametrize("steps_executed", [0, 3])
+def test_provider_format_result_error_wrapping(
+    exc_factory: Any,
+    steps_executed: int,
+) -> None:
+    exc = exc_factory()
+
+    def _bad_format(_res: ActionModelRunResult) -> dict[str, Any]:
+        raise exc
+
+    provider = ActionModelProvider(
+        driver=_FakeDriver(
+            execute_fn=lambda _acts: ChunkOutcome(steps_executed=steps_executed)
+        ),
+        model=_FakeModel(),
+        tool_name="wam_act",
+        format_result=_bad_format,
+    )
+
+    if steps_executed > 0:
+        with pytest.raises(
+            RuntimeError,
+            match=f"Action model failed after {steps_executed} executed step\\(s\\)",
+        ) as exc_info:
+            provider.tools()[0]()
+        assert exc_info.value.__cause__ is exc
+    else:
+        with pytest.raises(type(exc)) as exc_info:
+            provider.tools()[0]()
+        assert exc_info.value is exc

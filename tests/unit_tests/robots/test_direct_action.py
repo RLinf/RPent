@@ -133,11 +133,13 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
 
         monkeypatch.setattr(module, "RoboTwinPrimitives", _fake_robotwin_primitives)
     else:
-        monkeypatch.setattr(
-            toolkit_cls,
-            "init_primitives",
-            lambda self, **kwargs: setattr(self, "_primitives", primitive),
-        )
+
+        def _fake_init_primitives(self, **kwargs):
+            if robot == "libero":
+                primitive.model = kwargs.get("runtime_kwargs", {}).get("model")
+            self._primitives = primitive
+
+        monkeypatch.setattr(toolkit_cls, "init_primitives", _fake_init_primitives)
 
     def capture(self, *, command, result, elapsed_s):
         with self.state.record_step(
@@ -179,6 +181,7 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
         None if no_am else SimpleNamespace(predict=lambda obs: [], is_stateless=False)
     )
     runtime = {
+        "libero": {"env": primitive.env, "model": client},
         "robotwin": {"env": primitive.env, "model": client},
         "robocasa": {"vla_client": client},
     }.get(robot, {})

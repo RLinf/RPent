@@ -420,6 +420,7 @@ class RoboDojoPrimitives:
                 tool_name="vpp2_act",
                 check_cancelled=lambda: self._check_cancelled(),
                 namespace="robodojo.vpp2",
+                max_chunks_cap=20,
                 description=(
                     "Execute a natural-language subtask with VPP2. Each chunk predicts "
                     "32 native dual-arm EE targets and executes the first 24, then "
@@ -444,6 +445,7 @@ class RoboDojoPrimitives:
                 tool_name="awomo05_act",
                 check_cancelled=lambda: self._check_cancelled(),
                 namespace="robodojo.awomo05",
+                max_chunks_cap=20,
                 description=(
                     "Execute the official task instruction with Awomo05. Each chunk "
                     "executes 8 native dual-arm joint targets with per-step feedback, "

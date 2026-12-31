@@ -215,23 +215,6 @@ class _ActionCallMeta:
     pick_tracker: _Pi0PickTracker | None = None
 
 
-class _ScopedActionModelProvider(ActionModelProvider):
-    """ActionModelProvider binding per-call tracking context around dispatch."""
-
-    def __init__(
-        self,
-        *,
-        on_call: Callable[[Mapping[str, Any]], AbstractContextManager[Any]],
-        **kwargs: Any,
-    ) -> None:
-        super().__init__(**kwargs)
-        self._on_call = on_call
-
-    def _dispatch(self, **kwargs: Any) -> ToolResult:
-        with self._on_call(kwargs):
-            return super()._dispatch(**kwargs)
-
-
 class LiberoActionModelDriver:
     """ActionModelDriver adapter shared by LIBERO WAM and OpenPI tools."""
 
@@ -512,7 +495,15 @@ class LiberoPrimitives:
             data["stop_detail"] = result.stop_detail
         return data
 
-    def _make_wam_provider(self) -> ActionModelProvider:
+    def _make_wam_provider(
+        self, *, before_call: Callable[[], None] | None = None
+    ) -> ActionModelProvider:
+        @contextmanager
+        def _call_scope(_params: Mapping[str, Any]):
+            if before_call is not None:
+                before_call()
+            yield
+
         return ActionModelProvider(
             driver=self._action_driver,
             model=self.model,
@@ -531,30 +522,35 @@ class LiberoPrimitives:
             extra_args=_WamActArgs,
             prepare_input=self._prepare_wam_input,
             chunk_context=self._action_driver.prediction_scope,
+            call_scope=_call_scope if before_call is not None else None,
             format_result=self._format_wam_result,
             preserve_result=False,
         )
 
-    def _make_pi0_pick_provider(self) -> ActionModelProvider:
-        def _on_call(kwargs: Mapping[str, Any]) -> AbstractContextManager[Any]:
+    def _make_pi0_pick_provider(
+        self, *, before_call: Callable[[], None] | None = None
+    ) -> ActionModelProvider:
+        @contextmanager
+        def _call_scope(params: Mapping[str, Any]):
+            if before_call is not None:
+                before_call()
             tracker = _Pi0PickTracker.from_primitives(
                 self,
-                lift_thresh=kwargs.get("lift_thresh", 0.05),
-                gripper_closed_thresh=kwargs.get("gripper_closed_thresh", 0.06),
-                gripper_open_thresh=kwargs.get("gripper_open_thresh", 0.0),
-                descent_thresh=kwargs.get("descent_thresh", 0.1),
+                lift_thresh=params.get("lift_thresh", 0.05),
+                gripper_closed_thresh=params.get("gripper_closed_thresh", 0.06),
+                gripper_open_thresh=params.get("gripper_open_thresh", 0.0),
+                descent_thresh=params.get("descent_thresh", 0.1),
             )
-            max_chunks = kwargs.get("max_chunks", 24)
-            return self._action_driver.call_scope(
+            with self._action_driver.call_scope(
                 _ActionCallMeta(
-                    instruction=str(kwargs.get("prompt", "")),
-                    max_chunks=24 if max_chunks is None else max_chunks,
+                    instruction=str(params.get("prompt", "")),
+                    max_chunks=params["max_chunks"],
                     pick_tracker=tracker,
                 )
-            )
+            ) as meta:
+                yield meta
 
-        return _ScopedActionModelProvider(
-            on_call=_on_call,
+        return ActionModelProvider(
             driver=self._action_driver,
             model=self.model,
             tool_name="pi0_pick",
@@ -570,22 +566,27 @@ class LiberoPrimitives:
             extra_args=_Pi0PickArgs,
             prepare_input=self._prepare_vla_input,
             chunk_context=self._action_driver.prediction_scope,
+            call_scope=_call_scope,
             format_result=self._format_pi0_pick_result,
             preserve_result=False,
         )
 
-    def _make_pi0_doubled_provider(self) -> ActionModelProvider:
-        def _on_call(kwargs: Mapping[str, Any]) -> AbstractContextManager[Any]:
-            max_chunks = kwargs.get("max_chunks", 20)
-            return self._action_driver.call_scope(
+    def _make_pi0_doubled_provider(
+        self, *, before_call: Callable[[], None] | None = None
+    ) -> ActionModelProvider:
+        @contextmanager
+        def _call_scope(params: Mapping[str, Any]):
+            if before_call is not None:
+                before_call()
+            with self._action_driver.call_scope(
                 _ActionCallMeta(
-                    instruction=str(kwargs.get("prompt", "")),
-                    max_chunks=20 if max_chunks is None else max_chunks,
+                    instruction=str(params.get("prompt", "")),
+                    max_chunks=params["max_chunks"],
                 )
-            )
+            ) as meta:
+                yield meta
 
-        return _ScopedActionModelProvider(
-            on_call=_on_call,
+        return ActionModelProvider(
             driver=self._action_driver,
             model=self.model,
             tool_name="pi0_doubled",
@@ -604,17 +605,23 @@ class LiberoPrimitives:
             extra_args=_Pi0DoubledArgs,
             prepare_input=self._prepare_vla_input,
             chunk_context=self._action_driver.prediction_scope,
+            call_scope=_call_scope,
             format_result=self._format_pi0_doubled_result,
             preserve_result=False,
         )
 
-    def action_model_providers(self) -> tuple[ActionModelProvider, ...]:
+    def action_model_providers(
+        self, *, before_call: Callable[[], None] | None = None
+    ) -> tuple[ActionModelProvider, ...]:
         """Return the ``ActionModelProvider`` instances for this policy kind."""
         if self.policy_kind == "wam":
-            return (self._make_wam_provider(),)
+            return (self._make_wam_provider(before_call=before_call),)
         if self.policy_kind is None:
             return ()
-        return (self._make_pi0_pick_provider(), self._make_pi0_doubled_provider())
+        return (
+            self._make_pi0_pick_provider(before_call=before_call),
+            self._make_pi0_doubled_provider(before_call=before_call),
+        )
 
     def _vlm_chunk(self, instruction: str, *, raw_obs: dict | None = None):
         """Predict and execute one action chunk via :func:`run_action_model`."""
@@ -637,26 +644,19 @@ class LiberoPrimitives:
         )
         return self._last_obs
 
-    @tool(requires_action_model=True)
     def wam_act(
         self,
-        prompt: Annotated[str, Field(min_length=1)] | None = None,
+        prompt: str | None = None,
         *,
-        max_chunks: Annotated[int, Field(strict=True, ge=1, le=4)] = 1,
+        max_chunks: int = 1,
     ) -> ToolResult:
-        """Execute bounded WAM action chunks on current observations. Omit prompt for the native task, or supply a subtask for this call. Inspect the resulting state before continuing; predictions do not establish task success. Episode termination prevents the next chunk, not remaining actions within the current chunk.
+        """Execute bounded WAM action chunks on current observations."""
+        tool_def = self._make_wam_provider().tools()[0]
+        validated = tool_def.args_schema.model_validate(
+            {"prompt": prompt, "max_chunks": max_chunks}
+        )
+        return tool_def(**validated.model_dump())
 
-        Args:
-            prompt: Concrete instruction for this call; omit or null for the native task.
-            max_chunks: One to four predictions before planner feedback (default 1).
-        """
-        if prompt is not None and (not isinstance(prompt, str) or not prompt.strip()):
-            raise ValueError("prompt must be a non-empty instruction or null")
-        if type(max_chunks) is not int or not 1 <= max_chunks <= 4:
-            raise ValueError("max_chunks must be an integer between 1 and 4")
-        return self._make_wam_provider()._dispatch(prompt=prompt, max_chunks=max_chunks)
-
-    @tool(requires_action_model=True)
     def pi0_pick(
         self,
         prompt: str,
@@ -667,36 +667,27 @@ class LiberoPrimitives:
         gripper_open_thresh: float = 0.0,
         descent_thresh: float = 0.1,
     ) -> ToolResult:
-        """Pi0.5 closed-loop pick. Use it for the grasp; YOU then do every move_to and release. Use modest max_chunks and verify the grasp from EEF lift, gripper closure, and available images.
-
-        Args:
-            prompt: Pi0 prompt (e.g. 'pick up the akita black bowl').
-            max_chunks: Action-chunk budget (default 24)
-            lift_thresh: EEF post-descent ascent threshold for success, m (default 0.05)
-            gripper_closed_thresh: Finger-separation closed threshold (default 0.06)
-            gripper_open_thresh: Minimum finger separation accepted as a held object (default 0.0)
-            descent_thresh: Required descent before lift detection, m (default 0.10)
-        """
-        return self._make_pi0_pick_provider()._dispatch(
-            prompt=prompt,
-            max_chunks=max_chunks,
-            lift_thresh=lift_thresh,
-            gripper_closed_thresh=gripper_closed_thresh,
-            gripper_open_thresh=gripper_open_thresh,
-            descent_thresh=descent_thresh,
+        """Execute a bounded Pi0.5 closed-loop pick skill."""
+        tool_def = self._make_pi0_pick_provider().tools()[0]
+        validated = tool_def.args_schema.model_validate(
+            {
+                "prompt": prompt,
+                "max_chunks": max_chunks,
+                "lift_thresh": lift_thresh,
+                "gripper_closed_thresh": gripper_closed_thresh,
+                "gripper_open_thresh": gripper_open_thresh,
+                "descent_thresh": descent_thresh,
+            }
         )
+        return tool_def(**validated.model_dump())
 
-    @tool(requires_action_model=True)
     def pi0_doubled(self, prompt: str, *, max_chunks: int = 20) -> ToolResult:
-        """Pi0.5 closed-loop contact skill for non-pick interactions (e.g. stove/knob/button/short push). Returned success/task_success only mirrors official termination; for intermediate contact skills, success=false does not necessarily mean the contact interaction failed. Inspect image/state evidence. Do not use it as a general pick/place shortcut.
-
-        Args:
-            prompt: Contact-skill prompt, e.g. 'turn on the stove'.
-            max_chunks: Action-chunk budget (default 20)
-        """
-        return self._make_pi0_doubled_provider()._dispatch(
-            prompt=prompt, max_chunks=max_chunks
+        """Execute a bounded Pi0.5 closed-loop contact skill."""
+        tool_def = self._make_pi0_doubled_provider().tools()[0]
+        validated = tool_def.args_schema.model_validate(
+            {"prompt": prompt, "max_chunks": max_chunks}
         )
+        return tool_def(**validated.model_dump())
 
     def _read_position(self) -> np.ndarray:
         return self._last_obs_eef_pos

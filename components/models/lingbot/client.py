@@ -147,7 +147,3 @@ class LingBotVLAClient(BaseVLAClient):
                 f"LingBot returned {actions.shape}; expected [chunk, 16]"
             )
         return actions
-
-    def infer(self, observation: dict[str, Any]) -> np.ndarray:
-        """Infer one eef16 action chunk."""
-        return self.predict(observation)

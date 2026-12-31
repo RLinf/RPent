@@ -16,14 +16,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from typing import Annotated, Any, Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from rpent.session import EnvState, StepRecord
-from rpent.tools import Tool, ToolResult, tool
+from rpent.tools import ToolResult, tool
 from rpent.tools.media import recorded_image
 from rpent.tools.robot.action_model import (
     ActionModelProvider,
@@ -142,26 +143,6 @@ class FrankaActionModelDriver:
         )
 
 
-class _FrankaActionModelProvider(ActionModelProvider):
-    """ActionModelProvider that clears cached rollout state before each call."""
-
-    def __init__(self, *, driver: FrankaActionModelDriver, **kwargs: Any) -> None:
-        super().__init__(driver=driver, **kwargs)
-        self._franka_driver = driver
-
-    def tools(self) -> tuple[Tool, ...]:
-        (tool_def,) = super().tools()
-
-        def _dispatch_with_reset(**kwargs: Any) -> ToolResult:
-            prompt = kwargs.get("prompt")
-            if not isinstance(prompt, str) or not prompt.strip():
-                raise ValueError("prompt must be non-empty")
-            self._franka_driver.reset_rollout()
-            return tool_def.handler(**kwargs)
-
-        return (tool_def.with_handler(_dispatch_with_reset),)
-
-
 class FrankaPrimitives:
     """Safe agent-facing operations over a remote Franka environment."""
 
@@ -256,7 +237,15 @@ class FrankaPrimitives:
                 "robot_state": self.env.get_robot_state(),
             }
 
-        return _FrankaActionModelProvider(
+        @contextmanager
+        def _call_scope(params: Mapping[str, Any]) -> Iterator[None]:
+            prompt = params.get("prompt")
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise ValueError("prompt must be non-empty")
+            driver.reset_rollout()
+            yield
+
+        return ActionModelProvider(
             driver=driver,
             model=self.model,
             tool_name="vla_grasp",
@@ -267,6 +256,7 @@ class FrankaPrimitives:
             max_chunks_cap=20,
             extra_args=_VlaGraspArgs,
             prepare_input=_prepare_input,
+            call_scope=_call_scope,
             format_result=_format_result,
             preserve_result=False,
         )

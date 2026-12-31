@@ -123,6 +123,8 @@ def validate_plan(plan: dict) -> dict:
         for key, value in args.items():
             if isinstance(value, float) and not math.isfinite(value):
                 raise ValueError("Non-finite argument")
-            if key in {"max_steps", "max_chunks"} and not 1 <= value <= 200:
+            if key == "max_steps" and not 1 <= value <= 200:
+                raise ValueError("Invalid action budget")
+            if key == "max_chunks" and not 1 <= value <= 20:
                 raise ValueError("Invalid action budget")
     return plan

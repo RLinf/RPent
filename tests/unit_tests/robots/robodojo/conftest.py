@@ -336,13 +336,10 @@ class VPP2Policy:
         self.env = env
         self.events = []
 
-    def infer(self, observation, instruction):
+    def predict(self, observation, options=None):
+        del observation, options
         self.events.append(("infer", self.env.frame))
         return [{"expected_step": self.env.frame + i} for i in range(1, 25)]
-
-    def predict(self, observation, options=None):
-        del options
-        return self.infer(observation, observation["instruction"])
 
 
 @pytest.fixture

@@ -36,7 +36,7 @@ from robots.robotwin.primitives import RoboTwinPrimitives, build_action_model_pr
 from robots.robotwin.toolkit import RoboTwinToolkit
 from robots.yam import tools as yam_tools
 from robots.yam.primitives import YamActionModelDriver
-from robots.yam.toolkit import YamToolkit, _YamActionModelProvider
+from robots.yam.toolkit import YamToolkit, build_yam_pi05_provider
 from rpent.tools import iter_tools
 from rpent.tools.common import CommonTools
 
@@ -70,12 +70,27 @@ def _franka_provider_tools() -> list:
 
 def _yam_provider_tools() -> list:
     return list(
-        _YamActionModelProvider(
+        build_yam_pi05_provider(
             driver=YamActionModelDriver(None),
             model=_STUB_MODEL,
             check_cancelled=_noop_cancel,
         ).tools()
     )
+
+
+def _libero_provider_tools() -> list:
+    tools: list = []
+    for policy_kind in ("wam", "vla"):
+        primitives = libero_tools.LiberoPrimitives(
+            env=None,
+            model=_STUB_MODEL,
+            sam3_client=None,
+            check_cancelled=_noop_cancel,
+            policy_kind=policy_kind,
+        )
+        for provider in primitives.action_model_providers():
+            tools.extend(provider.tools())
+    return tools
 
 
 def _robocasa_provider_tools() -> list:
@@ -140,9 +155,10 @@ TOOL_DECLARATIONS = {
         *iter_tools(YamToolkit, yam_tools),
         *_yam_provider_tools(),
     ],
-    "libero": list(
-        iter_tools(libero_tools, libero_tools.LiberoPrimitives, LiberoToolkit)
-    ),
+    "libero": [
+        *iter_tools(libero_tools, libero_tools.LiberoPrimitives, LiberoToolkit),
+        *_libero_provider_tools(),
+    ],
     "robocasa": [
         *iter_tools(robocasa_tools, RoboCasaPrimitives),
         *_robocasa_provider_tools(),
@@ -215,8 +231,8 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             "input_schema": {"properties": {}, "type": "object"},
         }
     if group == "libero":
-        # Motion tools have a separate fixed contract; other tools keep the
-        # shared baseline.
+        # Motion tools have a separate fixed contract; action-model tools come
+        # from ActionModelProvider; other tools keep the shared baseline.
         expected.update(
             json.loads(
                 (
@@ -226,6 +242,26 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
                 ).read_text()
             )
         )
+        expected["pi0_pick"]["input_schema"]["properties"]["max_chunks"] = {
+            "default": 24,
+            "description": (
+                "Maximum number of action-model chunks to predict and execute "
+                "(default 24, max 24)."
+            ),
+            "maximum": 24,
+            "minimum": 1,
+            "type": "integer",
+        }
+        expected["pi0_doubled"]["input_schema"]["properties"]["max_chunks"] = {
+            "default": 20,
+            "description": (
+                "Maximum number of action-model chunks to predict and execute "
+                "(default 20, max 20)."
+            ),
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer",
+        }
     if group == "robocasa":
         # Live base_quat framing removes arm Jacobian calibration; only base
         # forward calibration remains invalidated on reset.

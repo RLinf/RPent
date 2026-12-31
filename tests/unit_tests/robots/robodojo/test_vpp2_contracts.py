@@ -263,8 +263,11 @@ def policy_client(prediction=None):
 def test_client_sends_subtask_not_original_instruction_and_preserves_ee16(connected):
     _, env = connected
     client, calls = policy_client()
-    actions = client.infer(
-        env.policy_observation(), "Place the red block in the left basket"
+    actions = client.predict(
+        {
+            **env.policy_observation(),
+            "instruction": "Place the red block in the left basket",
+        }
     )
     assert calls[0]["instruction"] == "Place the red block in the left basket"
     assert "vision" not in calls[0] and "depth" not in str(calls[0].keys())
@@ -284,7 +287,7 @@ def test_client_sends_subtask_not_original_instruction_and_preserves_ee16(connec
 def test_client_rejects_incompatible_prediction(shape):
     client, _ = policy_client(np.zeros(shape))
     with pytest.raises(ValueError, match="shape"):
-        client.infer({}, "pick the block")
+        client.predict({"instruction": "pick the block"})
 
 
 def test_client_checks_unexecuted_tail_for_nonfinite_values():
@@ -292,7 +295,7 @@ def test_client_checks_unexecuted_tail_for_nonfinite_values():
     bad[-1, -1] = np.nan
     client, _ = policy_client(bad)
     with pytest.raises(ValueError, match="finite"):
-        client.infer({}, "pick the block")
+        client.predict({"instruction": "pick the block"})
 
 
 def test_tool_replans_after_analytic_actions_and_keeps_subtasks_in_one_episode(

@@ -65,7 +65,7 @@ that need per-call guards or receipts wrap the provider or its tool.
    * - ``rpent/tools/robot/capabilities.py``
      - Define ``ActionModelDriver``, ``ActionModelClient``, ``EpisodeState``, and ``ChunkOutcome`` capability protocols and frozen value types.
    * - ``rpent/tools/robot/action_model.py``
-     - Export ``ActionModelProvider``, ``ActionModelRunResult``, ``ChunkOutcome``, ``run_action_model``, and ``step_actions_with_cancel`` for bounded action-model rollouts, cancellation, and error mapping.
+     - Export ``ActionModelProvider``, ``ActionModelRunResult``, ``ChunkOutcome``, ``resolve_predict_is_stateless``, ``run_action_model``, and ``step_actions_with_cancel`` for bounded action-model rollouts, cancellation, and error mapping.
    * - ``components/models/openpi/client.py``
      - Adapt platform observations and model outputs for Pi0.5; other VLA integrations provide their own model clients.
    * - ``<model>/runtime_config.py``
@@ -104,33 +104,36 @@ for bounded action-model rollouts:
   defines no ``bind_cancel`` method.
   ``execute_action_chunk`` takes only ``actions`` so adapters do not double-poll.
 - **Chunk loop and rollout helper.**
-  ``step_actions_with_cancel(actions, step_action, *, check_cancelled=None, episode_state=None, stop_when=None)``
-  accepts a non-text/non-binary, non-``Mapping`` ``Sequence`` (``str``,
-  ``bytes``, and ``bytearray`` rejected) or 1D+ ``np.ndarray``,
-  checks ``episode_state`` before each step and once upon completion or early
-  stop, and returns ``ChunkOutcome``.
-  ``run_action_model(prepare_input=..., predict=..., execute_actions=..., ...)``
-  runs up to ``max_chunks`` iterations with optional ``decode_actions``,
-  ``episode_state``, ``check_cancelled``, ``chunk_context``, and
-  ``predict_is_stateless``. Early stopping is reported through
-  ``ChunkOutcome(stopped=True, stop_detail=...)`` (from
-  ``step_actions_with_cancel(..., stop_when=...)`` or post-chunk checks inside
-  ``execute_action_chunk``). ``execute_actions`` takes one ``actions`` argument
-  and returns ``ChunkOutcome``. The loop re-checks ``episode_state`` after
-  ``prepare_input`` before calling ``predict``. When provided,
-  ``chunk_context(model_input)`` returns a context manager wrapping
-  ``predict``, ``decode_actions``, and ``execute_actions`` for each live chunk.
-  ``decode_actions`` is single-arg ``decode_actions(prediction)``; when it is
-  ``None``, the loop unwraps ``prediction["actions"]`` for ``Mapping``
-  predictions (rejecting mappings without ``"actions"``) and accepts 1D+
-  ``np.ndarray`` or non-text/non-binary, non-``Mapping`` ``Sequence`` (``str``,
-  ``bytes``, and ``bytearray`` rejected). It increments
-  ``chunks_executed`` only when ``outcome.steps_executed > 0``, trusts
-  ``outcome.terminated`` and ``outcome.truncated`` directly, and returns
-  ``ActionModelRunResult`` with ``chunks_executed``, ``steps_executed``,
-  ``terminated``, ``truncated``, ``stop_reason`` (``"max_chunks"``,
-  ``"episode_ended"``, ``"empty_actions"``, or ``"stopped"``), and
-  ``stop_detail``.
+
+  - ``step_actions_with_cancel(actions, step_action, *, check_cancelled=None, episode_state=None, stop_when=None)``
+    accepts a non-text/non-binary, non-``Mapping`` ``Sequence`` (``str``,
+    ``bytes``, and ``bytearray`` rejected) or 1D+ ``np.ndarray``, checks
+    ``episode_state`` before each step and once upon completion or early
+    stop, and returns ``ChunkOutcome``.
+  - ``run_action_model(prepare_input=..., predict=..., execute_actions=..., ...)``
+    runs up to ``max_chunks`` iterations with optional ``decode_actions``,
+    ``episode_state``, ``check_cancelled``, ``chunk_context``, and
+    ``predict_is_stateless``.
+  - Early stopping is reported through
+    ``ChunkOutcome(stopped=True, stop_detail=...)`` (from
+    ``step_actions_with_cancel(..., stop_when=...)`` or post-chunk checks
+    inside ``execute_action_chunk``). ``execute_actions`` takes one
+    ``actions`` argument and returns ``ChunkOutcome``.
+  - The loop re-checks ``episode_state`` after ``prepare_input`` before
+    calling ``predict``. When provided, ``chunk_context(model_input)``
+    returns a context manager wrapping ``predict``, ``decode_actions``, and
+    ``execute_actions`` for each live chunk.
+  - ``decode_actions`` is single-arg ``decode_actions(prediction)``; when it
+    is ``None``, the loop unwraps ``prediction["actions"]`` for ``Mapping``
+    predictions (rejecting mappings without ``"actions"``) and accepts 1D+
+    ``np.ndarray`` or non-text/non-binary, non-``Mapping`` ``Sequence``
+    (``str``, ``bytes``, and ``bytearray`` rejected).
+  - The loop increments ``chunks_executed`` only when
+    ``outcome.steps_executed > 0``, trusts ``outcome.terminated`` and
+    ``outcome.truncated`` directly, and returns ``ActionModelRunResult`` with
+    ``chunks_executed``, ``steps_executed``, ``terminated``, ``truncated``,
+    ``stop_reason`` (``"max_chunks"``, ``"episode_ended"``,
+    ``"empty_actions"``, or ``"stopped"``), and ``stop_detail``.
 - **Error contract.** ``ToolCancelled`` always propagates.
   ``ToolRefusedError`` and ``ToolPreExecutionError`` propagate unchanged only
   before any step has executed (``steps_executed == 0``), and are wrapped in
@@ -150,18 +153,30 @@ for bounded action-model rollouts:
   ``ActionModelProvider(driver=..., model=..., tool_name=..., ...)`` requires
   an explicit non-empty ``tool_name`` and binds an ``ActionModelDriver`` and
   ``ActionModelClient`` under ``namespace`` (borrowing both; ``close()`` is a
-  no-op). It reads statelessness solely from ``model.is_stateless``, defaulting
-  fail-closed to ``False`` for clients without that property. It accepts
-  optional ``decode_actions(prediction)``, ``chunk_context(model_input)``,
-  ``format_result(result)``, and ``preserve_result`` (default ``True``; robots
-  whose ``view_env_state`` already embeds ``record.result`` pass
-  ``preserve_result=False``). Its default schema exposes ``max_chunks`` (strict
-  ``int``, default ``1``, cap ``20``) with ``extra="forbid"``. To accept extra
-  arguments such as ``prompt``, pass a Pydantic ``BaseModel`` subclass via
-  ``extra_args`` together with ``prepare_input(driver, params)``. The provider
-  requires ``prepare_input`` whenever ``extra_args`` is set, rejects shadowing
-  ``max_chunks`` or ``extra="allow"``, merges fields with ``extra="forbid"`` and
-  ``allow_inf_nan=False``, and preserves all Pydantic validators and
+  no-op). It resolves statelessness via ``resolve_predict_is_stateless(model)``,
+  which reads ``model.is_stateless`` and defaults fail-closed to ``False`` for
+  clients without that property. It accepts optional
+  ``decode_actions(prediction)``, ``chunk_context(model_input)``,
+  ``call_scope(params)``, ``format_result(result)``, and ``preserve_result``
+  (default ``True``; robots whose ``view_env_state`` already embeds
+  ``record.result`` pass ``preserve_result=False``).
+
+  ``call_scope(params)`` is an optional per-call lifecycle context manager
+  factory that runs *after* ``max_chunks`` validation and wraps both
+  ``run_action_model`` and ``format_result``. It receives the validated
+  ``max_chunks`` alongside the remaining keyword arguments, while
+  ``prepare_input`` continues to receive only the remaining arguments (without
+  ``max_chunks``). If ``format_result`` or ``call_scope.__exit__`` raises
+  ``ToolRefusedError`` or ``ToolPreExecutionError`` after
+  ``steps_executed > 0``, the provider wraps it in ``RuntimeError``.
+
+  Its default schema exposes ``max_chunks`` (strict ``int``, default ``1``,
+  cap ``20``) with ``extra="forbid"``. To accept extra arguments such as
+  ``prompt``, pass a Pydantic ``BaseModel`` subclass via ``extra_args``
+  together with ``prepare_input(driver, params)``. The provider requires
+  ``prepare_input`` whenever ``extra_args`` is set, rejects shadowing
+  ``max_chunks`` or ``extra="allow"``, merges fields with ``extra="forbid"``
+  and ``allow_inf_nan=False``, and preserves all Pydantic validators and
   ``ToolSpec`` invariants:
 
   .. code-block:: python
@@ -183,7 +198,7 @@ for bounded action-model rollouts:
 - **Prediction recording.** Adapters backed by ``CapturingEnvClient`` enter
   ``with self.env.prediction(...):`` inside ``execute_action_chunk`` or pass a
   ``chunk_context`` factory (such as ``driver.prediction_scope``) to wrap
-  ``predict``, ``decode_actions``, and ``execute_action_chunk`` for each live
+  ``predict``, ``decode_actions``, and ``execute_actions`` for each live
   chunk. Both avoid orphan prediction records when ``prepare_input``,
   cancellation, or episode checks exit before prediction.
 
@@ -270,10 +285,10 @@ primitive requires a few additional components:
    ``components.models.openpi.client.Pi05VLAClient`` for the LIBERO
    implementation.
 
-3. **Add a method to the primitives.** In the current
-   robot's primitives class, call the model client, pass
-   the returned action chunk to the environment, and return a
-   ``ToolResult``. The model client API is
+3. **Expose the model through** ``ActionModelProvider``. Wrap the
+   platform's ``ActionModelDriver`` adapter and the VLA client in
+   ``ActionModelProvider`` instead of declaring a raw ``@tool`` method. The
+   model client API is
    :meth:`components.models.openpi.client.Pi05VLAClient.predict`,
    which reads the instruction from ``env_obs["task_descriptions"]`` and
    returns a ``[chunk, action_dim]`` numpy action chunk (batch dim already
@@ -281,17 +296,28 @@ primitive requires a few additional components:
 
    .. code-block:: python
 
-      @tool
-      def mymodel_pick(self, target: str) -> ToolResult:
-          """Pick the requested target using the model."""
-          env_obs = self._env.get_obs()
-          env_obs["task_descriptions"] = f"pick {target}"
-          chunk = self._model.predict(env_obs)
-          self._env.chunk_step(chunk)
-          return ToolResult(data={"model": "mymodel", "target": target})
+      from pydantic import BaseModel
+      from rpent.tools.robot import ActionModelProvider
 
-4. **Register the declared tool in the toolkit.** Follow the
-   same pattern as for a scripted primitive.
+
+      class TargetArgs(BaseModel):
+          target: str
+
+
+      provider = ActionModelProvider(
+          driver=adapter,
+          model=model_client,
+          tool_name="mymodel_pick",
+          extra_args=TargetArgs,
+          prepare_input=lambda drv, params: {
+              **drv.get_policy_observation(),
+              "task_descriptions": f"pick {params['target']}",
+          },
+      )
+
+4. **Mount the provider in the toolkit.** Call ``self.mount(provider)``
+   inside the robot's toolkit (or register its tool with ``add_tool()`` when a
+   custom wrapper is needed).
 
 5. **Wire the components together in ``robot_spec.py``.** The
    robot's ``get_toolkit`` builds the toolkit with

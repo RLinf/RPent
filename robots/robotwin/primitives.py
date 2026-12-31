@@ -31,7 +31,7 @@ from components.sim.robotwin.wam_client import RoboTwinWAMClient
 from robots.robotwin.env_client import RoboTwinEnvClient
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.spatial.orientation import quat_multiply_wxyz
-from rpent.tools import Tool, ToolResult, tool
+from rpent.tools import ToolResult, tool
 from rpent.tools.dual_arm_qpos import apply_qpos_update, normalize_qpos_updates
 from rpent.tools.motion import planned_move_to
 from rpent.tools.robot.action_model import (
@@ -557,42 +557,6 @@ class RoboTwinActionModelDriver:
         }
 
 
-class _RoboTwinActionModelProvider(ActionModelProvider):
-    """ActionModelProvider that scopes per-call RoboTwin driver accounting."""
-
-    def __init__(
-        self,
-        *,
-        driver: RoboTwinActionModelDriver,
-        fixed_chunk_length: int | None,
-        **kwargs: Any,
-    ) -> None:
-        self._robotwin_driver = driver
-        self._fixed_chunk_length = fixed_chunk_length
-        super().__init__(driver=driver, **kwargs)
-
-    def tools(self) -> tuple[Tool, ...]:
-        (base_tool,) = super().tools()
-
-        def _dispatch_scoped(**kwargs: Any) -> ToolResult:
-            raw_chunks = kwargs.get("max_chunks")
-            max_chunks = self._max_chunks_default if raw_chunks is None else raw_chunks
-            requested_steps = (
-                max_chunks * self._fixed_chunk_length
-                if self._fixed_chunk_length is not None
-                and isinstance(max_chunks, int)
-                and not isinstance(max_chunks, bool)
-                else None
-            )
-            with self._robotwin_driver.begin_call(
-                prompt=kwargs.get("prompt"),
-                requested_steps=requested_steps,
-            ):
-                return base_tool.handler(**kwargs)
-
-        return (base_tool.with_handler(_dispatch_scoped),)
-
-
 def build_action_model_provider(
     primitives: RoboTwinPrimitives,
     *,
@@ -614,7 +578,13 @@ def build_action_model_provider(
         ) -> dict[str, Any]:
             return driver.prepare_observation(params)
 
-        return _RoboTwinActionModelProvider(
+        def _wam_call_scope(params: Mapping[str, Any]) -> AbstractContextManager[None]:
+            return driver.begin_call(
+                prompt=params.get("prompt"),
+                requested_steps=None,
+            )
+
+        return ActionModelProvider(
             driver=driver,
             model=primitives.model,
             tool_name="wam_act",
@@ -630,8 +600,8 @@ def build_action_model_provider(
             extra_args=_WamActArgs,
             prepare_input=_prepare_wam,
             chunk_context=driver.prediction_scope,
+            call_scope=_wam_call_scope,
             format_result=driver.format_result,
-            fixed_chunk_length=None,
             preserve_result=False,
         )
 
@@ -646,7 +616,13 @@ def build_action_model_provider(
     ) -> dict[str, Any]:
         return driver.prepare_observation(params)
 
-    return _RoboTwinActionModelProvider(
+    def _lingbot_call_scope(params: Mapping[str, Any]) -> AbstractContextManager[None]:
+        return driver.begin_call(
+            prompt=params.get("prompt"),
+            requested_steps=params["max_chunks"] * MODEL_SPEC.use_length,
+        )
+
+    return ActionModelProvider(
         driver=driver,
         model=primitives.model,
         tool_name="lingbot_act",
@@ -657,11 +633,12 @@ def build_action_model_provider(
             "The optional prompt is recorded but never sent to the policy."
         ),
         max_chunks_default=4,
+        max_chunks_cap=20,
         extra_args=_LingBotActArgs,
         prepare_input=_prepare_lingbot,
         decode_actions=_decode_lingbot_actions,
         chunk_context=driver.prediction_scope,
+        call_scope=_lingbot_call_scope,
         format_result=driver.format_result,
-        fixed_chunk_length=MODEL_SPEC.use_length,
         preserve_result=False,
     )

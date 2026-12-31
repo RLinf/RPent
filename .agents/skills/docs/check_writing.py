@@ -197,6 +197,181 @@ def _decorator_is_tool(dec: ast.expr) -> bool:
     return False
 
 
+def _apply_sequence_bindings(
+    base: dict[str, ast.List | ast.Tuple], stmts: list[ast.stmt]
+) -> dict[str, ast.List | ast.Tuple]:
+    """Extend ``base`` with direct name-to-list/tuple assignments in ``stmts``."""
+    updated = dict(base)
+    for stmt in stmts:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    if isinstance(stmt.value, (ast.List, ast.Tuple)):
+                        updated[target.id] = stmt.value
+                    else:
+                        updated.pop(target.id, None)
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            if stmt.value is not None:
+                if isinstance(stmt.value, (ast.List, ast.Tuple)):
+                    updated[stmt.target.id] = stmt.value
+                else:
+                    updated.pop(stmt.target.id, None)
+    return updated
+
+
+def _target_names(target: ast.expr) -> set[str]:
+    """Return simple variable names bound by a loop target expression."""
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: set[str] = set()
+        for elt in target.elts:
+            names.update(_target_names(elt))
+        return names
+    return set()
+
+
+def _drop_bound_names(
+    names: set[str],
+    iter_vars: dict[str, frozenset[str]],
+    iter_attrs: dict[tuple[str, str], frozenset[str]],
+) -> tuple[dict[str, frozenset[str]], dict[tuple[str, str], frozenset[str]]]:
+    """Remove shadowed variable names from active loop-binding maps."""
+    if not names:
+        return iter_vars, iter_attrs
+    return (
+        {k: v for k, v in iter_vars.items() if k not in names},
+        {k: v for k, v in iter_attrs.items() if k[0] not in names},
+    )
+
+
+def _bind_loop(
+    target: ast.expr,
+    iter_expr: ast.expr,
+    seq_bindings: dict[str, ast.List | ast.Tuple],
+    iter_vars: dict[str, frozenset[str]],
+    iter_attrs: dict[tuple[str, str], frozenset[str]],
+) -> tuple[dict[str, frozenset[str]], dict[tuple[str, str], frozenset[str]]]:
+    """Resolve string literal loop bindings from a tuple/list sequence."""
+    new_vars, new_attrs = _drop_bound_names(
+        _target_names(target), iter_vars, iter_attrs
+    )
+    seq: ast.List | ast.Tuple | None = None
+    if isinstance(iter_expr, (ast.List, ast.Tuple)):
+        seq = iter_expr
+    elif isinstance(iter_expr, ast.Name):
+        seq = seq_bindings.get(iter_expr.id)
+    if seq is None:
+        return new_vars, new_attrs
+
+    if isinstance(target, ast.Name):
+        collected_attrs: dict[tuple[str, str], set[str]] = {}
+        for elt in seq.elts:
+            if not isinstance(elt, ast.Call):
+                continue
+            for kw in elt.keywords:
+                if (
+                    kw.arg is not None
+                    and isinstance(kw.value, ast.Constant)
+                    and isinstance(kw.value.value, str)
+                ):
+                    collected_attrs.setdefault((target.id, kw.arg), set()).add(
+                        kw.value.value
+                    )
+        for key, vals in collected_attrs.items():
+            new_attrs[key] = frozenset(vals)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        collected_vars: dict[str, set[str]] = {}
+        for elt in seq.elts:
+            if not isinstance(elt, (ast.Tuple, ast.List)) or len(elt.elts) != len(
+                target.elts
+            ):
+                continue
+            for tgt_elt, val_elt in zip(target.elts, elt.elts):
+                if (
+                    isinstance(tgt_elt, ast.Name)
+                    and isinstance(val_elt, ast.Constant)
+                    and isinstance(val_elt.value, str)
+                ):
+                    collected_vars.setdefault(tgt_elt.id, set()).add(val_elt.value)
+        for var_name, vals in collected_vars.items():
+            new_vars[var_name] = frozenset(vals)
+    return new_vars, new_attrs
+
+
+def _resolve_tool_name_expr(
+    expr: ast.expr,
+    iter_vars: dict[str, frozenset[str]],
+    iter_attrs: dict[tuple[str, str], frozenset[str]],
+    *,
+    allow_bare_symbol: bool = False,
+) -> set[str]:
+    """Resolve string tool names from a literal, loop variable, or ``var.attr``."""
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return {expr.value}
+    if isinstance(expr, ast.Name):
+        if expr.id in iter_vars:
+            return set(iter_vars[expr.id])
+        return {expr.id} if allow_bare_symbol else set()
+    if isinstance(expr, ast.Attribute):
+        if isinstance(expr.value, ast.Name):
+            bound = iter_attrs.get((expr.value.id, expr.attr))
+            if bound:
+                return set(bound)
+        return {expr.attr} if allow_bare_symbol else set()
+    return set()
+
+
+def _callee_tail(expr: ast.expr) -> str:
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute):
+        return expr.attr
+    return ""
+
+
+def _tool_call_names(
+    node: ast.Call,
+    iter_vars: dict[str, frozenset[str]],
+    iter_attrs: dict[tuple[str, str], frozenset[str]],
+) -> set[str]:
+    """Return tool names declared by a ``Tool``, ``ToolSpec``, or ``ActionModelProvider`` call."""
+    callee = _callee_tail(node.func)
+    if callee == "ActionModelProvider":
+        found: set[str] = set()
+        for kw in node.keywords:
+            if kw.arg == "tool_name":
+                found.update(_resolve_tool_name_expr(kw.value, iter_vars, iter_attrs))
+        return found
+
+    is_tool_spec_factory = (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr == "from_args_schema"
+        and _callee_tail(node.func.value) == "ToolSpec"
+    )
+    if callee not in {"Tool", "ToolSpec"} and not is_tool_spec_factory:
+        return set()
+
+    for kw in node.keywords:
+        if kw.arg == "name":
+            return _resolve_tool_name_expr(kw.value, iter_vars, iter_attrs)
+    if node.args:
+        return _resolve_tool_name_expr(
+            node.args[0], iter_vars, iter_attrs, allow_bare_symbol=True
+        )
+    return set()
+
+
+def _function_param_names(args: ast.arguments) -> set[str]:
+    """Return parameter names declared on a function signature."""
+    names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+    if args.vararg is not None:
+        names.add(args.vararg.arg)
+    if args.kwarg is not None:
+        names.add(args.kwarg.arg)
+    return names
+
+
 def _extract_python_code_and_tool_names(
     source: str, filename: str
 ) -> tuple[set[str], set[str]]:
@@ -207,58 +382,85 @@ def _extract_python_code_and_tool_names(
         return set(DEFINITION.findall(source)), set()
     defined: set[str] = set()
     tools: set[str] = set()
-    for node in ast.walk(tree):
+
+    def _visit(
+        node: ast.AST,
+        seq_bindings: dict[str, ast.List | ast.Tuple],
+        iter_vars: dict[str, frozenset[str]],
+        iter_attrs: dict[tuple[str, str], frozenset[str]],
+    ) -> None:
         if isinstance(node, ast.ClassDef):
             defined.add(node.name)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for child in ast.iter_child_nodes(node):
+                _visit(child, seq_bindings, iter_vars, iter_attrs)
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if not any(_is_property_decorator(dec) for dec in node.decorator_list):
                 defined.add(node.name)
             for dec in node.decorator_list:
-                if not _decorator_is_tool(dec):
-                    continue
-                explicit: str | None = None
-                if isinstance(dec, ast.Call):
-                    for kw in dec.keywords:
-                        if (
-                            kw.arg == "name"
-                            and isinstance(kw.value, ast.Constant)
-                            and isinstance(kw.value.value, str)
-                        ):
-                            explicit = kw.value.value
-                tools.add(explicit or node.name)
-        elif isinstance(node, ast.Call):
-            callee = (
-                node.func.id
-                if isinstance(node.func, ast.Name)
-                else node.func.attr
-                if isinstance(node.func, ast.Attribute)
-                else ""
+                if _decorator_is_tool(dec):
+                    explicit: str | None = None
+                    if isinstance(dec, ast.Call):
+                        for kw in dec.keywords:
+                            if (
+                                kw.arg == "name"
+                                and isinstance(kw.value, ast.Constant)
+                                and isinstance(kw.value.value, str)
+                            ):
+                                explicit = kw.value.value
+                    tools.add(explicit or node.name)
+                _visit(dec, seq_bindings, iter_vars, iter_attrs)
+            _visit(node.args, seq_bindings, iter_vars, iter_attrs)
+            if node.returns is not None:
+                _visit(node.returns, seq_bindings, iter_vars, iter_attrs)
+            func_seq = _apply_sequence_bindings(seq_bindings, node.body)
+            func_vars, func_attrs = _drop_bound_names(
+                _function_param_names(node.args), iter_vars, iter_attrs
             )
-            if callee not in {"Tool", "ToolSpec"}:
-                continue
-            explicit = None
-            for kw in node.keywords:
-                if (
-                    kw.arg == "name"
-                    and isinstance(kw.value, ast.Constant)
-                    and isinstance(kw.value.value, str)
-                ):
-                    explicit = kw.value.value
-            if explicit is not None:
-                tools.add(explicit)
-            elif node.args:
-                first = node.args[0]
-                if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                    tools.add(first.value)
-                elif isinstance(first, ast.Attribute):
-                    tools.add(first.attr)
-                elif isinstance(first, ast.Name):
-                    tools.add(first.id)
+            for stmt in node.body:
+                _visit(stmt, func_seq, func_vars, func_attrs)
+            return
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            _visit(node.target, seq_bindings, iter_vars, iter_attrs)
+            _visit(node.iter, seq_bindings, iter_vars, iter_attrs)
+            body_vars, body_attrs = _bind_loop(
+                node.target, node.iter, seq_bindings, iter_vars, iter_attrs
+            )
+            for stmt in node.body:
+                _visit(stmt, seq_bindings, body_vars, body_attrs)
+            for stmt in node.orelse:
+                _visit(stmt, seq_bindings, iter_vars, iter_attrs)
+            return
+        if isinstance(
+            node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+        ):
+            comp_vars, comp_attrs = iter_vars, iter_attrs
+            for gen in node.generators:
+                _visit(gen.iter, seq_bindings, comp_vars, comp_attrs)
+                comp_vars, comp_attrs = _bind_loop(
+                    gen.target, gen.iter, seq_bindings, comp_vars, comp_attrs
+                )
+                for if_clause in gen.ifs:
+                    _visit(if_clause, seq_bindings, comp_vars, comp_attrs)
+            if isinstance(node, ast.DictComp):
+                _visit(node.key, seq_bindings, comp_vars, comp_attrs)
+                _visit(node.value, seq_bindings, comp_vars, comp_attrs)
+            else:
+                _visit(node.elt, seq_bindings, comp_vars, comp_attrs)
+            return
+        if isinstance(node, ast.Call):
+            tools.update(_tool_call_names(node, iter_vars, iter_attrs))
+        for child in ast.iter_child_nodes(node):
+            _visit(child, seq_bindings, iter_vars, iter_attrs)
+
+    module_seq = _apply_sequence_bindings({}, tree.body)
+    for stmt in tree.body:
+        _visit(stmt, module_seq, {}, {})
     return defined, tools
 
 
 def _tool_names(root: Path) -> set[str]:
-    """Registered user-facing tool names declared with ``@tool``, ``Tool``, or ``ToolSpec``."""
+    """Registered user-facing tool names declared with ``@tool``, ``Tool``, ``ToolSpec``, or ``ActionModelProvider``."""
     tools: set[str] = set()
     for folder in ("rpent", "robots", "components"):
         target = root / folder

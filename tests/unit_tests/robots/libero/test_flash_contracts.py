@@ -65,7 +65,12 @@ class FailedGraspModel:
 
 class RecordingToolkit(Toolkit):
     def __init__(self, path, sink, memory=None):
-        super().__init__(dashboard_events=sink, state=EnvState(path), memory=memory)
+        super().__init__(
+            dashboard_events=sink,
+            state=EnvState(path),
+            memory=memory,
+            action_model_available=True,
+        )
         self.env = FlashEnv()
         self.primitives = LiberoPrimitives(
             self.env,
@@ -78,6 +83,8 @@ class RecordingToolkit(Toolkit):
         self.primitives.start_recording()
         for definition in iter_tools(self.primitives):
             self.add_tool(definition)
+        for provider in self.primitives.action_model_providers():
+            self.mount(provider)
         with self.state.record_step(state=self.env.raw_obs()):
             pass
 

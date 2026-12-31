@@ -17,7 +17,8 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
@@ -463,6 +464,15 @@ def build_vla_provider(
         vla_instruction=vla_instruction,
         check_cancelled=check_cancelled,
     )
+
+    @contextmanager
+    def _call_scope(params: Mapping[str, Any]) -> Iterator[None]:
+        driver.begin_run(requested_prompt=params.get("prompt", ""))
+        try:
+            yield
+        finally:
+            driver.end_run()
+
     provider = ActionModelProvider(
         driver=driver,
         model=model,
@@ -475,6 +485,7 @@ def build_vla_provider(
         extra_args=_DualFrankaVlaArgs,
         prepare_input=_prepare_vla_input,
         decode_actions=driver.decode_actions,
+        call_scope=_call_scope,
         format_result=driver.format_result,
         preserve_result=False,
     )
@@ -684,7 +695,7 @@ class DualFrankaPrimitives(FrankaPrimitives):
         if spec is None or spec.boundary != boundary:
             raise ValueError(f"unknown VLA skill: {skill_name!r} ({boundary!r})")
 
-        provider, driver = build_vla_provider(
+        provider, _driver = build_vla_provider(
             spec=spec,
             env=self.env,
             model=self.model,
@@ -692,13 +703,10 @@ class DualFrankaPrimitives(FrankaPrimitives):
             check_cancelled=self._check_cancelled,
         )
         vla_tool = provider.tools()[0]
-        driver.begin_run(requested_prompt=requested_prompt)
-        try:
-            result = vla_tool.handler(
-                prompt=requested_prompt, max_chunks=int(max_chunks)
-            )
-        finally:
-            driver.end_run()
+        validated = vla_tool.spec.validate(
+            {"prompt": requested_prompt, "max_chunks": max_chunks}
+        )
+        result = vla_tool(**validated)
         return result.data
 
     def vla_right_grasp(

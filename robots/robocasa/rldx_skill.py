@@ -78,6 +78,11 @@ RLDX_ARM_DESCRIPTION = (
 )
 
 
+def _read_env_int(name: str) -> int | None:
+    raw = os.environ.get(name)
+    return None if raw is None else int(raw)
+
+
 def _default_settle_patience() -> int:
     return int(os.environ.get("RLDX_SETTLE_PATIENCE", 999))
 
@@ -142,15 +147,15 @@ def resolve_rldx_call(
 
     Returns ``(resolved_params, error_payload)``; exactly one is non-``None``.
     """
-    configured_max_chunks = os.environ.get("RLDX_MAX_CHUNKS")
+    configured_max_chunks = _read_env_int("RLDX_MAX_CHUNKS")
     if configured_max_chunks is not None:
-        max_chunks = int(configured_max_chunks)
-    configured_action_steps = os.environ.get("RLDX_ACTION_STEPS_PER_CHUNK")
+        max_chunks = configured_max_chunks
+    configured_action_steps = _read_env_int("RLDX_ACTION_STEPS_PER_CHUNK")
     if configured_action_steps is not None:
-        n_action_steps = int(configured_action_steps)
-    configured_settle_patience = os.environ.get("RLDX_SETTLE_PATIENCE")
+        n_action_steps = configured_action_steps
+    configured_settle_patience = _read_env_int("RLDX_SETTLE_PATIENCE")
     if configured_settle_patience is not None:
-        settle_patience = int(configured_settle_patience)
+        settle_patience = configured_settle_patience
     for name, value in (
         ("max_chunks", max_chunks),
         ("n_action_steps", n_action_steps),
@@ -260,10 +265,10 @@ class RoboCasaActionModelDriver:
         mod = self._vla_client.get_modality_config()
         self._vdi = np.asarray(mod["video_delta_indices"])
         self._hist = deque(maxlen=mod["hist_maxlen"])
-        print(
-            f"[rldx_skill] modality loaded via RPC; video_delta_indices={self._vdi.tolist()} "
-            f"hist_maxlen={self._hist.maxlen}",
-            flush=True,
+        logger.info(
+            "modality loaded via RPC; video_delta_indices=%s hist_maxlen=%s",
+            self._vdi.tolist(),
+            self._hist.maxlen,
         )
 
     # ---- obs construction (mirror robocasa gym get_observation) ----
@@ -334,12 +339,9 @@ class RoboCasaActionModelDriver:
                 codec="libx264",
                 macro_block_size=1,
             )
-            print(
-                f"[rldx_skill] wrote video ({len(self._frames)} frames) -> {path}",
-                flush=True,
-            )
+            logger.info("wrote video (%d frames) -> %s", len(self._frames), path)
         except Exception as exc:
-            print(f"[rldx_skill] video write failed: {exc}", flush=True)
+            logger.warning("video write failed: %s", exc)
             path = None
         self._frames = None
         return path
@@ -803,13 +805,10 @@ class _RoboCasaRldxToolProvider(BaseToolProvider):
 
 
 def _resolve_max_chunks_cap() -> int:
-    configured = os.environ.get("RLDX_MAX_CHUNKS")
+    configured = _read_env_int("RLDX_MAX_CHUNKS")
     if configured is None:
         return DEFAULT_RLDX_MAX_CHUNKS_CAP
-    try:
-        return max(DEFAULT_RLDX_MAX_CHUNKS_CAP, int(configured))
-    except ValueError:
-        return DEFAULT_RLDX_MAX_CHUNKS_CAP
+    return max(DEFAULT_RLDX_MAX_CHUNKS_CAP, configured)
 
 
 def build_rldx_providers(

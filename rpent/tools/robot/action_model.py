@@ -461,10 +461,41 @@ class ActionModelProvider(BaseToolProvider):
         | None = None,
         decode_actions: Callable[[Any], Sequence[Any] | np.ndarray] | None = None,
         chunk_context: Callable[[Any], AbstractContextManager[Any]] | None = None,
+        call_scope: Callable[[Mapping[str, Any]], AbstractContextManager[Any]]
+        | None = None,
         format_result: Callable[[ActionModelRunResult], Mapping[str, Any]]
         | None = None,
         preserve_result: bool = True,
     ) -> None:
+        """Configure a bounded action-model tool provider.
+
+        Args:
+            driver: Robot or simulator driver satisfying :class:`ActionModelDriver`.
+            model: Action-model client satisfying :class:`ActionModelClient`.
+            tool_name: Exposed tool name (non-empty string).
+            check_cancelled: Optional hook called between rollout phases to abort early.
+            namespace: Provider namespace for tool registration.
+            description: Tool description exposed to the agent.
+            max_chunks_default: Default ``max_chunks`` value (``>= 1``).
+            max_chunks_cap: Maximum allowed ``max_chunks`` value (``>= max_chunks_default``).
+            extra_args: Optional Pydantic model defining additional tool arguments;
+                requires ``prepare_input``.
+            prepare_input: Optional callback producing model inputs from
+                ``(driver, extra_params)`` without ``max_chunks``.
+            decode_actions: Optional decoder converting a prediction into an action
+                sequence or 1D+ ndarray.
+            chunk_context: Optional per-chunk context manager factory invoked with
+                the prepared model input inside :func:`run_action_model`.
+            call_scope: Optional per-call context manager factory invoked after
+                ``max_chunks`` validation with ``{"max_chunks": max_chunks, **extra_params}``,
+                wrapping both :func:`run_action_model` and ``format_result``.
+                ``ToolRefusedError`` and ``ToolPreExecutionError`` raised by
+                ``format_result`` or ``call_scope.__exit__`` after any step has
+                executed are wrapped into ``RuntimeError``.
+            format_result: Optional formatter turning :class:`ActionModelRunResult`
+                into a mapping payload.
+            preserve_result: Whether tool results set ``preserve_result=True``.
+        """
         if not isinstance(driver, ActionModelDriver):
             raise TypeError(
                 f"driver must satisfy ActionModelDriver, got {type(driver).__name__}"
@@ -510,6 +541,7 @@ class ActionModelProvider(BaseToolProvider):
         self._prepare_input = prepare_input
         self._decode_actions = decode_actions
         self._chunk_context = chunk_context
+        self._call_scope = call_scope
         self._format_result = format_result
         self._preserve_result = preserve_result
         self._predict_is_stateless = resolve_predict_is_stateless(model)
@@ -584,33 +616,49 @@ class ActionModelProvider(BaseToolProvider):
                 f"got {max_chunks!r}",
                 code="invalid_max_chunks",
             )
-        params = dict(kwargs)
+        extra_params = dict(kwargs)
+        scope_params = {"max_chunks": max_chunks, **extra_params}
         prepare_fn = (
             (
                 lambda: self._prepare_input(
-                    self._driver, copy.deepcopy(params) if params else {}
+                    self._driver, copy.deepcopy(extra_params) if extra_params else {}
                 )
             )
             if self._prepare_input is not None
             else self._driver.get_policy_observation
         )
-        result = run_action_model(
-            prepare_input=prepare_fn,
-            predict=self._model.predict,
-            execute_actions=self._driver.execute_action_chunk,
-            max_chunks=max_chunks,
-            decode_actions=self._decode_actions,
-            episode_state=self._driver.episode_state,
-            check_cancelled=self._check_cancelled,
-            chunk_context=self._chunk_context,
-            predict_is_stateless=self._predict_is_stateless,
+        scope_cm = (
+            self._call_scope(scope_params)
+            if self._call_scope is not None
+            else nullcontext()
         )
-        formatter = self._format_result or _default_format_result
-        payload = formatter(result)
-        if not isinstance(payload, Mapping):
-            raise TypeError(
-                f"format_result must return a mapping, got {type(payload).__name__}"
-            )
+        steps_executed = 0
+        try:
+            with scope_cm:
+                result = run_action_model(
+                    prepare_input=prepare_fn,
+                    predict=self._model.predict,
+                    execute_actions=self._driver.execute_action_chunk,
+                    max_chunks=max_chunks,
+                    decode_actions=self._decode_actions,
+                    episode_state=self._driver.episode_state,
+                    check_cancelled=self._check_cancelled,
+                    chunk_context=self._chunk_context,
+                    predict_is_stateless=self._predict_is_stateless,
+                )
+                steps_executed = result.steps_executed
+                formatter = self._format_result or _default_format_result
+                payload = formatter(result)
+                if not isinstance(payload, Mapping):
+                    raise TypeError(
+                        f"format_result must return a mapping, got {type(payload).__name__}"
+                    )
+        except (ToolRefusedError, ToolPreExecutionError) as exc:
+            if steps_executed > 0:
+                raise RuntimeError(
+                    f"Action model failed after {steps_executed} executed step(s): {exc}"
+                ) from exc
+            raise
         return ToolResult(data=dict(payload))
 
     def close(self) -> None:

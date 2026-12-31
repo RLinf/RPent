@@ -10,7 +10,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -20,7 +21,11 @@ from pydantic import BaseModel, Field
 
 from robots.yam import tools
 from robots.yam.contracts import MODEL_SPEC, YAM_CAMERA_NAMES
-from robots.yam.primitives import YamActionModelDriver, YamPrimitives
+from robots.yam.primitives import (
+    YAM_PI05_MAX_CHUNKS_CAP,
+    YamActionModelDriver,
+    YamPrimitives,
+)
 from robots.yam.projection import world_from_depth as _world_from_depth_cv
 from robots.yam.tasks import classify_episode
 from rpent.dashboard.events import DashboardEventSink
@@ -35,7 +40,6 @@ if TYPE_CHECKING:
 
 
 _YAM_PI05_MAX_CHUNKS_DEFAULT = 1
-_YAM_PI05_MAX_CHUNKS_CAP = 100
 
 
 class _YamPi05Args(BaseModel):
@@ -46,52 +50,41 @@ class _YamPi05Args(BaseModel):
     prompt: str | None = None
 
 
-class _YamActionModelProvider(ActionModelProvider):
-    """ActionModelProvider that tracks requested steps and prompt per call."""
+def build_yam_pi05_provider(
+    *,
+    driver: YamActionModelDriver,
+    model: Any,
+    check_cancelled: Callable[[], None],
+) -> ActionModelProvider:
+    """Build the ``ActionModelProvider`` exposing YAM's ``pi05_act`` tool."""
 
-    def __init__(
-        self,
-        *,
-        driver: YamActionModelDriver,
-        model: Any,
-        check_cancelled: Callable[[], None],
-    ) -> None:
-        self._yam_driver = driver
-        super().__init__(
-            driver=driver,
-            model=model,
-            tool_name="pi05_act",
-            check_cancelled=check_cancelled,
-            namespace="yam.pi05",
-            description="Run the YAM Pi0.5 qpos14 policy for one or more short chunks.",
-            max_chunks_default=_YAM_PI05_MAX_CHUNKS_DEFAULT,
-            max_chunks_cap=_YAM_PI05_MAX_CHUNKS_CAP,
-            extra_args=_YamPi05Args,
-            prepare_input=lambda _drv, params: driver.prepare_input(params),
-            decode_actions=driver.decode_actions,
-            format_result=driver.format_result,
-            preserve_result=False,
+    @contextmanager
+    def _call_scope(params: Mapping[str, Any]):
+        driver.begin_run(
+            max_chunks=params["max_chunks"],
+            use_length=params["use_length"],
         )
-
-    def _dispatch(self, **kwargs: Any) -> ToolResult:
-        max_chunks = kwargs.get("max_chunks", self._max_chunks_default)
-        if max_chunks is None:
-            max_chunks = self._max_chunks_default
-        use_length = kwargs.get("use_length", MODEL_SPEC.use_length)
-        if use_length is None:
-            use_length = MODEL_SPEC.use_length
-        if (
-            isinstance(max_chunks, int)
-            and not isinstance(max_chunks, bool)
-            and 1 <= max_chunks <= self._max_chunks_cap
-            and type(use_length) is int
-            and use_length == MODEL_SPEC.use_length
-        ):
-            self._yam_driver.begin_run(max_chunks=max_chunks, use_length=use_length)
         try:
-            return super()._dispatch(**kwargs)
+            yield
         finally:
-            self._yam_driver.end_run()
+            driver.end_run()
+
+    return ActionModelProvider(
+        driver=driver,
+        model=model,
+        tool_name="pi05_act",
+        check_cancelled=check_cancelled,
+        namespace="yam.pi05",
+        description="Run the YAM Pi0.5 qpos14 policy for one or more short chunks.",
+        max_chunks_default=_YAM_PI05_MAX_CHUNKS_DEFAULT,
+        max_chunks_cap=YAM_PI05_MAX_CHUNKS_CAP,
+        extra_args=_YamPi05Args,
+        prepare_input=lambda _drv, params: driver.prepare_input(params),
+        decode_actions=driver.decode_actions,
+        call_scope=_call_scope,
+        format_result=driver.format_result,
+        preserve_result=False,
+    )
 
 
 _RECIPE_ACTIONS = {
@@ -210,7 +203,7 @@ class YamToolkit(Toolkit):
                 on_status=self._set_latest_status,
             )
             self.mount(
-                _YamActionModelProvider(
+                build_yam_pi05_provider(
                     driver=driver,
                     model=self._primitives.model,
                     check_cancelled=self.raise_if_cancelled,

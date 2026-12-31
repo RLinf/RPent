@@ -36,8 +36,11 @@ class VPP2Client(BaseVLAClient):
         self, observation: dict[str, Any], options: dict | None = None
     ) -> list[dict[str, np.ndarray]]:
         """Validate the full prediction, then return its executable prefix."""
-        if "instruction" not in observation:
-            raise ValueError("VPP2 observation must include 'instruction'")
+        instruction = observation.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip():
+            raise ValueError(
+                "VPP2 observation must include a non-empty string 'instruction'"
+            )
         actions = np.asarray(super().predict(observation, options), dtype=np.float32)
         if actions.shape != (ACTION_HORIZON, 16) or not np.isfinite(actions).all():
             raise ValueError("VPP2 must return finite actions with shape (32, 16)")
@@ -50,7 +53,3 @@ class VPP2Client(BaseVLAClient):
             }
             for action in actions[:REPLAN_STEPS]
         ]
-
-    def infer(self, observation: dict, instruction: str) -> list[dict]:
-        """Validate the full prediction, then return its executable prefix."""
-        return self.predict({**observation, "instruction": instruction})

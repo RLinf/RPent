@@ -184,7 +184,7 @@ def test_status_failure_before_chunk_preserves_confirmed_progress(
     policy_toolkit, monkeypatch, backend, horizon, completed_chunks
 ):
     env, policy, kit = policy_toolkit(limit=100, backend=backend)
-    method = "infer" if backend == "vpp2" else "get_action"
+    method = "predict" if backend == "vpp2" else "get_action"
     infer = getattr(policy, method)
     get_status = env.get_status
 

@@ -51,7 +51,7 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
    * - ``rpent/tools/robot/capabilities.py``
      - 定义 ``ActionModelDriver``、``ActionModelClient``、``EpisodeState`` 与 ``ChunkOutcome`` 能力协议及不可变数据结构。
    * - ``rpent/tools/robot/action_model.py``
-     - 导出 ``ActionModelProvider``、``ActionModelRunResult``、``ChunkOutcome``、``run_action_model`` 与 ``step_actions_with_cancel``，提供有界动作模型执行辅助函数、取消检查与错误映射。
+     - 导出 ``ActionModelProvider``、``ActionModelRunResult``、``ChunkOutcome``、``resolve_predict_is_stateless``、``run_action_model`` 与 ``step_actions_with_cancel``，提供有界动作模型执行辅助函数、取消检查与错误映射。
    * - ``components/models/openpi/client.py``
      - 为 Pi0.5 适配平台观测和模型输出；其他 VLA 接入提供各自的模型客户端。
    * - ``<model>/runtime_config.py``
@@ -97,9 +97,11 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
 
 - **Provider 与** ``extra_args`` **钩子。**
 
-  ``ActionModelProvider(driver=..., model=..., tool_name=..., ...)`` 要求显式传入非空 ``tool_name``，在指定 ``namespace`` 下绑定借用的 ``ActionModelDriver`` 和 ``ActionModelClient``\ （``close()`` 为空操作）。它仅从 ``model.is_stateless`` 读取无状态标记，没有该属性的客户端默认按 ``False`` 保守处理。
+  ``ActionModelProvider(driver=..., model=..., tool_name=..., ...)`` 要求显式传入非空 ``tool_name``，在指定 ``namespace`` 下绑定借用的 ``ActionModelDriver`` 和 ``ActionModelClient``\ （``close()`` 为空操作）。它通过 ``resolve_predict_is_stateless(model)`` 解析无状态标记（读取 ``model.is_stateless``，没有该属性的客户端默认按 ``False`` 保守处理）。
 
-  可选钩子包括 ``decode_actions(prediction)``、``chunk_context(model_input)`` 与 ``format_result(result)``，以及 ``preserve_result``\ （默认 ``True``；``view_env_state`` 已内嵌 ``record.result`` 的机器人传入 ``preserve_result=False``）。
+  可选钩子包括 ``decode_actions(prediction)``、``chunk_context(model_input)``、``call_scope(params)`` 与 ``format_result(result)``，以及 ``preserve_result``\ （默认 ``True``；``view_env_state`` 已内嵌 ``record.result`` 的机器人传入 ``preserve_result=False``）。
+
+  ``call_scope(params)`` 是可选的单次调用生命周期上下文管理器工厂，在 ``max_chunks`` 校验通过 **之后** 执行，同时包裹 ``run_action_model`` 与 ``format_result``。它接收校验后的 ``max_chunks`` 及其他关键字参数，而 ``prepare_input`` 仍只接收不含 ``max_chunks`` 的其余参数。若 ``format_result`` 或 ``call_scope.__exit__`` 在 ``steps_executed > 0`` 后抛出 ``ToolRefusedError`` 或 ``ToolPreExecutionError``，provider 会将其包装为 ``RuntimeError``。
 
   默认 schema 只暴露 ``max_chunks``\ （严格 ``int``，默认 ``1``，上限 ``20``）并设置 ``extra="forbid"``。如需接受 ``prompt`` 等额外参数，通过 ``extra_args`` 传入 Pydantic ``BaseModel`` 子类，并同时提供 ``prepare_input(driver, params)``。
 
@@ -121,7 +123,7 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
          },
      )
 
-- **预测记录。** 接入 ``CapturingEnvClient`` 的 adapter 可在 ``execute_action_chunk`` 内进入 ``with self.env.prediction(...):`` 上下文，或向 ``ActionModelProvider`` / ``run_action_model`` 传入 ``chunk_context`` 工厂（如 ``driver.prediction_scope``），按片段包裹 ``predict``、``decode_actions`` 与 ``execute_action_chunk``。两种方式都不会在提前退出时留下孤立预测记录。
+- **预测记录。** 接入 ``CapturingEnvClient`` 的 adapter 可在 ``execute_action_chunk`` 内进入 ``with self.env.prediction(...):`` 上下文，或向 ``ActionModelProvider`` / ``run_action_model`` 传入 ``chunk_context`` 工厂（如 ``driver.prediction_scope``），按片段包裹 ``predict``、``decode_actions`` 与 ``execute_actions``。两种方式都不会在提前退出时留下孤立预测记录。
 
 .. note::
 
@@ -164,20 +166,30 @@ VLA 启动函数也使用 ``AMConfig.spawn_worker()``。平台保留各自的服
 
 2. **编写 model client。** 继承 :class:`rpent.components.models.client.BaseVLAClient`；它已经提供公共的 ``vla.predict`` 调用，子类只需增加环境专用的输入 / 输出适配。LIBERO 的实现可参考 ``components.models.openpi.client.Pi05VLAClient``。
 
-3. **在 primitives 中添加方法。** 在当前机器人的 primitives 类中调用 model client，将其返回的动作块交给环境执行，并返回 ``ToolResult``。model client 的接口是 :meth:`components.models.openpi.client.Pi05VLAClient.predict`，指令从 ``env_obs["task_descriptions"]`` 中读取；返回形状为 ``[chunk, action_dim]`` 的 NumPy 动作块（已移除 batch 维度）：
+3. **通过** ``ActionModelProvider`` **暴露模型工具。** 用 ``ActionModelProvider`` 绑定平台的 ``ActionModelDriver`` 适配器与 VLA client，而不是手写裸 ``@tool`` 方法。model client 的接口是 :meth:`components.models.openpi.client.Pi05VLAClient.predict`，指令从 ``env_obs["task_descriptions"]`` 中读取；返回形状为 ``[chunk, action_dim]`` 的 NumPy 动作块（已移除 batch 维度）：
 
    .. code-block:: python
 
-      @tool
-      def mymodel_pick(self, target: str) -> ToolResult:
-          """使用模型抓取指定目标。"""
-          env_obs = self._env.get_obs()
-          env_obs["task_descriptions"] = f"pick {target}"
-          chunk = self._model.predict(env_obs)
-          self._env.chunk_step(chunk)
-          return ToolResult(data={"model": "mymodel", "target": target})
+      from pydantic import BaseModel
+      from rpent.tools.robot import ActionModelProvider
 
-4. **在 toolkit 中注册声明的工具。** 具体做法与脚本化原语相同。
+
+      class TargetArgs(BaseModel):
+          target: str
+
+
+      provider = ActionModelProvider(
+          driver=adapter,
+          model=model_client,
+          tool_name="mymodel_pick",
+          extra_args=TargetArgs,
+          prepare_input=lambda drv, params: {
+              **drv.get_policy_observation(),
+              "task_descriptions": f"pick {params['target']}",
+          },
+      )
+
+4. **在 toolkit 中挂载 provider。** 在机器人的 toolkit 中调用 ``self.mount(provider)``\ （需要自定义包装时，也可通过 ``add_tool()`` 注册其工具）。
 
 5. **在 ``robot_spec.py`` 中连接各组件。** 机器人的 ``get_toolkit`` 使用 ``runtime_kwargs`` 构造 toolkit：
 

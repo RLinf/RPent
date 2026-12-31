@@ -1221,6 +1221,42 @@ def test_named_vla_without_model_raises_and_declared_tools_match_mounted(
         toolkit.close()
 
 
+def test_vla_provider_skips_begin_run_on_invalid_max_chunks_and_validates_skill():
+    from robots.dual_franka.tools import _VLA_SKILL_SPECS_BY_NAME, build_vla_provider
+    from rpent.tools.base import ToolRefusedError
+
+    env = BoundaryEnv()
+    model = FakeModel(expected_prompt="test policy instruction")
+    provider, driver = build_vla_provider(
+        spec=_VLA_SKILL_SPECS_BY_NAME["vla_right_grasp"],
+        env=env,
+        model=model,
+        vla_instruction="test policy instruction",
+        check_cancelled=lambda: None,
+    )
+    begin_calls: list[str] = []
+    orig_begin_run = driver.begin_run
+
+    def _spy_begin_run(*, requested_prompt: str) -> None:
+        begin_calls.append(requested_prompt)
+        orig_begin_run(requested_prompt=requested_prompt)
+
+    driver.begin_run = _spy_begin_run
+    (vla_tool,) = provider.tools()
+
+    with pytest.raises(ToolRefusedError, match="max_chunks"):
+        vla_tool.handler(prompt="grasp it", max_chunks=0)
+    assert begin_calls == []
+    assert driver.run_initialized is False
+
+    # _run_named_vla_skill invokes vla_tool(...) so strict schema rejects bool/float.
+    primitives = _primitives(env, model=model)
+    with pytest.raises(ValueError):
+        primitives.vla_right_grasp(prompt="grasp it", max_chunks=True)
+    with pytest.raises(ValueError):
+        primitives.vla_right_grasp(prompt="grasp it", max_chunks=2.5)
+
+
 def test_code_policy_preserves_dual_franka_operator_gates(
     tmp_path, dual_franka_robot_config, monkeypatch
 ):

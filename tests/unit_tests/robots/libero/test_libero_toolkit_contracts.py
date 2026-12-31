@@ -51,8 +51,6 @@ COMMON_TOOLS = {"read_text_file", "write_text_file", "list_dir", "finish"}
 EVALUATION_TOOLS = COMMON_TOOLS | {
     "view_env_state",
     "move_to",
-    "pi0_pick",
-    "pi0_doubled",
     "release",
     "set_gripper",
     "rotate_wrist",

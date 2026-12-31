@@ -126,7 +126,7 @@ RPent 将无状态工具契约（``ToolSpec``）、绑定处理函数的 ``Tool`
 
 调用 ``super().__init__()`` 时须显式传入 ``memory``\ （``MemoryManager`` 或 ``None``）。``dashboard_events``、``state``、``image_delivery``\ （``"all"``、``"primary_only"``、``"tool_only"`` 或 ``"none"``）与 ``hooks``\ （如 ``ObservationToolProvider`` 实现的 ``EpisodeHooks`` 协议）均为可选；传入 ``include_common_tools=False`` 可跳过 ``finish`` 和记忆文件工具。
 
-组合式机器人应显式挂载各自所需的 Provider（例如 ``ObservationToolProvider``、``MotionToolProvider``、``PerceptionToolProvider`` 与 ``ActionModelProvider(driver=adapter, model=wam_client, tool_name="wam_act", ...)``），并调用 ``capture_initial_state()`` 记录第 0 步初始状态。
+组合式机器人应显式挂载各自所需的 Provider（例如 ``robots/metaworld/adapter.py`` 中依次挂载 ``ObservationToolProvider``、``MotionToolProvider``、``PerceptionToolProvider`` 与 ``ActionModelProvider(driver=adapter, model=wam_client, tool_name="wam_act", ...)``），并调用 ``capture_initial_state()`` 记录第 0 步初始状态。
 
 Provider 对外部注入的 RPC 客户端只做借用；由运行时入口在停止守护进程前通过 ``close_runtime_clients`` 统一关闭 ``init_runtime`` 创建的客户端。
 

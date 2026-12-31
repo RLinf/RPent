@@ -948,12 +948,14 @@ def test_lingbot_act_provider_schema_slicing_and_prompt_isolation(tmp_path):
     props = decl.input_schema["properties"]
     assert "chunks" not in props
     assert props["max_chunks"]["default"] == 4
+    assert props["max_chunks"]["maximum"] == 20
     assert props["use_length"]["default"] == 50
     assert props["use_length"].get("const", 50) == 50
     if "enum" in props["use_length"]:
         assert props["use_length"]["enum"] == [50]
 
     assert tk.execute_tool("lingbot_act", {"chunks": 1}).is_error
+    assert tk.execute_tool("lingbot_act", {"max_chunks": 21}).is_error
     assert tk.execute_tool("lingbot_act", {"use_length": 49}).is_error
 
     result = tk.execute_tool("lingbot_act", {"max_chunks": 2, "prompt": "ignored hint"})
