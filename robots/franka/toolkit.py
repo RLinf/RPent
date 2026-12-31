@@ -76,14 +76,20 @@ class FrankaToolkit(Toolkit):
         self._publish_step(record)
 
     def _register_tools(self) -> None:
-        tools = iter_tools(self._primitives)
-        self.add_tools(t for t in tools if not t.requires_action_model)
+        self.add_tools(iter_tools(self._primitives))
         for definition in iter_tools(self._tools_module, franka_perception):
             self.add_tool(
                 definition.with_handler(partial(definition, state=self._state))
             )
         if self._primitives.model is not None:
-            self.mount(ActionModelProvider("franka.vla", self._primitives.vla_grasp))
+            self.mount(
+                ActionModelProvider(
+                    "franka.vla",
+                    self._primitives.vla_grasp,
+                    model=self._primitives.model,
+                    preserve_result=False,
+                )
+            )
 
     def solved(self) -> bool:
         """Return the operator-confirmed Flash replay outcome."""

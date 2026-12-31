@@ -42,7 +42,7 @@ from components.sim.metaworld.wam_client import MetaWorldWAMClient
 from components.sim.robodojo.access import ARX_X5_JOINT_FIELDS
 from components.sim.robotwin.control import ROBOTWIN_QPOS
 from components.sim.robotwin.wam_client import RoboTwinWAMClient
-from rpent.components.models.client import BaseVLAClient, BaseWAMClient
+from rpent.components.models.client import BaseAMClient, BaseVLAClient, BaseWAMClient
 
 
 def _robotwin_obs() -> dict[str, Any]:
@@ -99,9 +99,20 @@ def _base_wam_meta(
     }
 
 
-def test_base_vla_client_defaults_fail_closed() -> None:
+def test_base_am_and_vla_client_defaults_fail_closed() -> None:
+    am_rpc = Mock()
+    am_client = BaseAMClient(am_rpc, timeout_s=10.0)
+    assert callable(getattr(am_client, "reset", None))
+    assert callable(getattr(am_client, "close", None))
+    assert isinstance(am_client.is_stateless, bool)
+    assert am_client.is_stateless is False
+    am_client.reset()
+    am_rpc.call.assert_not_called()
+
     client = BaseVLAClient(Mock())
     assert callable(getattr(client, "predict", None))
+    assert callable(getattr(client, "reset", None))
+    assert callable(getattr(client, "close", None))
     assert isinstance(client.is_stateless, bool)
     assert client.is_stateless is False
 
@@ -122,6 +133,8 @@ def test_all_vla_clients_satisfy_protocol_and_statelessness(
 ) -> None:
     client = client_factory()
     assert callable(getattr(client, "predict", None))
+    assert callable(getattr(client, "reset", None))
+    assert callable(getattr(client, "close", None))
     assert isinstance(client.is_stateless, bool)
     assert client.is_stateless is expected_stateless
 
@@ -237,21 +250,22 @@ def test_rldx_single_arg_predict_and_request_reset() -> None:
     client.predict({"obs": 12})
     assert rpc.call.call_args.kwargs["args"][1] == {"reset_memory": [False]}
 
-    # reset_session() clears pending reset flag after RPC succeeds.
+    # reset() clears pending reset flag after RPC succeeds.
+    assert not hasattr(client, "reset_session")
     client.request_reset()
-    client.reset_session()
+    client.reset()
     client.predict({"obs": 13})
     assert rpc.call.call_args.kwargs["args"][1] == {"reset_memory": [False]}
 
 
-def test_rldx_reset_session_preserves_pending_reset_on_rpc_failure() -> None:
+def test_rldx_reset_preserves_pending_reset_on_rpc_failure() -> None:
     ok_resp = {"actions": np.zeros((1, 12))}
     rpc = Mock(call=Mock(side_effect=[RuntimeError("reset down"), ok_resp]))
     client = RoboCasaVLAClient(rpc)
 
     client.request_reset()
     with pytest.raises(RuntimeError, match="reset down"):
-        client.reset_session()
+        client.reset()
 
     client.predict({"obs": 1})
     assert rpc.call.call_args_list[1].kwargs["args"][1] == {"reset_memory": [True]}
@@ -288,6 +302,7 @@ def test_awomo05_single_arg_predict_delegates_to_get_action(
     ]
     rpc = Mock(call=Mock(return_value=valid_chunk))
     client = Awomo05Client(rpc)
+    assert not hasattr(client, "reset_session")
 
     assert client.predict({"ignored": True}) == valid_chunk
     rpc.call.assert_called_once_with("vla.get_action", timeout_s=120.0)
@@ -321,6 +336,8 @@ def test_all_wam_clients_satisfy_protocol_statelessness_and_single_arg_predict(
     ]
     base_client = BaseWAMClient(base_rpc)
     assert callable(getattr(base_client, "predict", None))
+    assert callable(getattr(base_client, "reset", None))
+    assert callable(getattr(base_client, "close", None))
     assert isinstance(base_client.is_stateless, bool)
     assert base_client.is_stateless is expected_stateless
     assert base_client.predict({"actions_req": True})["actions"].shape == (2, 4)
@@ -333,6 +350,8 @@ def test_all_wam_clients_satisfy_protocol_statelessness_and_single_arg_predict(
     ]
     mw_client = MetaWorldWAMClient(mw_rpc)
     assert callable(getattr(mw_client, "predict", None))
+    assert callable(getattr(mw_client, "reset", None))
+    assert callable(getattr(mw_client, "close", None))
     assert isinstance(mw_client.is_stateless, bool)
     assert mw_client.is_stateless is expected_stateless
     assert mw_client.predict(_metaworld_obs())["actions"].shape == (2, 4)
@@ -345,6 +364,8 @@ def test_all_wam_clients_satisfy_protocol_statelessness_and_single_arg_predict(
     ]
     lib_client = LiberoWAMClient(lib_rpc)
     assert callable(getattr(lib_client, "predict", None))
+    assert callable(getattr(lib_client, "reset", None))
+    assert callable(getattr(lib_client, "close", None))
     assert isinstance(lib_client.is_stateless, bool)
     assert lib_client.is_stateless is expected_stateless
     assert lib_client.predict(_libero_obs()).shape == (2, 7)
@@ -357,6 +378,8 @@ def test_all_wam_clients_satisfy_protocol_statelessness_and_single_arg_predict(
     ]
     rt_client = RoboTwinWAMClient(rt_rpc)
     assert callable(getattr(rt_client, "predict", None))
+    assert callable(getattr(rt_client, "reset", None))
+    assert callable(getattr(rt_client, "close", None))
     assert isinstance(rt_client.is_stateless, bool)
     assert rt_client.is_stateless is expected_stateless
     assert rt_client.predict(_robotwin_obs()).shape == (2, 14)

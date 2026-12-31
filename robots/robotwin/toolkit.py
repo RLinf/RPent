@@ -177,19 +177,28 @@ class RoboTwinToolkit(Toolkit):
         self.add_tools(
             d.with_handler(partial(self._step, d.name))
             for d in iter_tools(self._primitives)
-            if not d.requires_action_model and d.name != "finish"
+            if d.name != "finish"
         )
         self.add_tool(self._primitives.finish, replace=True)
         if self._primitives.model is not None:
-            ns, name = (
-                ("robotwin.wam", "wam_act")
-                if self._policy_kind == "wam"
-                else ("robotwin.lingbot", "lingbot_act")
-            )
-            active = getattr(self._primitives, name)
-            self.mount(
-                ActionModelProvider(ns, active.with_handler(partial(self._step, name)))
-            )
+            if self._policy_kind == "wam":
+                self.mount(
+                    ActionModelProvider(
+                        "robotwin.wam",
+                        self._primitives.wam_act,
+                        model=self._primitives.model,
+                        preserve_result=False,
+                    )
+                )
+            else:
+                self.mount(
+                    ActionModelProvider(
+                        "robotwin.lingbot",
+                        self._primitives.lingbot_act,
+                        model=self._primitives.model,
+                        preserve_result=False,
+                    )
+                )
         self.add_tool(self.render)
         if self._mode == "exploration":
             self.add_tool(

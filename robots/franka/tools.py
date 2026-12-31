@@ -143,14 +143,13 @@ class FrankaPrimitives:
         """Close the gripper and wait for feedback."""
         return self.set_gripper(open=False)
 
-    @tool(requires_action_model=True, preserve_result=False)
     def vla_grasp(
         self,
         prompt: Annotated[str, AfterValidator(_non_empty)],
         max_chunks: Annotated[
             int, Field(strict=True, ge=1, le=20, json_schema_extra={"default": 4})
         ] = 4,
-    ) -> ToolResult:
+    ) -> dict[str, Any]:
         """Run bounded real-world VLA action chunks for a local grasp attempt.
 
         Args:
@@ -168,26 +167,22 @@ class FrankaPrimitives:
             obs_q[:] = [dict(o)] if isinstance(o := r.get("observation"), dict) else []
             return am.ChunkOutcome(len(actions), *done)
 
-        res = am.run_action_model(
-            prepare_input=lambda: {
+        return {
+            "prepare_input": lambda: {
                 **(obs_q.pop(0) if obs_q else self.env.get_observation()),
                 "task_descriptions": prompt or self.task_description,
             },
-            predict=self.model.predict,
-            execute_actions=_execute,
-            max_chunks=max_chunks,
-            episode_state=lambda: am.EpisodeState(*done),
-            check_cancelled=self._check_cancelled,
-            predict_is_stateless=am.resolve_predict_is_stateless(self.model),
-        )
-        return ToolResult(
-            data={
+            "execute_actions": _execute,
+            "max_chunks": max_chunks,
+            "episode_state": lambda: am.EpisodeState(*done),
+            "check_cancelled": self._check_cancelled,
+            "format_result": lambda res: {
                 "ok": True,
                 "chunks_executed": res.chunks_executed,
                 "last_chunk": last[-1] if last else None,
                 "robot_state": self.env.get_robot_state(),
-            }
-        )
+            },
+        }
 
 
 def dump_state(

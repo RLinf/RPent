@@ -388,6 +388,34 @@ def _declared_robot_tools(robot_name: str) -> set[str]:
                         and isinstance(node.args[0].value, str)
                     ):
                         names.add(node.args[0].value)
+                elif isinstance(node, ast.Call) and (
+                    (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id == "ActionModelProvider"
+                    )
+                    or (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "ActionModelProvider"
+                    )
+                ):
+                    explicit_am = next(
+                        (
+                            kw.value.value
+                            for kw in node.keywords
+                            if kw.arg == "name"
+                            and isinstance(kw.value, ast.Constant)
+                            and isinstance(kw.value.value, str)
+                        ),
+                        None,
+                    )
+                    if explicit_am is not None:
+                        names.add(explicit_am)
+                    else:
+                        for arg in node.args[1:]:
+                            if isinstance(arg, ast.Attribute):
+                                names.add(arg.attr)
+                            elif isinstance(arg, ast.Name):
+                                names.add(arg.id)
     return names
 
 

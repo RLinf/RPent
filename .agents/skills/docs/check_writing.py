@@ -234,6 +234,24 @@ def _extract_python_code_and_tool_names(
                 if isinstance(node.func, ast.Attribute)
                 else ""
             )
+            if callee == "ActionModelProvider":
+                explicit = None
+                for kw in node.keywords:
+                    if (
+                        kw.arg == "name"
+                        and isinstance(kw.value, ast.Constant)
+                        and isinstance(kw.value.value, str)
+                    ):
+                        explicit = kw.value.value
+                if explicit is not None:
+                    tools.add(explicit)
+                else:
+                    for arg in node.args[1:]:
+                        if isinstance(arg, ast.Attribute):
+                            tools.add(arg.attr)
+                        elif isinstance(arg, ast.Name):
+                            tools.add(arg.id)
+                continue
             if callee not in {"Tool", "ToolSpec"}:
                 continue
             explicit = None

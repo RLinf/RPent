@@ -114,6 +114,10 @@ def test_toolkit_constructs_and_classifies_tools_with_a_fake(
     fake_single_arm_primitives = fake_single_arm_primitives.for_robot(
         primitives_module.RoboCasaPrimitives
     )
+    fake_single_arm_primitives.rldx_skill = (
+        primitives_module.RoboCasaPrimitives.rldx_skill
+    )
+    fake_single_arm_primitives.rldx_arm = primitives_module.RoboCasaPrimitives.rldx_arm
     dumped: list[Any] = []
     monkeypatch.setattr(
         templates, "default_variables", lambda: {"output_dir": "/offline/output"}
@@ -229,7 +233,7 @@ def test_optional_reading_preserves_no_reset(
         reset=lambda: resets.append("env"),
         eef_pos=SimpleNamespace(tolist=lambda: [0, 0, 0]),
     )
-    primitive._rldx = SimpleNamespace(reset_session=lambda: resets.append("vla"))
+    primitive._rldx = SimpleNamespace(reset=lambda: resets.append("vla"))
     robot_toolkit.add_tool(primitive.reset)
     monkeypatch.setattr(
         robot_toolkit,

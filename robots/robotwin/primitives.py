@@ -34,10 +34,9 @@ from rpent.tools import ToolResult, tool
 from rpent.tools.dual_arm_qpos import apply_qpos_update, normalize_qpos_updates
 from rpent.tools.motion import planned_move_to
 from rpent.tools.robot.action_model import (
+    ActionModelRunResult,
     ChunkOutcome,
     EpisodeState,
-    resolve_predict_is_stateless,
-    run_action_model,
 )
 
 
@@ -205,7 +204,6 @@ class RoboTwinPrimitives:
             }
         )
 
-    @tool(requires_action_model=True, preserve_result=False)
     def lingbot_act(
         self,
         *,
@@ -231,7 +229,7 @@ class RoboTwinPrimitives:
                 description="Optional prompt recorded in the tool result but never sent to the policy."
             ),
         ] = None,
-    ) -> ToolResult:
+    ) -> dict[str, Any]:
         """Run LingBot-VLA eef16 actions using the native task instruction. The optional prompt is recorded but never sent to the policy."""
         if type(max_chunks) is not int or not 1 <= max_chunks <= 20:
             raise ValueError("max_chunks must be an integer between 1 and 20")
@@ -247,7 +245,6 @@ class RoboTwinPrimitives:
             override_prompt=False,
         )
 
-    @tool(requires_action_model=True, preserve_result=False)
     def wam_act(
         self,
         prompt: Annotated[str, Field(min_length=1)] | None = None,
@@ -255,7 +252,7 @@ class RoboTwinPrimitives:
         max_chunks: Annotated[
             int, Field(strict=True, ge=1, le=4, json_schema_extra={"default": 1})
         ] = 1,
-    ) -> ToolResult:
+    ) -> dict[str, Any]:
         """Execute bounded action chunks from the selected WAM on current observations. Omit prompt for the native task, or supply a subtask for this call. Inspect the resulting state before continuing; predictions do not establish task success.
 
         Args:
@@ -282,7 +279,7 @@ class RoboTwinPrimitives:
         prompt: str | None,
         action_type: str,
         override_prompt: bool,
-    ) -> ToolResult:
+    ) -> dict[str, Any]:
         requested = max_chunks * use_length if use_length is not None else 0
         native_prompt: str | None = None
 
@@ -325,36 +322,37 @@ class RoboTwinPrimitives:
             st = _state()
             return ChunkOutcome(count, st.terminated, st.truncated)
 
-        res = run_action_model(
-            prepare_input=_prepare,
-            predict=self.model.predict,
-            decode_actions=(lambda pred: pred[:use_length])
+        def _fmt(res: ActionModelRunResult) -> ToolResult:
+            status = self.env.last_info["episode_status"]
+            return ToolResult(
+                data={
+                    **self._completion(
+                        requested=requested, executed=res.steps_executed, status=status
+                    ),
+                    "success": True,
+                    "prompt": native_prompt,
+                    "agent_prompt_ignored": prompt is not None and not override_prompt,
+                    "ignored_agent_prompt": prompt if not override_prompt else None,
+                    "episode_status": status,
+                }
+            )
+
+        return {
+            "prepare_input": _prepare,
+            "decode_actions": (lambda pred: pred[:use_length])
             if use_length is not None
             else None,
-            execute_actions=_exec,
-            max_chunks=max_chunks,
-            episode_state=_state,
-            check_cancelled=self._check_cancelled,
-            chunk_context=(
+            "execute_actions": _exec,
+            "max_chunks": max_chunks,
+            "episode_state": _state,
+            "check_cancelled": self._check_cancelled,
+            "chunk_context": (
                 (lambda inp: self.env.prediction(inp["task_language"]))
                 if isinstance(self.env, CapturingEnvClient)
                 else None
             ),
-            predict_is_stateless=resolve_predict_is_stateless(self.model),
-        )
-        status = self.env.last_info["episode_status"]
-        return ToolResult(
-            data={
-                **self._completion(
-                    requested=requested, executed=res.steps_executed, status=status
-                ),
-                "success": True,
-                "prompt": native_prompt,
-                "agent_prompt_ignored": prompt is not None and not override_prompt,
-                "ignored_agent_prompt": prompt if not override_prompt else None,
-                "episode_status": status,
-            }
-        )
+            "format_result": _fmt,
+        }
 
     def _read_pose(self, arm: Literal["left", "right"]) -> np.ndarray:
         return np.asarray(

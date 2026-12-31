@@ -35,6 +35,7 @@ class BaseAMClient:
 
     PREDICT_METHOD: str
     MODEL_META_METHOD: str
+    is_stateless: bool = False
 
     def __init__(self, client: Any, *, timeout_s: float) -> None:
         self._client = client
@@ -51,6 +52,9 @@ class BaseAMClient:
             self.PREDICT_METHOD, args=args, timeout_s=self._timeout_s
         )
 
+    def reset(self) -> None:
+        """Clear any session state before a new episode."""
+
     def close(self) -> None:
         """Release the transport session and the model state behind it."""
         self._client.close()
@@ -61,7 +65,6 @@ class BaseVLAClient(BaseAMClient):
 
     PREDICT_METHOD = "vla.predict"
     MODEL_META_METHOD = "vla.get_model_meta"
-    is_stateless: bool = False
     _TIMEOUT_S: dict[str, float] = {"default": 30.0, "predict": 120.0}
 
     def __init__(self, client: Any) -> None:

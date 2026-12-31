@@ -143,11 +143,6 @@ class LiberoToolkit(Toolkit):
             self.add_tool(
                 definition.with_handler(partial(definition, state=self._state))
             )
-        excluded = (
-            {"pi0_pick", "pi0_doubled"} if self._policy_kind == "wam" else {"wam_act"}
-        )
-        am_active = self._model is not None and self._policy_kind is not None
-        am_tools = []
         for definition in iter_tools(self._primitives):
             if generic_tools and definition.name == "segment":
                 continue
@@ -156,17 +151,31 @@ class LiberoToolkit(Toolkit):
                 if definition.name == "segment"
                 else partial(self._execute_primitive, definition)
             )
-            if definition.requires_action_model:
-                if am_active and definition.name not in excluded:
-                    bound = definition.with_handler(handler)
-                    am_tools.append(
-                        bound if self._require_native_success else definition
-                    )
-                continue
             self.add_tool(definition.with_handler(handler))
-        if am_tools:
-            ns = "libero.wam" if self._policy_kind == "wam" else "libero.vla"
-            self.mount(ActionModelProvider(ns, *am_tools))
+        if self._model is not None and self._policy_kind is not None:
+            wrap = (
+                (lambda h: partial(self._execute_primitive, h))
+                if self._require_native_success
+                else None
+            )
+            if self._policy_kind == "wam":
+                provider = ActionModelProvider(
+                    "libero.wam",
+                    self._primitives.wam_act,
+                    model=self._model,
+                    wrap_handler=wrap,
+                    preserve_result=False,
+                )
+            else:
+                provider = ActionModelProvider(
+                    "libero.vla",
+                    self._primitives.pi0_doubled,
+                    self._primitives.pi0_pick,
+                    model=self._model,
+                    wrap_handler=wrap,
+                    preserve_result=False,
+                )
+            self.mount(provider)
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
             finish = self._tools["finish"]

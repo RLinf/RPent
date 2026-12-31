@@ -11,6 +11,7 @@ from components.models.awomo05 import server
 from components.models.awomo05.client import Awomo05Client
 from components.sim.robodojo.access import ARX_X5_JOINT_FIELDS, CAMERAS
 from robots.robodojo.primitives import RoboDojoPrimitives
+from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -261,8 +262,14 @@ def test_task_instruction_comes_from_initial_observation_without_extra_queries(
         check_cancelled=lambda: None,
     )
     try:
+        awomo_tool = ActionModelProvider(
+            "robodojo.awomo05",
+            primitive.awomo05_act,
+            model=policy,
+            preserve_result=False,
+        ).tools()[0]
         for _ in range(2):
-            result = primitive.awomo05_act()
+            result = awomo_tool()
             assert not result.is_error
             assert result.data["executed_steps"] == 8
         assert native.frame == 16
@@ -274,7 +281,7 @@ def test_task_instruction_comes_from_initial_observation_without_extra_queries(
         assert instructions == ["stack the blocks"] * 17
         initial["instruction"] = "Another task"
         native.reset()
-        assert not primitive.awomo05_act().is_error
+        assert not awomo_tool().is_error
         assert native.frame == 8
         assert instructions[17:] == ["Another task"] * 9
     finally:
@@ -299,12 +306,18 @@ def test_model_inference_failure_also_blocks_native_primitives(
         raise failure
 
     client.get_action = fail
+    awomo_tool = ActionModelProvider(
+        "robodojo.awomo05",
+        executor.awomo05_act,
+        model=client,
+        preserve_result=False,
+    ).tools()[0]
     try:
-        result = executor.awomo05_act(max_chunks=2).data
+        result = awomo_tool(max_chunks=2).data
         assert str(failure) in result["error"]
         assert result["stop_reason"] == "synchronization_lost"
         native.resume_execution()
-        blocked = executor.awomo05_act(max_chunks=1)
+        blocked = awomo_tool(max_chunks=1)
         assert blocked.is_error and blocked.data["executed_steps"] == 0
         assert "unavailable" in blocked.data["error"]
         result = (
@@ -321,13 +334,19 @@ def test_model_inference_failure_also_blocks_native_primitives(
 
 def test_history_tracks_executed_actions_and_resets(policy_runtime):
     env, policy, primitive = policy_runtime("awomo05")
-    assert primitive.awomo05_act().data["executed_steps"] == 8
+    awomo_tool = ActionModelProvider(
+        "robodojo.awomo05",
+        primitive.awomo05_act,
+        model=policy,
+        preserve_result=False,
+    ).tools()[0]
+    assert awomo_tool().data["executed_steps"] == 8
     assert primitive.set_gripper(arm="left", val=0.7, steps=1).data["completed"]
-    assert primitive.awomo05_act().data["executed_steps"] == 8
+    assert awomo_tool().data["executed_steps"] == 8
     assert [e[1] for e in policy.events if e[0] == "observe"] == list(range(18))
     assert [e[1] for e in policy.events if e[0] == "infer"] == [0, 9]
     env.reset()
-    assert primitive.awomo05_act().data["executed_steps"] == 8
+    assert awomo_tool().data["executed_steps"] == 8
     assert policy.events[-11:] == [
         ("reset",),
         ("observe", 0),
@@ -395,9 +414,9 @@ def awomo_service():
 def test_native_history_has_one_owner_and_ordered_observations(awomo_service, fake_env):
     model, connect = awomo_service
     owner, other = connect("owner"), connect("other")
-    owner.reset_session()
+    owner.reset()
     with pytest.raises(RuntimeError, match="another session"):
-        other.reset_session()
+        other.reset()
     with pytest.raises(RuntimeError, match="observation"):
         owner.get_action()
     obs = fake_env().get_obs()
@@ -408,12 +427,12 @@ def test_native_history_has_one_owner_and_ordered_observations(awomo_service, fa
         assert len(owner.get_action()) == 8
     assert len(model.history) == 1
     owner.end_episode()
-    other.reset_session()
+    other.reset()
     assert model.history == []
     with pytest.raises(RuntimeError, match="acquire"):
         owner.update_obs(obs, 0)
     other.close()
-    owner.reset_session()
+    owner.reset()
     owner.update_obs(obs, 0)
     assert len(owner.get_action()) == 8
     owner.close()
@@ -426,7 +445,7 @@ def test_native_model_failure_requires_episode_reset(
     model, connect = awomo_service
     client = connect("owner")
     obs = fake_env().get_obs()
-    client.reset_session()
+    client.reset()
     client.update_obs(obs, 0)
 
     def fail(*args):
@@ -436,14 +455,59 @@ def test_native_model_failure_requires_episode_reset(
         patch.setattr(model, method, fail)
         with pytest.raises(RuntimeError, match="native model failed"):
             {
-                "reset": client.reset_session,
+                "reset": client.reset,
                 "update_obs": lambda: client.update_obs(obs, 1),
                 "get_action": client.get_action,
             }[method]()
         with pytest.raises(RuntimeError, match="uncertain"):
             client.get_action()
-    client.reset_session()
+    client.reset()
     client.update_obs(obs, 0)
     assert len(model.history) == 1
     assert len(client.get_action()) == 8
     client.close()
+
+
+@pytest.mark.parametrize("exc_cls", [KeyboardInterrupt, SystemExit])
+def test_awomo05_predict_base_exception_propagates_and_invalidates(
+    policy_runtime, exc_cls
+):
+    from robots.robodojo.env_client import ExecutionSyncError
+
+    env, policy, primitive = policy_runtime("awomo05")
+
+    def boom(_obs=None):
+        raise exc_cls("interrupted")
+
+    policy.predict = boom
+    awomo_tool = ActionModelProvider(
+        "robodojo.awomo05",
+        primitive.awomo05_act,
+        model=policy,
+        preserve_result=False,
+    ).tools()[0]
+    with pytest.raises(exc_cls):
+        awomo_tool(max_chunks=1)
+    with pytest.raises(ExecutionSyncError):
+        env.require_policy_ready()
+
+
+def test_awomo05_predict_tool_refused_propagates_without_invalidating(policy_runtime):
+    from rpent.tools import ToolRefusedError
+
+    env, policy, primitive = policy_runtime("awomo05")
+
+    def refuse(_obs=None):
+        raise ToolRefusedError("early refusal", code="early_refusal")
+
+    policy.predict = refuse
+    awomo_tool = ActionModelProvider(
+        "robodojo.awomo05",
+        primitive.awomo05_act,
+        model=policy,
+        preserve_result=False,
+    ).tools()[0]
+    with pytest.raises(ToolRefusedError, match="early refusal") as exc_info:
+        awomo_tool(max_chunks=1)
+    assert exc_info.value.code == "early_refusal"
+    env.require_policy_ready()

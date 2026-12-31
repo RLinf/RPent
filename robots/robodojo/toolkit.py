@@ -160,7 +160,6 @@ class RoboDojoToolkit(Toolkit):
     def _register_robodojo_tools(self, vla_backend: str | None) -> None:
         from robots.robodojo import tools as robodojo_tools
 
-        policy_tool = POLICY_TOOLS.get(vla_backend)
         for definition in iter_tools(robodojo_tools):
             if definition.name not in OBSERVATION_TOOLS:
                 continue
@@ -173,15 +172,31 @@ class RoboDojoToolkit(Toolkit):
             if not self.eval_fair and definition.name in {"segment", "back_project"}:
                 bound = bound.with_handler(partial(self._call_robodojo_tool, bound))
             self.add_tool(bound)
-        prims = [d for d in iter_tools(self._primitives) if not d.requires_action_model]
+        prims = list(iter_tools(self._primitives))
         self.add_tools(d for d in prims if d.name != "finish")
         fin = self._primitives.finish
         self.add_tool(
             fin.with_handler(partial(self._call_robodojo_tool, fin)), replace=True
         )
-        if policy_tool is not None and self._primitives.vla_client is not None:
-            tool_obj = getattr(self._primitives, policy_tool)
-            self.mount(ActionModelProvider(f"robodojo.{vla_backend}", tool_obj))
+        if self._primitives.vla_client is not None:
+            if vla_backend == "vpp2":
+                self.mount(
+                    ActionModelProvider(
+                        "robodojo.vpp2",
+                        self._primitives.vpp2_act,
+                        model=self._primitives.vla_client,
+                        preserve_result=False,
+                    )
+                )
+            elif vla_backend == "awomo05":
+                self.mount(
+                    ActionModelProvider(
+                        "robodojo.awomo05",
+                        self._primitives.awomo05_act,
+                        model=self._primitives.vla_client,
+                        preserve_result=False,
+                    )
+                )
         self.add_tool(self.render)
         if self.eval_fair:
             allowed = (

@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 from uuid import uuid4
@@ -28,7 +27,7 @@ from pydantic import Field
 from robots.metaworld.geometry import geometry_observation
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
-from rpent.tools import ImageDeliveryPolicy, Toolkit, ToolResult, tool
+from rpent.tools import ImageDeliveryPolicy, Toolkit
 from rpent.tools.perception import PerceptionToolProvider, Segmenter
 from rpent.tools.robot import (
     ArmSpec,
@@ -44,8 +43,6 @@ from rpent.tools.robot.action_model import (
     ActionModelProvider,
     ChunkOutcome,
     EpisodeState,
-    resolve_predict_is_stateless,
-    run_action_model,
     step_actions_with_cancel,
 )
 
@@ -256,7 +253,6 @@ def build_metaworld_toolkit(
         toolkit.mount(PerceptionToolProvider(store, segmenter=sam3, state=env_state))
         if wam_client is not None:
 
-            @tool(name="wam_act", preserve_result=True, requires_action_model=True)
             def wam_act(
                 max_chunks: Annotated[
                     int,
@@ -268,27 +264,28 @@ def build_metaworld_toolkit(
                         json_schema_extra={"default": 1},
                     ),
                 ] = 1,
-            ) -> ToolResult:
+            ) -> dict[str, Any]:
                 """Execute bounded WAM action chunks for the task, then inspect the observed state.
 
                 Returns ``tool_result`` with ``chunks_executed``, ``steps_executed``,
                 ``terminated``, ``truncated``, and ``stop_reason``.
                 """
-                res = run_action_model(
-                    prepare_input=adapter.get_policy_observation,
-                    predict=wam_client.predict,
-                    execute_actions=adapter.execute_action_chunk,
-                    max_chunks=max_chunks,
-                    episode_state=adapter.episode_state,
-                    check_cancelled=toolkit.raise_if_cancelled,
-                    predict_is_stateless=resolve_predict_is_stateless(wam_client),
-                )
-                data = asdict(res)
-                if data["stop_detail"] is None:
-                    data.pop("stop_detail")
-                return ToolResult(data=data)
+                return {
+                    "prepare_input": adapter.get_policy_observation,
+                    "execute_actions": adapter.execute_action_chunk,
+                    "max_chunks": max_chunks,
+                    "episode_state": adapter.episode_state,
+                    "check_cancelled": toolkit.raise_if_cancelled,
+                }
 
-            toolkit.mount(ActionModelProvider("metaworld.wam", wam_act))
+            toolkit.mount(
+                ActionModelProvider(
+                    "metaworld.wam",
+                    wam_act,
+                    model=wam_client,
+                    preserve_result=True,
+                )
+            )
         toolkit.capture_initial_state()
         return toolkit
     except BaseException:

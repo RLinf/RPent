@@ -136,19 +136,23 @@ class YamToolkit(Toolkit):
             )
             self.add_tool(definition.with_handler(handler))
         self.add_tools(
-            t
-            for t in (
+            (
                 self.render,
                 self.move_to,
                 self.rotate_wrist,
                 self.set_gripper,
                 self.release,
-                self.pi05_act,
             )
-            if not t.requires_action_model
         )
         if self._primitives.model is not None:
-            self.mount(ActionModelProvider("yam.pi05", self.pi05_act))
+            self.mount(
+                ActionModelProvider(
+                    "yam.pi05",
+                    self.pi05_act,
+                    model=self._primitives.model,
+                    preserve_result=False,
+                )
+            )
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
         self.add_tool(self._finish, replace=True)
@@ -486,7 +490,6 @@ class YamToolkit(Toolkit):
         """Open one YAM gripper to 1.0."""
         return self._step("release", arm=arm, val=val, steps=steps)
 
-    @tool(requires_action_model=True, preserve_result=False)
     def pi05_act(
         self,
         *,
@@ -506,10 +509,10 @@ class YamToolkit(Toolkit):
             Literal[5], Field(json_schema_extra={"default": MODEL_SPEC.use_length})
         ] = MODEL_SPEC.use_length,
         prompt: str | None = None,
-    ) -> ToolResult:
+    ) -> dict[str, Any]:
         """Run the YAM Pi0.5 qpos14 policy for one or more short chunks."""
-        return self._step(
-            "pi05_act", max_chunks=max_chunks, use_length=use_length, prompt=prompt
+        return self._primitives.pi05_hooks(
+            max_chunks=max_chunks, use_length=use_length, prompt=prompt
         )
 
     def _step(self, name: str, **kwargs) -> ToolResult:

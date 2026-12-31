@@ -65,14 +65,13 @@ class RoboCasaVLAClient(BaseVLAClient):
             self._pending_reset_memory = False
         return result
 
-    def reset_session(self) -> dict:
+    def reset(self) -> None:
         """Reset RLDX internal state (memory/RTC) for this client's session.
 
         The session stays live for subsequent calls.
         """
-        result = self._client.call(
+        self._client.call(
             "vla.reset_session",
             timeout_s=self._TIMEOUT_S["default"],
         )
         self._pending_reset_memory = False
-        return result

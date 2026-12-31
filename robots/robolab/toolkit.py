@@ -78,7 +78,14 @@ class RoboLabToolkit(Toolkit):
             )
         )
         if model is not None:
-            self.mount(am.ActionModelProvider("robolab.pi05", self.pi05_act))
+            self.mount(
+                am.ActionModelProvider(
+                    "robolab.pi05",
+                    self.pi05_act,
+                    model=model,
+                    preserve_result=True,
+                )
+            )
         self._capture(command=None, result=None, elapsed_s=None)
         self._publish_step(self.state.latest_record())
 
@@ -159,13 +166,12 @@ class RoboLabToolkit(Toolkit):
             }
         )
 
-    @tool(requires_action_model=True, preserve_result=True)
     def pi05_act(
         self,
         steps: Annotated[
             int, Field(strict=True, ge=1, le=15, json_schema_extra={"default": 5})
         ] = 5,
-    ) -> ToolResult:
+    ) -> dict[str, Any]:
         """Predict a Pi0.5 DROID action chunk from the latest observation and execute at most the requested steps. Inspect the new state before continuing.
 
         Args:
@@ -187,23 +193,23 @@ class RoboLabToolkit(Toolkit):
             a[:, -1] = (a[:, -1] > 0.5).astype(np.float32)
             return a[:steps]
 
-        res = am.run_action_model(
-            prepare_input=lambda: self.env.last_obs,
-            predict=self.model.predict,
-            decode_actions=_decode,
-            execute_actions=lambda a: am.step_actions_with_cancel(
+        return {
+            "prepare_input": lambda: self.env.last_obs,
+            "decode_actions": _decode,
+            "execute_actions": lambda a: am.step_actions_with_cancel(
                 a,
                 self.env.step,
                 check_cancelled=self.raise_if_cancelled,
                 episode_state=_state,
             ),
-            max_chunks=1,
-            episode_state=_state,
-            check_cancelled=self.raise_if_cancelled,
-            predict_is_stateless=am.resolve_predict_is_stateless(self.model),
-        )
-        out = {"executed_steps": res.steps_executed, **self.env.last_info}
-        return ToolResult(data=out)
+            "max_chunks": 1,
+            "episode_state": _state,
+            "check_cancelled": self.raise_if_cancelled,
+            "format_result": lambda res: {
+                "executed_steps": res.steps_executed,
+                **self.env.last_info,
+            },
+        }
 
     def solved(self) -> bool:
         """Use the benchmark's native success result."""

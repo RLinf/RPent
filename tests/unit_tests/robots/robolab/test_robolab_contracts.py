@@ -578,7 +578,7 @@ def test_robolab_pi05_act_respects_cancel(tmp_path):
 
     toolkit.raise_if_cancelled = check_cancelled
     with pytest.raises(ToolCancelled):
-        toolkit.pi05_act(steps=5)
+        toolkit.get_tool("pi05_act").handler(steps=5)
     assert len(env.actions) == 1
 
 

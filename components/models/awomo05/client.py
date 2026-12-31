@@ -73,7 +73,7 @@ class Awomo05Client(BaseVLAClient):
                     raise ValueError(f"Awomo05 {key} must contain {size} finite values")
         return actions
 
-    def reset_session(self) -> None:
+    def reset(self) -> None:
         """Acquire the model and reset its native episode history."""
         self._client.call("vla.reset_session", timeout_s=self._TIMEOUT_S["predict"])
 

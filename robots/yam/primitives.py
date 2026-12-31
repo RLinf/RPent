@@ -156,17 +156,13 @@ class YamPrimitives:
                 if frame is not None:
                     self._record_frame(frame)
 
-    def pi05_act(
+    def pi05_hooks(
         self,
         *,
         max_chunks: int = 1,
         use_length: int = MODEL_SPEC.use_length,
         prompt: str | None = None,
     ) -> dict[str, Any]:
-        if self.model is None:
-            raise RuntimeError(
-                "YAM VLA is not connected; pi05_act requires a trained --am-endpoint"
-            )
         if (
             type(max_chunks) is not int
             or not 1 <= max_chunks <= YAM_PI05_MAX_CHUNKS_CAP
@@ -205,26 +201,44 @@ class YamPrimitives:
                 int(info.get("executed_actions", 0)), st.terminated, st.truncated
             )
 
-        res = am.run_action_model(
-            prepare_input=_prepare,
-            predict=self.model.predict,
-            decode_actions=lambda p: self._decode_actions(p)[:use_length],
-            execute_actions=_exec,
-            max_chunks=max_chunks,
-            episode_state=_state,
-            check_cancelled=self._check_cancelled,
-            predict_is_stateless=am.resolve_predict_is_stateless(self.model),
-        )
-        status = self.env.last_info["episode_status"]
-        comp = self._completion(
-            requested=requested, executed=res.steps_executed, status=status
-        )
+        def _fmt(res: am.ActionModelRunResult) -> dict[str, Any]:
+            status = self.env.last_info["episode_status"]
+            comp = self._completion(
+                requested=requested, executed=res.steps_executed, status=status
+            )
+            return {
+                **comp,
+                "success": res.steps_executed == requested,
+                "prompt": native_prompt,
+                "episode_status": status,
+            }
+
         return {
-            **comp,
-            "success": res.steps_executed == requested,
-            "prompt": native_prompt,
-            "episode_status": status,
+            "prepare_input": _prepare,
+            "decode_actions": lambda p: self._decode_actions(p)[:use_length],
+            "execute_actions": _exec,
+            "episode_state": _state,
+            "check_cancelled": self._check_cancelled,
+            "format_result": _fmt,
+            "max_chunks": max_chunks,
         }
+
+    def pi05_act(
+        self,
+        *,
+        max_chunks: int = 1,
+        use_length: int = MODEL_SPEC.use_length,
+        prompt: str | None = None,
+    ) -> dict[str, Any]:
+        if self.model is None:
+            raise RuntimeError(
+                "YAM VLA is not connected; pi05_act requires a trained --am-endpoint"
+            )
+        cfg = self.pi05_hooks(
+            max_chunks=max_chunks, use_length=use_length, prompt=prompt
+        )
+        fmt = cfg.pop("format_result")
+        return fmt(am.run_action_model(self.model, **cfg))
 
     def apply_qpos_updates(
         self,

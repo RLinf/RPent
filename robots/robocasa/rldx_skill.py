@@ -29,7 +29,6 @@ from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools.robot.action_model import (
     ChunkOutcome,
     EpisodeState,
-    resolve_predict_is_stateless,
     run_action_model,
     step_actions_with_cancel,
 )
@@ -194,7 +193,7 @@ class RLDXSkill:
     def _grasp_contact(self) -> tuple[bool, str | None]:
         return self.env.grasp_contact()
 
-    def run(
+    def build_run_config(
         self,
         prompt: str,
         max_chunks: int = 15,
@@ -206,7 +205,7 @@ class RLDXSkill:
         recording: bool = False,
         record_frame: Any = None,
     ) -> dict[str, Any]:
-        """Drive RLDX-1 closed-loop for up to ``max_chunks`` chunks."""
+        """Build ``run_action_model`` hooks for closed-loop RLDX-1 execution."""
         self._load()
         self._frames = [] if self._video_dir is not None else None
         prev_last_prompt = self._last_prompt
@@ -339,69 +338,88 @@ class RLDXSkill:
             grip_prev = grip_now
             return ChunkOutcome(outcome.steps_executed)
 
-        try:
-            run_result = run_action_model(
-                prepare_input=lambda: self._build_obs(prompt),
-                predict=self._vla_client.predict,
-                execute_actions=_execute_actions,
-                max_chunks=max_chunks,
-                decode_actions=_decode_actions,
-                episode_state=_episode_state,
-                check_cancelled=self._check_cancelled,
-                chunk_context=_chunk_context,
-                predict_is_stateless=resolve_predict_is_stateless(self._vla_client),
-            )
-        except BaseException:
+        def _on_error(_exc: BaseException) -> None:
             if applied == 0 and not reset_completed:
                 self._last_prompt = prev_last_prompt
             self._frames = None
+
+        def _format_result(run_result: Any) -> dict[str, Any]:
+            if run_result.terminated:
+                status = "success"
+            elif (
+                run_result.stop_reason == "stopped"
+                and run_result.stop_detail == "settled"
+            ):
+                status = "settled"
+            else:
+                status = "cap"
+
+            grip = float(self.env.gripper_qpos[0])
+            base1 = np.asarray(self.env.current_raw_obs["robot0_base_pos"], np.float64)[
+                :2
+            ]
+            grasp_now, gobj_now = self._grasp_contact()
+            final_grasp_obj = gobj_now or grasp_obj
+            held_apart = bool(last_cmd_close and 0.004 < grip < 0.039)
+            grasped_now = bool(grasp_now or held_apart)
+            grasp_detected = bool(grasp_ever or grasped_now)
+            video_path = self._flush_video()
+            self._video_idx += 1
+            result: dict[str, Any] = {
+                "ok": True,
+                "prompt": prompt,
+                "status": status,
+                "chunks": run_result.chunks_executed,
+                "steps_applied": run_result.steps_executed,
+                "grasped": grasped_now,
+                "grasp_detected": grasp_detected,
+                "grasp_contact": bool(grasp_now),
+                "held_apart": held_apart,
+                "grasp_obj": final_grasp_obj,
+                "gripper_qpos": round(grip, 3),
+                "peak_lift": round(peak_lift, 3),
+                "base_clip": base_clip,
+                "base_drift": round(float(np.linalg.norm(base1 - base0)), 3),
+            }
+            if video_path:
+                result["video"] = video_path
+            return result
+
+        return {
+            "prepare_input": lambda: self._build_obs(prompt),
+            "decode_actions": _decode_actions,
+            "execute_actions": _execute_actions,
+            "max_chunks": max_chunks,
+            "episode_state": _episode_state,
+            "check_cancelled": self._check_cancelled,
+            "chunk_context": _chunk_context,
+            "format_result": _format_result,
+            "on_error": _on_error,
+        }
+
+    def run(
+        self,
+        prompt: str,
+        max_chunks: int = 15,
+        n_action_steps: int = 8,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Drive RLDX-1 closed-loop for up to ``max_chunks`` chunks."""
+        cfg = self.build_run_config(prompt, max_chunks, n_action_steps, **kwargs)
+        fmt, on_error = cfg.pop("format_result"), cfg.pop("on_error")
+        try:
+            return fmt(run_action_model(self._vla_client, **cfg))
+        except BaseException as exc:
+            on_error(exc)
             raise
 
-        if run_result.terminated:
-            status = "success"
-        elif (
-            run_result.stop_reason == "stopped" and run_result.stop_detail == "settled"
-        ):
-            status = "settled"
-        else:
-            status = "cap"
-
-        grip = float(self.env.gripper_qpos[0])
-        base1 = np.asarray(self.env.current_raw_obs["robot0_base_pos"], np.float64)[:2]
-        grasp_now, gobj_now = self._grasp_contact()
-        grasp_obj = gobj_now or grasp_obj
-        held_apart = bool(last_cmd_close and 0.004 < grip < 0.039)
-        grasped_now = bool(grasp_now or held_apart)
-        grasp_detected = bool(grasp_ever or grasped_now)
-        video_path = self._flush_video()
-        self._video_idx += 1
-        result: dict[str, Any] = {
-            "ok": True,
-            "prompt": prompt,
-            "status": status,
-            "chunks": run_result.chunks_executed,
-            "steps_applied": run_result.steps_executed,
-            "grasped": grasped_now,
-            "grasp_detected": grasp_detected,
-            "grasp_contact": bool(grasp_now),
-            "held_apart": held_apart,
-            "grasp_obj": grasp_obj,
-            "gripper_qpos": round(grip, 3),
-            "peak_lift": round(peak_lift, 3),
-            "base_clip": base_clip,
-            "base_drift": round(float(np.linalg.norm(base1 - base0)), 3),
-        }
-        if video_path:
-            result["video"] = video_path
-        return result
-
-    def reset_session(self) -> None:
+    def reset(self) -> None:
         if self._vla_client is not None:
             try:
-                self._vla_client.reset_session()
+                self._vla_client.reset()
             except Exception:
                 logger.warning(
-                    "VLA reset_session RPC failed; RLDX memory/RTC state may "
+                    "VLA reset RPC failed; RLDX memory/RTC state may "
                     "not be reset for the next task",
                     exc_info=True,
                 )

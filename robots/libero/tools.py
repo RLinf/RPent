@@ -20,7 +20,6 @@ import json
 import re
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -46,7 +45,6 @@ from rpent.tools.robot.action_model import (
     ActionModelRunResult,
     ChunkOutcome,
     EpisodeState,
-    resolve_predict_is_stateless,
     run_action_model,
 )
 from rpent.tools.world_coordinates import validate_world_map
@@ -110,7 +108,7 @@ def _max_chunks_type(cap: int) -> Any:
 
 
 def _run_fields(res: ActionModelRunResult) -> dict[str, Any]:
-    data = asdict(res)
+    data = res._asdict()
     if data["stop_detail"] is None:
         data.pop("stop_detail")
     return data
@@ -217,7 +215,7 @@ class LiberoPrimitives:
             "libero_terminated": self.env.terminated or self.env.truncated,
         }
 
-    def _run_policy_chunks(
+    def _policy_chunk_hooks(
         self,
         instruction: str,
         *,
@@ -225,7 +223,7 @@ class LiberoPrimitives:
         raw_obs: dict | None = None,
         use_env_raw_obs: bool = False,
         on_chunk: Callable[[], tuple[bool, str | None]] | None = None,
-    ) -> ActionModelRunResult:
+    ) -> dict[str, Any]:
         def _state() -> EpisodeState:
             return EpisodeState(bool(self.env.terminated), bool(self.env.truncated))
 
@@ -255,29 +253,29 @@ class LiberoPrimitives:
             if isinstance(self.env, CapturingEnvClient)
             else None
         )
-        return run_action_model(
-            prepare_input=_prepare,
-            predict=self.model.predict,
-            execute_actions=_execute,
-            max_chunks=max_chunks,
-            episode_state=_state,
-            check_cancelled=lambda: self._check_cancelled(),
-            chunk_context=ctx,
-            predict_is_stateless=resolve_predict_is_stateless(self.model),
-        )
+        return {
+            "prepare_input": _prepare,
+            "execute_actions": _execute,
+            "max_chunks": max_chunks,
+            "episode_state": _state,
+            "check_cancelled": lambda: self._check_cancelled(),
+            "chunk_context": ctx,
+        }
 
     def _vlm_chunk(self, instruction: str, *, raw_obs: dict | None = None):
         """Predict and execute one action chunk with a request-local instruction."""
-        self._run_policy_chunks(instruction, max_chunks=1, raw_obs=raw_obs)
+        run_action_model(
+            self.model,
+            **self._policy_chunk_hooks(instruction, max_chunks=1, raw_obs=raw_obs),
+        )
         return self._last_obs
 
-    @tool(requires_action_model=True, preserve_result=False)
     def wam_act(
         self,
         prompt: Annotated[str, Field(min_length=1)] | None = None,
         *,
         max_chunks: Annotated[int, Field(strict=True, ge=1, le=4)] = 1,
-    ) -> ToolResult:
+    ) -> dict[str, Any]:
         """Execute bounded WAM action chunks on current observations. Omit prompt for the native task, or supply a subtask for this call. Inspect the resulting state before continuing; predictions do not establish task success. Episode termination prevents the next chunk, not remaining actions within the current chunk.
 
         Args:
@@ -288,21 +286,20 @@ class LiberoPrimitives:
             raise ValueError("prompt must be a non-empty instruction or null")
         if type(max_chunks) is not int or not 1 <= max_chunks <= 4:
             raise ValueError("max_chunks must be an integer between 1 and 4")
-        res = self._run_policy_chunks(
-            self._last_obs["task_descriptions"] if prompt is None else prompt,
-            max_chunks=max_chunks,
-            use_env_raw_obs=True,
-        )
-        return ToolResult(
-            data={
-                "model": self.model.wam.model_meta["backend"],
-                "chunks": res.chunks_executed,
-                "success": res.terminated,
-                **_run_fields(res),
-            }
-        )
+        instruction = self._last_obs["task_descriptions"] if prompt is None else prompt
+        return self._policy_chunk_hooks(
+            instruction, max_chunks=max_chunks, use_env_raw_obs=True
+        ) | {
+            "format_result": lambda res: ToolResult(
+                data={
+                    "model": self.model.wam.model_meta["backend"],
+                    "chunks": res.chunks_executed,
+                    "success": res.terminated,
+                    **_run_fields(res),
+                }
+            )
+        }
 
-    @tool(requires_action_model=True, preserve_result=False)
     def pi0_pick(
         self,
         prompt: str,
@@ -312,7 +309,7 @@ class LiberoPrimitives:
         gripper_closed_thresh: float = 0.06,
         gripper_open_thresh: float = 0.0,
         descent_thresh: float = 0.1,
-    ) -> ToolResult:
+    ) -> dict[str, Any]:
         """Pi0.5 closed-loop pick. Use it for the grasp; YOU then do every move_to and release. Use modest max_chunks and verify the grasp from EEF lift, gripper closure, and available images.
 
         Args:
@@ -344,60 +341,63 @@ class LiberoPrimitives:
                 return True, "grasp_detected"
             return False, None
 
-        res = self._run_policy_chunks(prompt, max_chunks=max_chunks, on_chunk=_on_chunk)
-        return ToolResult(
-            data={
-                "name": "pick",
-                "instruction": prompt,
-                "success": grasp_detected or res.terminated,
-                "chunks_used": res.chunks_executed,
-                "max_chunks": max_chunks,
-                "peak_lift_m": post_min_peak_z - min_z,
-                "min_gripper_opening": min_grip,
-                "final_gripper_opening": last_grip,
-                **_run_fields(res),
-                "diagnostics": {
-                    "start_eef_z": round(start_z, 4),
-                    "peak_eef_z": round(peak_z, 4),
-                    "min_eef_z": round(min_z, 4),
-                    "post_min_peak_z": round(post_min_peak_z, 4),
-                    "descent_m": round(start_z - min_z, 4),
-                    "post_min_ascent_m": round(post_min_peak_z - min_z, 4),
-                    "descent_done": descent_done,
-                    "lift_thresh": lift_thresh,
-                    "gripper_closed_thresh": gripper_closed_thresh,
-                    "gripper_open_thresh": gripper_open_thresh,
-                    "descent_thresh": descent_thresh,
-                },
-            }
-        )
+        return self._policy_chunk_hooks(
+            prompt, max_chunks=max_chunks, on_chunk=_on_chunk
+        ) | {
+            "format_result": lambda res: ToolResult(
+                data={
+                    "name": "pick",
+                    "instruction": prompt,
+                    "success": grasp_detected or res.terminated,
+                    "chunks_used": res.chunks_executed,
+                    "max_chunks": max_chunks,
+                    "peak_lift_m": post_min_peak_z - min_z,
+                    "min_gripper_opening": min_grip,
+                    "final_gripper_opening": last_grip,
+                    **_run_fields(res),
+                    "diagnostics": {
+                        "start_eef_z": round(start_z, 4),
+                        "peak_eef_z": round(peak_z, 4),
+                        "min_eef_z": round(min_z, 4),
+                        "post_min_peak_z": round(post_min_peak_z, 4),
+                        "descent_m": round(start_z - min_z, 4),
+                        "post_min_ascent_m": round(post_min_peak_z - min_z, 4),
+                        "descent_done": descent_done,
+                        "lift_thresh": lift_thresh,
+                        "gripper_closed_thresh": gripper_closed_thresh,
+                        "gripper_open_thresh": gripper_open_thresh,
+                        "descent_thresh": descent_thresh,
+                    },
+                }
+            )
+        }
 
-    @tool(requires_action_model=True, preserve_result=False)
     def pi0_doubled(
         self, prompt: str, *, max_chunks: _PI0_DOUBLED_MAX_CHUNKS = 20
-    ) -> ToolResult:
+    ) -> dict[str, Any]:
         """Pi0.5 closed-loop contact skill for non-pick interactions (e.g. stove/knob/button/short push). Returned success/task_success only mirrors official termination; for intermediate contact skills, success=false does not necessarily mean the contact interaction failed. Inspect image/state evidence. Do not use it as a general pick/place shortcut.
 
         Args:
             prompt: Contact-skill prompt, e.g. 'turn on the stove'.
         """
-        res = self._run_policy_chunks(prompt, max_chunks=max_chunks)
-        return ToolResult(
-            data={
-                "name": "pi0_doubled",
-                "instruction": prompt,
-                "success": res.terminated,
-                "task_success": res.terminated,
-                "contact_skill_executed": res.chunks_executed > 0,
-                "chunks_used": res.chunks_executed,
-                "max_chunks": max_chunks,
-                **_run_fields(res),
-                "diagnostics": {
-                    "mode": "contact_skill_success_by_termination",
-                    "success_meaning": "`success` mirrors official LIBERO task termination only; for intermediate contact skills, inspect image/state evidence.",
-                },
-            }
-        )
+        return self._policy_chunk_hooks(prompt, max_chunks=max_chunks) | {
+            "format_result": lambda res: ToolResult(
+                data={
+                    "name": "pi0_doubled",
+                    "instruction": prompt,
+                    "success": res.terminated,
+                    "task_success": res.terminated,
+                    "contact_skill_executed": res.chunks_executed > 0,
+                    "chunks_used": res.chunks_executed,
+                    "max_chunks": max_chunks,
+                    **_run_fields(res),
+                    "diagnostics": {
+                        "mode": "contact_skill_success_by_termination",
+                        "success_meaning": "`success` mirrors official LIBERO task termination only; for intermediate contact skills, inspect image/state evidence.",
+                    },
+                }
+            )
+        }
 
     def _read_position(self) -> np.ndarray:
         return self._last_obs_eef_pos

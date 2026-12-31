@@ -85,6 +85,19 @@ class _SeqEnv:
         )
 
 
+def _call_libero(primitives, name, *args, **kwargs):
+    tool = next(
+        t
+        for t in ActionModelProvider(
+            "libero.test",
+            getattr(primitives, name),
+            model=primitives.model,
+            preserve_result=False,
+        ).tools()
+    )
+    return tool.handler(*args, **kwargs)
+
+
 def test_inference_failure_records_empty_prediction_action_ids(tmp_path):
     state = EnvState(tmp_path)
     state.start_task(instruction="pick", config=Payload(format="test", data={}))
@@ -111,7 +124,7 @@ def test_inference_failure_records_empty_prediction_action_ids(tmp_path):
         ToolCallCapture(state, tool_call_id).bind(),
         pytest.raises(RuntimeError, match="boom"),
     ):
-        primitives.pi0_doubled("turn knob", max_chunks=2)
+        _call_libero(primitives, "pi0_doubled", prompt="turn knob", max_chunks=2)
     assert len(state.prediction_records()) == 1
     assert state.prediction_records()[0].action_ids == []
     assert state.action_records() == []
@@ -136,7 +149,9 @@ def test_pi0_pick_early_stops_with_diagnostics_and_clears_state():
     )
     primitives.reset()
 
-    result = primitives.pi0_pick("pick up the bowl", max_chunks=6).data
+    result = _call_libero(
+        primitives, "pi0_pick", prompt="pick up the bowl", max_chunks=6
+    ).data
     assert result["name"] == "pick"
     assert result["success"] is True
     assert result["chunks_used"] == 2
@@ -154,7 +169,7 @@ def test_pi0_pick_early_stops_with_diagnostics_and_clears_state():
     env.reset()
     model.predict = Mock(side_effect=RuntimeError("mid-call fail"))
     with pytest.raises(ToolPreExecutionError, match="mid-call fail"):
-        primitives.pi0_doubled("push drawer", max_chunks=1)
+        _call_libero(primitives, "pi0_doubled", prompt="push drawer", max_chunks=1)
 
 
 def test_toolkit_mounts_action_model_providers_by_policy_kind(tmp_path, monkeypatch):
@@ -219,19 +234,25 @@ def test_recording_and_sequential_pi0_calls_reset_tracker_state():
     primitives.reset()
 
     primitives.start_recording()
-    first = primitives.pi0_pick(prompt="pick up the bowl", max_chunks=4).data
+    first = _call_libero(
+        primitives, "pi0_pick", prompt="pick up the bowl", max_chunks=4
+    ).data
     assert first["success"] is True
     assert first["stop_detail"] == "grasp_detected"
     assert first["chunks_used"] == 2
     assert len(primitives.stop_recording()) == 2
 
     primitives.reset()
-    second = primitives.pi0_pick(prompt="pick up the bowl", max_chunks=4).data
+    second = _call_libero(
+        primitives, "pi0_pick", prompt="pick up the bowl", max_chunks=4
+    ).data
     assert second["success"] is True
     assert second["stop_detail"] == "grasp_detected"
     assert second["chunks_used"] == 2
     assert env.idx == 2
 
     primitives.reset()
-    doubled = primitives.pi0_doubled(prompt="push drawer", max_chunks=1).data
+    doubled = _call_libero(
+        primitives, "pi0_doubled", prompt="push drawer", max_chunks=1
+    ).data
     assert doubled["chunks_used"] == 1

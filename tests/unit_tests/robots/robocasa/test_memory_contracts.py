@@ -285,9 +285,20 @@ def test_on_demand_reads_do_not_block_actions_or_finish(
         ("rldx_skill", {"prompt": "Open the drawer"}),
     ):
         from robots.robocasa.primitives import RoboCasaPrimitives
+        from rpent.tools.robot.action_model import ActionModelProvider
 
         handler = Mock(return_value=ToolResult(data={"executed": name}))
-        toolkit.add_tool(getattr(RoboCasaPrimitives, name).with_handler(handler))
+        spec = (
+            ActionModelProvider(
+                "robocasa.rldx",
+                RoboCasaPrimitives.rldx_skill,
+                model=object(),
+                exclude=("use_prompt",),
+            ).tools()[0]
+            if name == "rldx_skill"
+            else getattr(RoboCasaPrimitives, name)
+        )
+        toolkit.add_tool(spec.with_handler(handler))
         assert toolkit.execute_tool(name, arguments).data == {"executed": name}
         defaults = (
             {"gripper": "hold", "step_clip": 0.02, "max_steps": 200, "tol": 0.012}

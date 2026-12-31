@@ -103,11 +103,17 @@ class RoboCasaToolkit(Toolkit):
             )
 
     def _register_robocasa_tools(self) -> None:
-        prim_tools = list(iter_tools(self._primitives))
-        self.add_tools(t for t in prim_tools if not t.requires_action_model)
+        self.add_tools(iter_tools(self._primitives))
         if self._vla_client is not None:
-            am_tools = [t for t in prim_tools if t.requires_action_model]
-            self.mount(ActionModelProvider("robocasa.rldx", *am_tools))
+            self.mount(
+                ActionModelProvider(
+                    "robocasa.rldx",
+                    self._primitives.rldx_skill,
+                    self._primitives.rldx_arm,
+                    model=self._vla_client,
+                    exclude=("use_prompt",),
+                )
+            )
         for definition in iter_tools(robocasa_tools):
             handler = (
                 definition

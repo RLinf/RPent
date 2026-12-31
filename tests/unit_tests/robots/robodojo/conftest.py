@@ -300,7 +300,7 @@ class EpisodePolicy:
         self.events = []
         self.step = None
 
-    def reset_session(self):
+    def reset(self):
         self.events.append(("reset",))
 
     def update_obs(self, obs, step):
