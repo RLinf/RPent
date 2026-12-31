@@ -11,11 +11,11 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
 离线测试均在 Linux 上直接运行，无需额外配置（Code as Policy 单元测试使用内置的 :ref:`pydantic-monty 沙箱 <code-as-policy-sandbox>`\ ，覆盖 Python 3.10–3.12）。若只需验证单个机器人，也可单独运行对应子集（如 ``tests/unit_tests/robots/<name>``\ ）。
 
-安装 ``infra-unit_cpu``\ （包含模型服务单元测试所需的 CPU 版 PyTorch），再运行 pytest：
+如尚未安装 ``rpent`` 启动器，先执行 ``uv tool install ./cli`` 安装启动器（详见 :doc:`../get_started/installation`），再用 ``--infra unit_cpu`` 安装单元测试环境（包含模型服务单元测试所需的 CPU 版 PyTorch）并运行 pytest：
 
 .. code-block:: bash
 
-   ./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu
+   rpent install --infra unit_cpu --venv .venv-unit-cpu
    .venv-unit-cpu/bin/python -m pytest tests/unit_tests -v
    # 将 <name> 替换为 robots/ 下的机器人目录名（例如 libero、robocasa）。
    .venv-unit-cpu/bin/python -m pytest tests/unit_tests/robots/<name> -v
@@ -44,7 +44,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
 套件失败时，可在 ``/path/to/new-output-dir`` 下查看各套件的 JUnit XML 报告、每个用例目录内的 ``env_server.log`` / 模型服务日志，以及 ``*-daemon-cleanup.txt`` 进程清理记录。
 
-若需直接调试单个套件或用例，可先在同一个虚拟环境中同时安装目标机器人与 ``infra-dev``\ （例如 ``./rpent-install.sh install robot-libero infra-dev --venv .venv-libero-dev``）。随后设置 GPU 与 EGL 环境变量（资源不在默认 ``/mnt/public/rpent_shared`` 时另设 ``RPENT_SHARED_ROOT``），并通过 ``.venv-libero-dev/bin/python -m pytest -k`` 过滤表达式（如 ``pi05``、``rldx``）运行：
+若需直接调试单个套件或用例，可先在同一个虚拟环境中同时安装目标机器人与 ``infra-dev``\ （例如 ``rpent install --robot libero --infra dev --venv .venv-libero-dev``）。随后设置 GPU 与 EGL 环境变量（资源不在默认 ``/mnt/public/rpent_shared`` 时另设 ``RPENT_SHARED_ROOT``），并通过 ``.venv-libero-dev/bin/python -m pytest -k`` 过滤表达式（如 ``pi05``、``rldx``）运行：
 
 .. code-block:: bash
 
@@ -101,8 +101,8 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
    .. code-block:: bash
 
-      ./rpent-install.sh list
-      ./rpent-install.sh check --all
+      rpent list
+      rpent check --all
 
    ``check`` 不下载依赖，仅根据清单计算组件依赖集合，检查 Python 版本范围、固定版本冲突及互斥规则。同时指定多个组件名可检查它们能否共用同一环境。
 

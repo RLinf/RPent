@@ -15,6 +15,10 @@ Dashboard Sessions do not support ``--env-endpoint`` because every TaskRun
 uses a fresh environment service. ``--am-endpoint`` and ``--sam3-endpoint``
 remain available in Dashboard mode.
 
+On each fresh service host, install the ``rpent`` launcher once from the RPent
+checkout with ``uv tool install ./cli`` (see :doc:`../get_started/installation`
+for prerequisites and the ``bash requirements/install.sh`` fallback).
+
 .. _remote-libero-environment:
 
 LIBERO Environment Service
@@ -22,11 +26,12 @@ LIBERO Environment Service
 
 One environment service is pinned to a suite, task, seed, and max episode
 steps; those values must match the RPent client exactly. On the env host,
-install ``sim-libero`` in its own environment and start the service:
+install the LIBERO simulator with ``--sim libero`` in its own environment and
+start the service:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install sim-libero --venv .venv-sim-libero
+   rpent install --sim libero --venv .venv-sim-libero
    source .venv-sim-libero/bin/activate
    export LIBERO_TYPE=pro
    python -m components.sim.libero.env_server \
@@ -46,7 +51,7 @@ the checkpoint path and start the HTTP service:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install model-openpi infra-rlinf --venv .venv-openpi
+   rpent install --model openpi --infra rlinf --venv .venv-openpi
    source .venv-openpi/bin/activate
    export PI05_CHECKPOINT_PATH=/path/to/rlinf-pi05-libero-130-fullshot-sft
    python -m components.models.openpi.server \
@@ -107,12 +112,12 @@ requires APXInf-compatible weights and does not convert raw RLinf
 SAM3 Service
 ------------
 
-On the SAM3 host, install ``model-sam3`` in its own environment, set the local
-checkpoint path, and start the HTTP service:
+On the SAM3 host, install SAM3 with ``--model sam3`` in its own environment,
+set the local checkpoint path, and start the HTTP service:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install model-sam3 --venv .venv-sam3
+   rpent install --model sam3 --venv .venv-sam3
    source .venv-sam3/bin/activate
    export SAM3_CHECKPOINT_PATH=/path/to/sam3/sam3.pt
    python -m components.models.sam3.server \

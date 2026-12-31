@@ -38,8 +38,9 @@ planner、robot 或 tool 集成，都能帮助项目持续发展。
 ### 第 2 步：搭建开发环境
 
 ```bash
-# 创建并启用开发环境。
-./rpent-install.sh install infra-dev --venv .venv-dev
+# 全局安装一次零依赖的 rpent 启动器，再创建并启用开发环境。
+uv tool install ./cli
+rpent install --infra dev --venv .venv-dev
 source .venv-dev/bin/activate
 
 # 安装并启用仓库 hooks。
@@ -48,12 +49,12 @@ pre-commit install
 
 # 开发 robot 时，把该机器人和测试工具装进它自己的虚拟环境（按需取消注释一条）。
 # 依赖约束不同的组件不能共用同一个虚拟环境。
-# ./rpent-install.sh install robot-libero infra-dev --venv .venv-libero-dev   # LIBERO
-# ./rpent-install.sh install robot-robocasa infra-dev --venv .venv-robocasa-dev
-# ./rpent-install.sh install robot-robotwin infra-dev --venv .venv-robotwin-dev
+# rpent install --robot libero --infra dev --venv .venv-libero-dev   # LIBERO
+# rpent install --robot robocasa --infra dev --venv .venv-robocasa-dev
+# rpent install --robot robotwin --infra dev --venv .venv-robotwin-dev
 ```
 
-以上三条机器人安装命令按需任选其一，只安装当前改动涉及的机器人。运行该机器人的代码或测试前，先用 `source .venv-<robot>-dev/bin/activate` 激活对应环境，它会替代 `.venv-dev`。`-dev` 后缀把它与安装指南中同名机器人的环境区分开：两者包含的组件不同，`rpent-install` 不会把其中一套装进另一套的目录。各环境的具体配置见[安装指南](docs/source-zh/rst_source/get_started/installation.rst)。
+以上三条机器人安装命令按需任选其一，只安装当前改动涉及的机器人。运行该机器人的代码或测试前，先用 `source .venv-<robot>-dev/bin/activate` 激活对应环境，它会替代 `.venv-dev`。`-dev` 后缀把它与安装指南中同名机器人的环境区分开：两者包含的组件不同，`rpent install` 不会把其中一套装进另一套的目录。各环境的具体配置见[安装指南](docs/source-zh/rst_source/get_started/installation.rst)。
 
 ### 第 3 步：开发
 
@@ -79,10 +80,10 @@ pre-commit run --all-files
 
 # 检查仓库布局、导入边界与组件清单。
 ./tests/tooling/run.sh layout
-./rpent-install.sh check --all
+rpent check --all
 
 # 在 infra-unit_cpu 环境中运行全部单元测试。
-./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu
+rpent install --infra unit_cpu --venv .venv-unit-cpu
 .venv-unit-cpu/bin/python -m pytest tests/unit_tests -v
 
 # 检查全部文档页面，并将警告视为错误构建中英文 Sphinx 文档。
@@ -133,7 +134,12 @@ test(cli): cover an offline planner run
 docs(robotwin): clarify runtime setup
 ```
 
-Pull Request 标题使用相同格式。scope 保持小写，description 应简短且具体。
+Pull Request 标题由 CI（`.github/workflows/pr-title.yml`）自动检查，须满足以下规则：
+
+- 使用 `<type>(<optional-scope>): <description>`，破坏性改动可在 `:` 前加 `!`；
+- scope 全部小写，涉及多个组件时用英文逗号分隔（如 `tools,utils`）；
+- `: ` 后的描述仅用纯 ASCII 字符，长度不超过 72 个字符；
+- 描述以小写字母（`a-z`）开头，使用祈使语气（如 `add`，不用 `added` 或 `adds`），末尾不加句号。
 
 将分支推送到自己的 fork，然后向 `RLinf/RPent:main` 创建 Pull Request。建议在
 Pull Request 描述中包含：

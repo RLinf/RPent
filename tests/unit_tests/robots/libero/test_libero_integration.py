@@ -503,6 +503,8 @@ def test_spawned_env_server_keeps_caller_mujoco_gl(
 def test_close_saves_video_and_handles_video_errors(tmp_path, monkeypatch, failure):
     toolkit = libero_toolkit.LiberoToolkit.__new__(libero_toolkit.LiberoToolkit)
     from rpent.memory import MemoryManager
+    from rpent.session import video as video_mod
+    from rpent.session.video import EpisodeVideoRecorder
     from rpent.tools import Toolkit
 
     Toolkit.__init__(
@@ -513,10 +515,12 @@ def test_close_saves_video_and_handles_video_errors(tmp_path, monkeypatch, failu
     save = Mock()
     if failure is not None:
         {"stop": stop, "save": save}[failure].side_effect = RuntimeError(failure)
-    toolkit._primitives = SimpleNamespace(stop_recording=stop)
-    toolkit._state = SimpleNamespace(save=save)
     logger = Mock()
-    monkeypatch.setattr(libero_toolkit, "logger", logger)
+    monkeypatch.setattr(video_mod, "logger", logger)
+    toolkit._video = EpisodeVideoRecorder(
+        SimpleNamespace(stop_recording=stop),
+        SimpleNamespace(save=save),
+    )
 
     toolkit.close()
 

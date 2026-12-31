@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,6 +63,7 @@ FIELDS = frozenset(
         "index-url",
         "extra-index-urls",
         "index-strategy",
+        "external_runtime",
     }
 )
 _FULL_COMMIT = re.compile(r"^[0-9a-f]{40}$")
@@ -93,6 +95,7 @@ class Component:
     extra_index_urls: tuple[str, ...]
     index_strategy: str | None
     manifest_sha256: str
+    external_runtime: bool = False
 
     @property
     def manifest_path(self) -> Path:
@@ -116,6 +119,38 @@ class Catalog:
 def prefix(kind: str) -> str:
     """Return the name prefix for ``kind``."""
     return f"{kind}-"
+
+
+def format_install_command(
+    targets: Iterable[str],
+    *,
+    venv: Path | str | None = None,
+    force: bool = False,
+) -> str:
+    """Format canonical component targets as a unified ``rpent install`` command.
+
+    Args:
+        targets: Canonical component names (e.g. ``robot-libero``, ``infra-dev``).
+        venv: Optional target virtual environment path to append via ``--venv``.
+        force: Whether to append ``--force`` to recreate an existing environment.
+
+    Returns:
+        A copy-pasteable ``rpent install ...`` shell command string.
+    """
+    parts = ["rpent", "install"]
+    for target in targets:
+        for kind in KINDS:
+            kind_prefix = prefix(kind)
+            if target.startswith(kind_prefix) and len(target) > len(kind_prefix):
+                parts.extend((f"--{kind}", target[len(kind_prefix) :]))
+                break
+        else:
+            parts.append(target)
+    if venv is not None:
+        parts.extend(("--venv", str(venv)))
+    if force:
+        parts.append("--force")
+    return shlex.join(parts)
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
@@ -250,6 +285,9 @@ def load_component(path: Path, kind: str) -> Component:
     planner = data.get("planner", False)
     if not isinstance(planner, bool):
         raise InstallConfigError(f"{path}: 'planner' must be true or false")
+    external_runtime = data.get("external_runtime", False)
+    if not isinstance(external_runtime, bool):
+        raise InstallConfigError(f"{path}: 'external_runtime' must be true or false")
 
     dependencies = _string_list(data, "dependencies", path)
     for requirement in dependencies:
@@ -273,6 +311,7 @@ def load_component(path: Path, kind: str) -> Component:
         extra_index_urls=_string_list(data, "extra-index-urls", path),
         index_strategy=index_strategy,
         manifest_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        external_runtime=external_runtime,
     )
 
 

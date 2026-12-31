@@ -1,4 +1,3 @@
-.. _pyrua-mode:
 .. _code-as-policy-mode:
 
 Code as Policy 模式
@@ -6,7 +5,7 @@ Code as Policy 模式
 
 **Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码单元（cell），连续调用多个机器人工具并直接根据返回结果做判断或循环。
 
-每个代码单元在内置的 `pydantic-monty <https://github.com/pydantic/monty>`_ 沙箱（轻量级 Python 解释器沙箱）中独立执行，预加载机器人工具代理 ``robo`` 与 JSON 字典 ``memo``\ 。局部变量与函数不会跨单元保留，规划器可通过在 ``memo`` 中写入标准 JSON 值来跨单元传递状态；单元正常结束时保存，失败时回滚（详情见 :ref:`code-as-policy-sandbox`\ ）。相比之下，默认的 ``tools`` 模式也能在一轮里发出多个工具调用，但不提供 ``memo``\ ，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+每个代码单元在内置的 `pydantic-monty <https://github.com/pydantic/monty>`_ 沙箱（轻量级 Python 解释器沙箱）中独立执行，预加载机器人工具代理 ``robo`` 与 JSON 字典 ``memo``\ 。局部变量与函数不会跨单元保留，规划器可通过在 ``memo`` 中写入标准 JSON 值来跨单元传递状态；单元正常结束时保存，失败时回滚（详情见 :ref:`code-as-policy-sandbox`\ ）。相比之下，默认的 ``tools`` 模式也能在一轮里发出多个工具调用，但不提供 ``memo``\ ，也无法在同一轮里根据前一步结果动态调整后续动作。
 
 ``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
 
@@ -22,7 +21,7 @@ Code as Policy 模式
 
 Code as Policy 模式适用于 RPent 支持的任意仿真环境或真实机器人，在原有运行命令中加上 ``--policy-mode code`` 即可启用。下面以 LIBERO-PRO 为例演示完整流程。
 
-请先查看 :doc:`../get_started/quickstart` 中的 GPU 要求，并按前两步安装 LIBERO-PRO、下载仿真资源和模型权重。接着在同一个虚拟环境中配置 :ref:`Codex <planner-codex>`\ ，运行 ``rpent-check-llm --planner codex`` 确认连通。
+请先查看 :doc:`../get_started/quickstart` 中的 GPU 要求，并按前两步安装 LIBERO-PRO、下载仿真资源和模型权重。接着在同一个虚拟环境中配置 :ref:`Codex <planner-codex>`\ ，运行 ``rpent check-llm --planner codex`` 确认连通。
 
 以下命令运行 Object Swap 套件的任务 2（seed 0）。运行后，RPent 会自动启动 LIBERO-PRO、Pi0.5 和 SAM3 服务，并把规划器提交的代码与工具调用记录保存到 ``./runs/code-as-policy/code_policy/``\ 。每次运行请用 ``--output-dir`` 指定新的输出目录。
 
@@ -33,7 +32,6 @@ Code as Policy 模式适用于 RPent 支持的任意仿真环境或真实机器�
      --planner codex --reasoning-effort low \
      --policy-mode code --output-dir ./runs/code-as-policy
 
-.. _pyrua-run-records:
 .. _code-as-policy-run-records:
 
 查看运行记录
@@ -58,7 +56,6 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 如需记录模型请求、回复与工具调用，可使用 ``--record-trajectory``\ （详见 :doc:`flywheel`\ ）。
 
-.. _pyrua-sandbox:
 .. _code-as-policy-sandbox:
 
 执行限制与沙箱规则
@@ -152,7 +149,6 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
 
 如需开发自定义上下文或压缩策略，见 :ref:`planner-context`\ 。
 
-.. _pyrua-no-am:
 .. _code-as-policy-no-am:
 
 不使用动作模型运行任务
@@ -170,7 +166,7 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
      - **任务 0**：\ :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均可用任务 0 验证直接控制。
      - **任务 1–2**：单臂 Franka 和双臂 Franka 的任务 1 在启动时会拦截 ``--no-am``\ ；双臂 Franka 任务 2 允许直接控制，可不加载动作模型；YAM 任务 1–2 在 ``--no-am`` 下启动不报错，但实际完成任务仍需依赖动作模型。
 
-下面以标准 LIBERO 为例演示无动作模型运行。如果已按上文为 LIBERO-PRO 安装了 ``robot-libero``\ ，直接沿用该环境即可；如果尚未配置环境，先按 :doc:`../get_started/quickstart` 第一步安装 ``robot-libero``\ ，再完成 :ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>` 配置。
+下面以标准 LIBERO 为例演示无动作模型运行。如果已按上文用 ``--robot libero`` 为 LIBERO-PRO 安装了环境，直接沿用即可；如果尚未配置环境，先按 :doc:`../get_started/quickstart` 第一步用 ``--robot libero`` 安装环境，再完成 :ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>` 配置。
 
 下载标准 LIBERO 仿真资源后，运行 Object 套件的任务 0（seed 0）：
 
@@ -185,7 +181,6 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
 
 在标准 LIBERO 上启用 ``--no-am`` 后，动作工具只返回状态数据，不附带图像；规划器需要确认画面时，会主动调用 ``view_env_state``\ 。
 
-.. _pyrua-troubleshooting:
 .. _code-as-policy-troubleshooting:
 
 排查运行问题

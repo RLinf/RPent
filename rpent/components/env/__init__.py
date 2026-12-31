@@ -12,10 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Environment-side client, facade and action-spec validation.
+"""Environment-side client, facade, scene caching, and action-spec validation.
 
 ``client.py`` and ``facade.py`` are the shared RPC ends every robot adapter
-speaks through; ``action_spec.py`` validates native action layouts on both.
-The normalized env contracts (``EnvMeta``, ``EnvSnapshot``, ``CameraFrame``)
-have not been moved out of the slices yet.
+speaks through; ``action_spec.py`` validates native action layouts on both;
+``scene.py`` provides single-scene hot reuse across sequential episodes.
 """

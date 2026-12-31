@@ -29,11 +29,9 @@ jobs:
           uv venv --python 3.11 .docs-venv
           uv pip install --python .docs-venv/bin/python -r docs/requirements.txt
       - name: Check all docs pages and build EN/ZH Sphinx trees
-        shell: bash
         run: |
-          shopt -s globstar
           DOCS_VENV=.docs-venv .docs-venv/bin/python .agents/skills/docs/check.py \
-            --all-lines docs/source-en/**/*.rst docs/source-zh/**/*.rst
+            --all-lines docs/source-en docs/source-zh README.md README.zh-CN.md CONTRIBUTING.md CONTRIBUTING_zh.md
       - name: Check PR diff EN/ZH parity
         if: github.event_name == 'pull_request'
         run: |

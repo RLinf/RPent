@@ -12,188 +12,104 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Base class for agent tools.
+"""Composable agent tool bus with provider mounting, freezing, and lock-group scheduling.
 
-``Toolkit`` is the agent-facing tool container. Subclasses can register tools
-during ``__init__`` via :meth:`Toolkit.add_tool`; planners discover declarations
-through :meth:`Toolkit.list_tools` and dispatch through :meth:`Toolkit.execute_tool`.
+``Toolkit`` is the agent-facing tool container. Composed robots mount
+:class:`ToolProvider` instances via :meth:`Toolkit.mount` (and legacy subclasses
+can register bound methods via :meth:`Toolkit.add_tool`); planners discover
+declarations through :meth:`Toolkit.list_tools` and dispatch through
+:meth:`Toolkit.execute_tool` or :meth:`Toolkit.execute_readonly_batch`.
 """
 
 from __future__ import annotations
 
 import json
-import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from itertools import groupby
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ValidationError
-
-from rpent.dashboard.events import DashboardEventSink, StepRecordEvent
+from rpent.dashboard.events import (
+    DashboardEventSink,
+    NullDashboardEventSink,
+    StepRecordEvent,
+)
 from rpent.session import Payload
 from rpent.session.env_capture import current_tool_call
-from rpent.tools.base import Tool, ToolResult, iter_tools
+from rpent.tools.base import (
+    Tool,
+    ToolRefusedError,
+    ToolResult,
+    ToolValidationError,
+)
+from rpent.tools.execution import (
+    ToolCancelled,
+    ToolLimitExceeded,
+    ToolScheduler,
+    _current_operation,
+    _ToolOperation,
+    current_tool_operation,
+)
+from rpent.tools.media import (
+    MAX_IMAGE_BYTES,
+    MAX_IMAGES,
+    CameraMetadata,
+    ImageDeliveryPolicy,
+    _delivered_indices,
+    _select_image_indices,
+    reconcile_selected_image_data,
+    recorded_image,
+    validate_image_delivery,
+)
+from rpent.tools.protocol import BatchScopeProvider, EpisodeHooks, ToolProvider
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
 
 logger = get_logger("toolkit")
+
+_image_delivery_override_var: ContextVar[ImageDeliveryPolicy | None] = ContextVar(
+    "rpent_image_delivery_override", default=None
+)
 
 if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
     from rpent.session import EnvState, StepRecord
     from rpent.utils.mcp_servers import McpServerSpec
 
-
-@dataclass(eq=False)
-class _ToolOperation:
-    readonly: bool
-    _condition: threading.Condition
-    cancel_event: threading.Event = field(default_factory=threading.Event)
-    _cancel_callbacks: list[Callable[[], None]] = field(default_factory=list)
-    done: bool = False
-
-    def on_cancel(self, callback: Callable[[], None]) -> Callable[[], None]:
-        """Register a cancellation hook, invoking immediately if already cancelled."""
-        with self._condition:
-            already_cancelled = self.cancel_event.is_set()
-            if not already_cancelled:
-                self._cancel_callbacks.append(callback)
-        if already_cancelled:
-            callback()
-            return lambda: None
-
-        def unregister() -> None:
-            with self._condition:
-                try:
-                    self._cancel_callbacks.remove(callback)
-                except ValueError:
-                    pass
-
-        return unregister
+__all__ = [
+    "ToolCancelled",
+    "ToolLimitExceeded",
+    "Toolkit",
+    "_ToolOperation",
+    "current_tool_operation",
+]
 
 
-_current_operation: ContextVar[_ToolOperation | None] = ContextVar(
-    "_current_operation", default=None
-)
-
-
-def current_tool_operation() -> _ToolOperation | None:
-    """Return the scheduler operation bound to the running tool handler, if any."""
-    return _current_operation.get()
-
-
-class _Scheduler:
-    """Share readonly calls; run queued exclusive calls in arrival order.
-
-    A plain RWLock only provides mutual exclusion. Tool calls also need ordered
-    writers, cancellation of queued and active calls, and pause/close with drain.
-    One condition keeps admission and these lifecycle transitions synchronized.
-    """
-
-    def __init__(self) -> None:
-        self.condition = threading.Condition()
-        self.pending: list[_ToolOperation] = []
-        self.active: set[_ToolOperation] = set()
-        self.paused = False
-        self.closed = False
-        self.limit: int | None = None
-        self.calls = 0
-
-    def acquire(
-        self, *, readonly: bool, count_tool_call: bool = True
-    ) -> _ToolOperation:
-        with self.condition:
-            if self.closed:
-                raise ToolCancelled("Toolkit is closed.")
-            if self.paused:
-                raise ToolCancelled("Tool calls are paused.")
-            call = _ToolOperation(readonly=readonly, _condition=self.condition)
-            self.pending.append(call)
-            self.condition.notify_all()
-            try:
-                while True:
-                    if call.cancel_event.is_set():
-                        raise ToolCancelled("tool operation interrupted")
-                    if (
-                        count_tool_call
-                        and self.limit is not None
-                        and self.calls >= self.limit
-                    ):
-                        raise ToolLimitExceeded("RPent tool-call budget exhausted.")
-                    exclusive = next(
-                        (item for item in self.pending if not item.readonly), None
-                    )
-                    if (
-                        readonly
-                        and exclusive is None
-                        and all(item.readonly for item in self.active)
-                    ) or (not readonly and not self.active and call is exclusive):
-                        self.pending.remove(call)
-                        self.active.add(call)
-                        if count_tool_call:
-                            self.calls += 1
-                        return call
-                    self.condition.wait()
-            except BaseException:
-                self.pending.remove(call)
-                call.done = True
-                self.condition.notify_all()
-                raise
-
-    def release(self, call: _ToolOperation) -> None:
-        with self.condition:
-            self.active.remove(call)
-            call.done = True
-            self.condition.notify_all()
-
-    def cancel(self, *, close: bool = False) -> list[_ToolOperation]:
-        callbacks: list[Callable[[], None]] = []
-        with self.condition:
-            self.paused = True
-            self.closed |= close
-            calls = [*self.pending, *self.active]
-            for call in calls:
-                call.cancel_event.set()
-                callbacks.extend(call._cancel_callbacks)
-                call._cancel_callbacks.clear()
-            self.condition.notify_all()
-        for callback in callbacks:
-            callback()
-        return calls
-
-    def wait(self, calls: list[_ToolOperation]) -> None:
-        with self.condition:
-            self.condition.wait_for(lambda: all(call.done for call in calls))
-
-    def resume(self) -> None:
-        with self.condition:
-            if self.active or self.pending:
-                raise RuntimeError("Wait for tool cleanup before resuming.")
-            if not self.closed:
-                self.paused = False
-
-
-class ToolCancelled(Exception):
-    """Raised when an environment reaches a safe cancellation boundary."""
-
-
-class ToolLimitExceeded(Exception):
-    """The task has exhausted its RPent tool-call budget."""
+def _validate_name_filter(names: Collection[str], *, param: str) -> frozenset[str]:
+    if isinstance(names, (str, bytes)):
+        raise TypeError(
+            f"{param} must be a collection of tool names, not a single {type(names).__name__}"
+        )
+    result: set[str] = set()
+    for item in names:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{param} entries must be non-empty strings, got {item!r}")
+        result.add(item)
+    return frozenset(result)
 
 
 class Toolkit:
-    """Base toolkit: registers common tools and dispatches tool calls.
+    """Composable agent tool bus supporting providers and backward-compatible subclasses.
 
-    Subclasses extend ``__init__`` (calling ``super().__init__()`` first)
-    and register additional tools with :meth:`add_tool`. Robot-specific
-    subclasses receive their env/model/etc. as constructor arguments and
-    build the underlying env Primitives in ``__init__``; the toolkit
-    base class only contributes the common file/IO tools. Override
-    :meth:`close` to release robot-side primitives / servers at the end of the run.
+    Callers can compose toolkits via :meth:`mount` (:class:`ToolProvider`), or
+    subclass ``Toolkit`` and register tools with :meth:`add_tool`. Top-level
+    assembly entrypoints (such as :func:`rpent.robots.base.get_toolkit` after
+    attaching external MCP servers) call :meth:`freeze` to lock the tool
+    manifest before rendering prompts or wrapping in :class:`CodePolicyTools`.
     """
 
     _capture_observations = True
@@ -201,23 +117,196 @@ class Toolkit:
     def __init__(
         self,
         *,
-        dashboard_events: DashboardEventSink,
+        dashboard_events: DashboardEventSink | None = None,
         state: Any = None,
         memory: "MemoryManager | None",
         action_model_available: bool = True,
+        include_common_tools: bool = True,
+        image_delivery: ImageDeliveryPolicy = "all",
+        hooks: EpisodeHooks | None = None,
     ) -> None:
         self._tools: dict[str, Tool] = {}
-        self._registered_mcp_servers: set[str] = set()
-        self._dashboard_events = dashboard_events
+        self._providers: list[ToolProvider] = []
+        self._provider_tool_names: dict[int, dict[str, str]] = {}
+        self._provider_mounted_orig_names: dict[int, set[str]] = {}
+        self._hooks = hooks
+        self._frozen = False
+        self._closing_providers = False
+        self._providers_closed = False
+        self._dashboard_events: DashboardEventSink = (
+            NullDashboardEventSink() if dashboard_events is None else dashboard_events
+        )
         self._state = state
         self._memory = memory
         self._action_model_available = action_model_available
-        self._scheduler = _Scheduler()
-        self._register_common_tools()
+        self._image_delivery: ImageDeliveryPolicy = validate_image_delivery(
+            image_delivery
+        )
+        self._scheduler = ToolScheduler()
+        if include_common_tools:
+            self._register_common_tools()
+        elif self._memory is not None:
+            self._memory.check_layout()
 
     # ------------------------------------------------------------------
-    # Registration
+    # Composition, Replacement, Freezing, and Registration
     # ------------------------------------------------------------------
+
+    @property
+    def is_frozen(self) -> bool:
+        """Whether this toolkit's tool manifest has been frozen against mutation."""
+        with self._scheduler.condition:
+            return self._frozen
+
+    @property
+    def providers(self) -> tuple[ToolProvider, ...]:
+        """Return mounted providers in registration order."""
+        with self._scheduler.condition:
+            return tuple(self._providers)
+
+    def provider_tool_names(self, provider: ToolProvider) -> tuple[str, ...]:
+        """Return currently registered tool names owned by ``provider``."""
+        with self._scheduler.condition:
+            return tuple(self._provider_tool_names.get(id(provider), ()))
+
+    def provider_mounted_names(self, provider: ToolProvider) -> frozenset[str]:
+        """Return original unprefixed tool names originally mounted from ``provider``."""
+        with self._scheduler.condition:
+            return frozenset(self._provider_mounted_orig_names.get(id(provider), ()))
+
+    def freeze(self) -> tuple[Tool, ...]:
+        """Lock the registered tool set against further edits and return the manifest."""
+        with self._scheduler.condition:
+            if self._scheduler.closed:
+                raise RuntimeError("Toolkit is closed")
+            self._frozen = True
+        return self.list_tools()
+
+    def _ensure_mutable_locked(self) -> None:
+        if self._scheduler.closed:
+            raise RuntimeError("Toolkit is closed; cannot modify registered tools")
+        if self._frozen:
+            raise RuntimeError("Toolkit is frozen; cannot modify registered tools")
+
+    def _check_casefold_collision_locked(
+        self,
+        name: str,
+        *,
+        replace: bool,
+        ignore_name: str | None = None,
+    ) -> None:
+        target_fold = name.casefold()
+        for existing in self._tools:
+            if ignore_name is not None and existing == ignore_name:
+                continue
+            if existing.casefold() == target_fold:
+                if replace and existing == name:
+                    continue
+                raise ValueError(
+                    f"Tool already registered: {name!r} (conflicts with {existing!r})"
+                )
+
+    def mount(
+        self,
+        provider: ToolProvider,
+        *,
+        prefix: str | None = None,
+        sep: str = "_",
+        include: Collection[str] | None = None,
+        exclude: Collection[str] | None = None,
+        replace: bool = False,
+    ) -> tuple[str, ...]:
+        """Atomically mount a :class:`ToolProvider` with optional prefix and filtering."""
+        provider_name = provider.name
+        if not isinstance(provider_name, str) or not provider_name.strip():
+            raise ValueError(
+                f"provider.name must be a non-empty string, got {provider_name!r}"
+            )
+        if prefix is not None and (not isinstance(prefix, str) or not prefix.strip()):
+            raise ValueError(f"prefix must be a non-empty string, got {prefix!r}")
+        if not isinstance(sep, str):
+            raise TypeError(f"sep must be a string, got {type(sep).__name__}")
+        cleaned_prefix = prefix.strip() if prefix is not None else None
+        if include is not None and exclude is not None:
+            raise ValueError("Pass either include or exclude to mount(), not both")
+        include_set = (
+            _validate_name_filter(include, param="include")
+            if include is not None
+            else None
+        )
+        exclude_set = (
+            _validate_name_filter(exclude, param="exclude")
+            if exclude is not None
+            else None
+        )
+
+        with self._scheduler.condition:
+            self._ensure_mutable_locked()
+
+        # Run discovery outside the scheduler lock so remote I/O never stalls calls.
+        declarations = tuple(provider.tools())
+        available = {decl.name for decl in declarations}
+        if include_set is not None:
+            unknown = sorted(include_set - available)
+            if unknown:
+                raise ValueError(
+                    f"Provider {provider_name!r} does not expose requested tool(s): "
+                    f"{unknown}; available: {sorted(available)}"
+                )
+            selected = [decl for decl in declarations if decl.name in include_set]
+        elif exclude_set is not None:
+            unknown = sorted(exclude_set - available)
+            if unknown:
+                raise ValueError(
+                    f"Provider {provider_name!r} does not expose excluded tool(s): "
+                    f"{unknown}; available: {sorted(available)}"
+                )
+            selected = [decl for decl in declarations if decl.name not in exclude_set]
+        else:
+            selected = list(declarations)
+
+        candidates: list[tuple[Tool, str]] = []
+        seen_fold: set[str] = set()
+        for declaration in selected:
+            if declaration._unbound_method:
+                raise TypeError(
+                    "Register an instance's tool method, not an unbound method"
+                )
+            if declaration.requires_action_model and not self._action_model_available:
+                continue
+            original_name = declaration.name
+            if cleaned_prefix is not None:
+                declaration = declaration.wrap(
+                    name=f"{cleaned_prefix}{sep}{declaration.name}"
+                )
+            folded = declaration.name.casefold()
+            if folded in seen_fold:
+                raise ValueError(
+                    f"Provider {provider_name!r} produced duplicate tool name: "
+                    f"{declaration.name!r}"
+                )
+            seen_fold.add(folded)
+            candidates.append((declaration, original_name))
+
+        with self._scheduler.condition:
+            self._ensure_mutable_locked()
+            for declaration, _ in candidates:
+                self._check_casefold_collision_locked(declaration.name, replace=replace)
+
+            provider_map = self._provider_tool_names.setdefault(id(provider), {})
+            mounted_orig = self._provider_mounted_orig_names.setdefault(
+                id(provider), set()
+            )
+            for declaration, original_name in candidates:
+                self._tools[declaration.name] = declaration
+                for other_id, other_map in self._provider_tool_names.items():
+                    if other_id != id(provider):
+                        other_map.pop(declaration.name, None)
+                provider_map[declaration.name] = original_name
+                mounted_orig.add(original_name)
+            if not any(existing is provider for existing in self._providers):
+                self._providers.append(provider)
+        return tuple(declaration.name for declaration, _ in candidates)
 
     def add_tool(self, tool: Tool, *, replace: bool = False) -> None:
         """Register a bound declaration, explicitly opting into replacement.
@@ -229,26 +318,90 @@ class Toolkit:
         """
         if tool._unbound_method:
             raise TypeError("Register an instance's tool method, not an unbound method")
-        if tool.requires_action_model and not self._action_model_available:
-            return
-        if tool.name in self._tools and not replace:
-            raise ValueError(f"Tool already registered: {tool.name}")
-        self._tools[tool.name] = tool
+        with self._scheduler.condition:
+            self._ensure_mutable_locked()
+            if tool.requires_action_model and not self._action_model_available:
+                return
+            self._check_casefold_collision_locked(tool.name, replace=replace)
+            self._tools[tool.name] = tool
+            for name_map in self._provider_tool_names.values():
+                name_map.pop(tool.name, None)
 
-    def add_tools(self, tools: Iterable[Tool]) -> None:
-        """Register declarations collected from explicitly chosen tool owners."""
-        for tool in tools:
-            self.add_tool(tool)
+    def add_tools(self, tools: Iterable[Tool], *, replace: bool = False) -> None:
+        """Atomically register declarations collected from explicitly chosen tool owners."""
+        items = tuple(tools)
+        for item in items:
+            if item._unbound_method:
+                raise TypeError(
+                    "Register an instance's tool method, not an unbound method"
+                )
+        with self._scheduler.condition:
+            self._ensure_mutable_locked()
+            candidates: list[Tool] = []
+            seen_fold: set[str] = set()
+            for item in items:
+                if item.requires_action_model and not self._action_model_available:
+                    continue
+                folded = item.name.casefold()
+                if folded in seen_fold:
+                    raise ValueError(f"Duplicate tool name in add_tools: {item.name!r}")
+                self._check_casefold_collision_locked(item.name, replace=replace)
+                seen_fold.add(folded)
+                candidates.append(item)
+            for item in candidates:
+                self._tools[item.name] = item
+                for name_map in self._provider_tool_names.values():
+                    name_map.pop(item.name, None)
+
+    def remove_tool(self, name: str, *, missing_ok: bool = False) -> Tool | None:
+        """Remove a registered tool by name and return it (or ``None`` if ``missing_ok``)."""
+        with self._scheduler.condition:
+            self._ensure_mutable_locked()
+            removed = self._tools.pop(name, None)
+            if removed is not None:
+                for name_map in self._provider_tool_names.values():
+                    name_map.pop(name, None)
+        if removed is None and not missing_ok:
+            raise KeyError(f"Tool not registered: {name!r}")
+        return removed
+
+    def replace_tool(self, old_name: str, new_tool: Tool) -> None:
+        """Replace ``old_name`` in place with ``new_tool`` (allowing a different name)."""
+        if new_tool._unbound_method:
+            raise TypeError("Register an instance's tool method, not an unbound method")
+        with self._scheduler.condition:
+            self._ensure_mutable_locked()
+            if new_tool.requires_action_model and not self._action_model_available:
+                raise ValueError(
+                    f"Cannot replace {old_name!r} with {new_tool.name!r}: "
+                    "tool requires an active action model"
+                )
+            if old_name not in self._tools:
+                raise KeyError(f"Tool not registered: {old_name!r}")
+            self._check_casefold_collision_locked(
+                new_tool.name, replace=False, ignore_name=old_name
+            )
+            rebuilt: dict[str, Tool] = {}
+            for existing_name, existing_tool in self._tools.items():
+                if existing_name == old_name:
+                    rebuilt[new_tool.name] = new_tool
+                else:
+                    rebuilt[existing_name] = existing_tool
+            self._tools = rebuilt
+            for name_map in self._provider_tool_names.values():
+                name_map.pop(old_name, None)
+                name_map.pop(new_tool.name, None)
 
     def add_mcp_servers(
         self,
         servers: Sequence["McpServerSpec"],
     ) -> tuple[str, ...]:
-        """Register tools from external MCP servers onto this toolkit.
+        """Register tools from unattached external MCP servers onto this toolkit.
 
-        Servers already registered explicitly via :meth:`add_mcp_tools` are
-        skipped so a robot can customize specific servers without duplicating
-        them when ``get_toolkit`` attaches remaining ``RunConfig.mcp_servers``.
+        Servers already registered explicitly via :meth:`add_mcp_tools` or a
+        mounted :class:`~rpent.tools.mcp_tools.McpToolProvider` are skipped so
+        a robot can customize specific servers without duplicating them when
+        ``get_toolkit`` attaches remaining ``RunConfig.mcp_servers``.
 
         Args:
             servers: Validated MCP server specs, usually ``RunConfig.mcp_servers``.
@@ -270,8 +423,8 @@ class Toolkit:
         """Register selected external MCP tools explicitly in robot code.
 
         Each registered tool is named ``<server>__<tool>`` and exposed through
-        every online planner. Servers listed in ``tools`` are marked registered
-        so automatic server attachment skips them.
+        every online planner. Servers listed in ``tools`` are recorded as
+        attached so automatic server attachment skips them.
 
         Args:
             servers: Candidate specs, usually ``RunConfig.mcp_servers``.
@@ -294,24 +447,16 @@ class Toolkit:
     def _register_common_tools(self) -> None:
         from rpent.tools.common import CommonTools
 
-        common = CommonTools(memory=self._memory)
-        if self._memory is None:
-            self.add_tool(common.finish)
-            return
-
-        self._memory.check_layout()
-        for declaration in iter_tools(common):
-            if declaration.name in {"read_text_file", "list_dir"}:
-                declaration = replace(
-                    declaration,
-                    description=declaration.description
-                    + self._memory.file_tool_description,
-                )
-            self.add_tool(declaration)
+        self.mount(CommonTools(memory=self._memory))
 
     # ------------------------------------------------------------------
-    # Planner-facing API
+    # Image delivery & state properties
     # ------------------------------------------------------------------
+
+    @property
+    def image_delivery(self) -> ImageDeliveryPolicy:
+        """Return the configured observation image delivery policy."""
+        return self._image_delivery
 
     @property
     def memory(self) -> "MemoryManager | None":
@@ -330,20 +475,73 @@ class Toolkit:
         """Return the run's artifact and step store, or None when absent."""
         return self._state
 
+    # ------------------------------------------------------------------
+    # Planner-facing API
+    # ------------------------------------------------------------------
+
     def list_tools(self) -> tuple[Tool, ...]:
-        """Return the native declarations with run-specific descriptions resolved."""
+        """Return the native declarations with templated descriptions resolved."""
+        with self._scheduler.condition:
+            tools = tuple(self._tools.values())
         return tuple(
-            replace(tool, description=substitute(tool.description))
-            for tool in self._tools.values()
+            tool.wrap(description=substitute(tool.description))
+            if "{{" in tool.description
+            else tool
+            for tool in tools
         )
 
     def get_tool(self, name: str) -> Tool | None:
         """Return the registered declaration for ``name``, if any."""
-        return self._tools.get(name)
+        with self._scheduler.condition:
+            return self._tools.get(name)
+
+    @property
+    def parallel_readonly_tools(self) -> tuple[str, ...]:
+        """Return tool names explicitly opted into parallel read-only batching."""
+        with self._scheduler.condition:
+            return tuple(
+                tool.name for tool in self._tools.values() if tool.parallel_batchable
+            )
+
+    @property
+    def argument_hints(self) -> Mapping[str, str]:
+        """Return optional per-tool retry hints appended to validation errors."""
+        return {}
+
+    @contextmanager
+    def _override_image_delivery(self, policy: ImageDeliveryPolicy) -> Iterator[None]:
+        """Temporarily override this toolkit's image delivery policy during wrapper delegation."""
+        validated = validate_image_delivery(policy)
+        token = _image_delivery_override_var.set(validated)
+        try:
+            yield
+        finally:
+            _image_delivery_override_var.reset(token)
+
+    def initial_observation(self) -> ToolResult | None:
+        """Return an optional step-0 observation captured before the first turn."""
+        if self._hooks is None:
+            return None
+        result = self._hooks.initial_observation()
+        if result is None:
+            return None
+        override_policy = _image_delivery_override_var.get()
+        effective_policy = (
+            self._image_delivery if override_policy is None else override_policy
+        )
+        if result.images:
+            result = self._apply_image_delivery(result, policy=effective_policy)
+        return self._validate_json_result(result)
+
+    def episode_status(self) -> Mapping[str, Any] | None:
+        """Return optional structured native episode status and fault metadata."""
+        if self._hooks is not None:
+            return self._hooks.episode_status()
+        return None
 
     def set_tool_budget(self, limit: int | None) -> None:
         """Start a task's budget, or clear its limit with None after cleanup."""
-        if limit is not None and limit < 1:
+        if limit is not None and (type(limit) is not int or limit < 1):
             raise ValueError("max_turns must be positive")
         with self._scheduler.condition:
             if self._scheduler.active or self._scheduler.pending:
@@ -377,11 +575,19 @@ class Toolkit:
 
     @contextmanager
     def tool_operation(
-        self, *, readonly: bool, count_tool_call: bool = True
+        self,
+        *,
+        readonly: bool,
+        exclusive: bool | None = None,
+        lock_group: str | None = "robot",
+        count_tool_call: bool = True,
     ) -> Iterator[None]:
         """Schedule an adapter-owned tool under the same budget and cancellation."""
         operation = self._scheduler.acquire(
-            readonly=readonly, count_tool_call=count_tool_call
+            readonly=readonly,
+            exclusive=exclusive,
+            lock_group=lock_group,
+            count_tool_call=count_tool_call,
         )
         token = _current_operation.set(operation)
         try:
@@ -390,86 +596,313 @@ class Toolkit:
             _current_operation.reset(token)
             self._scheduler.release(operation)
 
-    def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
-        """Validate one call, execute it, and capture state for advancing tools."""
-        from rpent.tools.common import _WriteAccessDenied
+    @contextmanager
+    def readonly_batch_operation(
+        self, count: int, *, lock_group: str | None = "robot"
+    ) -> Iterator[int]:
+        """Atomically admit up to ``count`` read-only calls under one shared lease.
 
-        tool = self._tools.get(name)
-        if tool is None:
-            return ToolResult(data={"error": f"unknown tool: {name}"})
+        Yields the number of admitted calls charged to the tool-call budget.
+        When ``count == 0`` or the budget is already exhausted, yields ``0``
+        without acquiring a scheduler lease or setting
+        :func:`current_tool_operation`; callers must not run tool work in that
+        case. Raises :class:`ToolCancelled` when ``count > 0`` and the toolkit
+        is paused, closed, or cancelled while waiting.
+        """
+        operation, admitted = self._scheduler.acquire_readonly_batch(
+            count, lock_group=lock_group
+        )
+        if operation is None:
+            yield 0
+            return
+        token = _current_operation.set(operation)
         try:
-            parameters = tool.args_schema.model_validate(input_dict, strict=True)
-        except ValidationError as exc:
-            return ToolResult(
-                data={
-                    "error": f"bad arguments for {name}",
-                    "errors": exc.errors(
-                        include_url=False,
-                        include_context=False,
-                        include_input=False,
-                    ),
-                }
-            )
-        kwargs = {
-            field: getattr(parameters, field) for field in type(parameters).model_fields
-        }
-        # A registered remote tool's schema may admit properties this model does
-        # not declare (``extra="allow"``); forward them so the call carries
-        # every argument the server accepted. Local schemas forbid extras.
-        kwargs.update(parameters.model_extra or {})
+            yield admitted
+        finally:
+            _current_operation.reset(token)
+            self._scheduler.release(operation)
 
+    def _invoke_handler(
+        self,
+        tool: Tool,
+        name: str,
+        input_dict: dict[str, Any],
+        kwargs: dict[str, Any],
+        *,
+        capture: Any = None,
+    ) -> tuple[ToolResult, bool]:
+        handler_started = False
+        uncertain_on_error = tool.may_have_side_effects_on_error
         try:
-            operation = self._scheduler.acquire(readonly=tool.readonly)
-        except ToolLimitExceeded as exc:
-            return ToolResult(data={"error": str(exc), "code": "tool_limit"})
-        except ToolCancelled as exc:
-            return ToolResult(
-                data={"error": str(exc), "code": "tool_cancelled", "interrupted": True}
-            )
-
-        try:
-            started = time.perf_counter()
-            capture = current_tool_call.get()
-            token = _current_operation.set(operation)
+            self.raise_if_cancelled()
+            if capture is not None:
+                capture.start(action_source=tool.action_source)
+            handler_started = True
+            native = tool(**kwargs)
+        except ToolRefusedError as exc:
             handler_started = False
-            uncertain_on_error = (
-                not tool.readonly
-                if tool.uncertain_on_error is None
-                else tool.uncertain_on_error
+            native = ToolResult(data={"error": str(exc)})
+        except TypeError as exc:
+            native = ToolResult(
+                data={
+                    "error": f"bad arguments for {name}: {exc}",
+                    "got": dict(input_dict),
+                },
+                execution_uncertain=handler_started and uncertain_on_error,
             )
-            try:
-                self.raise_if_cancelled()
-                if capture is not None:
-                    capture.start(action_source=tool.action_source)
-                handler_started = True
-                native = tool(**kwargs)
-            except _WriteAccessDenied as exc:
-                native = ToolResult(data={"error": str(exc)})
-            except TypeError as exc:
-                native = ToolResult(
+        except ToolCancelled as exc:
+            native = ToolResult(
+                data={
+                    "error": str(exc),
+                    "code": "tool_cancelled",
+                    "interrupted": True,
+                },
+                execution_uncertain=handler_started and uncertain_on_error,
+            )
+        except Exception as exc:
+            logger.exception("Tool %s failed", name)
+            native = ToolResult(
+                data={"error": str(exc), "traceback": traceback.format_exc()},
+                execution_uncertain=handler_started and uncertain_on_error,
+            )
+        return native, handler_started
+
+    @staticmethod
+    def _validate_json_result(
+        native: ToolResult, *, action_contract: str | None = None
+    ) -> ToolResult:
+        try:
+            json.dumps(native.to_dict(), allow_nan=False, default=str)
+        except (TypeError, ValueError) as exc:
+            err_data: dict[str, Any] = {
+                "error": f"Tool result serialization failed: {exc}",
+                "code": "tool_result_serialization_failed",
+            }
+            if action_contract is not None:
+                err_data["action_contract"] = action_contract
+            return ToolResult(
+                data=err_data,
+                images=native.images,
+                image_metadata=native.image_metadata,
+                execution_uncertain=native.execution_uncertain,
+                _recorded_step=native._recorded_step,
+            )
+        return native
+
+    def execute_readonly_batch(
+        self, calls: Sequence[tuple[str, dict[str, Any]]]
+    ) -> list[ToolResult]:
+        """Validate and execute read-only calls atomically under one shared lease per lock group.
+
+        Mounted :class:`BatchScopeProvider` instances (for example,
+        ``PerceptionToolProvider`` coalescing multiple text ``segment`` queries
+        on one frame) automatically wrap admitted calls in their batch scope.
+        Subclasses that customize batch execution can also use
+        :meth:`readonly_batch_operation`.
+        """
+        return self._execute_readonly_batch(calls, apply_image_delivery=True)
+
+    def _execute_readonly_batch(
+        self,
+        calls: Sequence[tuple[str, dict[str, Any]]],
+        *,
+        apply_image_delivery: bool = True,
+    ) -> list[ToolResult]:
+        override_policy = _image_delivery_override_var.get()
+        effective_policy = (
+            self._image_delivery if override_policy is None else override_policy
+        )
+        if not calls:
+            return []
+        results: list[ToolResult | None] = [None] * len(calls)
+        valid_calls: list[tuple[int, Tool, str, dict[str, Any], dict[str, Any]]] = []
+        with self._scheduler.condition:
+            tools_snapshot = dict(self._tools)
+            batch_providers = [
+                (provider, dict(self._provider_tool_names.get(id(provider), {})))
+                for provider in self._providers
+                if isinstance(provider, BatchScopeProvider)
+            ]
+        for index, (name, input_dict) in enumerate(calls):
+            tool = tools_snapshot.get(name)
+            if tool is None:
+                results[index] = ToolResult(data={"error": f"unknown tool: {name}"})
+                continue
+            if not tool.parallel_batchable:
+                results[index] = ToolResult(
                     data={
-                        "error": f"bad arguments for {name}: {exc}",
-                        "got": input_dict,
-                    },
-                    execution_uncertain=handler_started and uncertain_on_error,
+                        "error": (
+                            f"tool {name!r} is not marked parallel_batchable=True "
+                            "and cannot run in a readonly batch"
+                        )
+                    }
                 )
-            except ToolCancelled as exc:
-                native = ToolResult(
-                    data={
+                continue
+            try:
+                kwargs = tool.validated_kwargs(input_dict)
+            except ToolValidationError as exc:
+                err_result = exc.to_result()
+                if tool.action_contract is not None:
+                    err_result.data.setdefault("action_contract", tool.action_contract)
+                results[index] = err_result
+                continue
+            valid_calls.append((index, tool, name, input_dict, kwargs))
+
+        if not valid_calls:
+            return [result for result in results if result is not None]
+
+        try:
+            for lock_group, run_iter in groupby(
+                valid_calls, key=lambda entry: entry[1].lock_group
+            ):
+                group_calls = list(run_iter)
+                with self.readonly_batch_operation(
+                    len(group_calls), lock_group=lock_group
+                ) as admitted:
+                    admitted_calls = group_calls[:admitted]
+                    try:
+                        with ExitStack() as stack:
+                            for provider, name_map in batch_providers:
+                                provider_calls = [
+                                    (name_map[name], kwargs)
+                                    for _, _, name, _, kwargs in admitted_calls
+                                    if name in name_map
+                                ]
+                                if provider_calls:
+                                    stack.enter_context(
+                                        provider.readonly_batch_scope(provider_calls)
+                                    )
+                            for (
+                                index,
+                                tool,
+                                name,
+                                input_dict,
+                                kwargs,
+                            ) in admitted_calls:
+                                native, _ = self._invoke_handler(
+                                    tool, name, input_dict, kwargs
+                                )
+                                if tool.action_contract is not None:
+                                    native.data.setdefault(
+                                        "action_contract", tool.action_contract
+                                    )
+                                if apply_image_delivery and native.images:
+                                    native = self._apply_image_delivery(
+                                        native, policy=effective_policy
+                                    )
+                                results[index] = self._validate_json_result(
+                                    native, action_contract=tool.action_contract
+                                )
+                    except ToolCancelled:
+                        raise
+                    except Exception as exc:
+                        logger.exception("Batch scope provider failed")
+                        tb = traceback.format_exc()
+                        for index, tool, *_ in admitted_calls:
+                            if results[index] is None:
+                                err_data: dict[str, Any] = {
+                                    "error": str(exc),
+                                    "traceback": tb,
+                                }
+                                if tool.action_contract is not None:
+                                    err_data["action_contract"] = tool.action_contract
+                                results[index] = ToolResult(data=err_data)
+                    for index, tool, *_ in group_calls[admitted:]:
+                        limit_data: dict[str, Any] = {
+                            "error": "RPent tool-call budget exhausted.",
+                            "code": "tool_limit",
+                        }
+                        if tool.action_contract is not None:
+                            limit_data["action_contract"] = tool.action_contract
+                        results[index] = ToolResult(data=limit_data)
+        except ToolCancelled as exc:
+            for index, tool, *_ in valid_calls:
+                if results[index] is None:
+                    cancel_data: dict[str, Any] = {
                         "error": str(exc),
                         "code": "tool_cancelled",
                         "interrupted": True,
-                    },
-                    execution_uncertain=handler_started and uncertain_on_error,
-                )
-            except Exception as exc:
-                logger.exception("Tool %s failed", name)
-                native = ToolResult(
-                    data={"error": str(exc), "traceback": traceback.format_exc()},
-                    execution_uncertain=handler_started and uncertain_on_error,
-                )
-            finally:
-                _current_operation.reset(token)
+                    }
+                    if tool.action_contract is not None:
+                        cancel_data["action_contract"] = tool.action_contract
+                    results[index] = ToolResult(data=cancel_data)
+        return [result for result in results if result is not None]
+
+    def _apply_image_delivery(
+        self,
+        result: ToolResult,
+        *,
+        policy: ImageDeliveryPolicy,
+    ) -> ToolResult:
+        if not result.images or policy == "all":
+            return result
+        pairs = list(result.iter_images())
+        metadata = [meta for _, meta in pairs]
+        kept_indices = _delivered_indices(metadata, policy)
+        data = reconcile_selected_image_data(result.data, metadata, kept_indices)
+        return ToolResult.from_images(
+            data=data,
+            images=(pairs[idx] for idx in kept_indices),
+            execution_uncertain=result.execution_uncertain,
+            recorded_step=result.recorded_step,
+        )
+
+    def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
+        """Validate one call, execute it, and capture state when configured."""
+        return self._execute_tool(name, input_dict, count_tool_call=True)
+
+    def _execute_tool(
+        self,
+        name: str,
+        input_dict: dict[str, Any],
+        *,
+        count_tool_call: bool = True,
+        apply_image_delivery: bool = True,
+    ) -> ToolResult:
+        override_policy = _image_delivery_override_var.get()
+        effective_policy = (
+            self._image_delivery if override_policy is None else override_policy
+        )
+        tool = self.get_tool(name)
+        if tool is None:
+            return ToolResult(data={"error": f"unknown tool: {name}"})
+        try:
+            kwargs = tool.validated_kwargs(input_dict)
+        except ToolValidationError as exc:
+            err_result = exc.to_result()
+            if tool.action_contract is not None:
+                err_result.data.setdefault("action_contract", tool.action_contract)
+            return err_result
+
+        try:
+            operation = self._scheduler.acquire(
+                readonly=tool.readonly,
+                exclusive=tool.exclusive,
+                lock_group=tool.lock_group,
+                count_tool_call=count_tool_call,
+            )
+        except ToolLimitExceeded as exc:
+            limit_data: dict[str, Any] = {"error": str(exc), "code": "tool_limit"}
+            if tool.action_contract is not None:
+                limit_data["action_contract"] = tool.action_contract
+            return ToolResult(data=limit_data)
+        except ToolCancelled as exc:
+            cancel_data: dict[str, Any] = {
+                "error": str(exc),
+                "code": "tool_cancelled",
+                "interrupted": True,
+            }
+            if tool.action_contract is not None:
+                cancel_data["action_contract"] = tool.action_contract
+            return ToolResult(data=cancel_data)
+
+        token = _current_operation.set(operation)
+        try:
+            started = time.perf_counter()
+            capture = current_tool_call.get()
+            native, handler_started = self._invoke_handler(
+                tool, name, input_dict, kwargs, capture=capture
+            )
 
             if capture is not None and capture.started:
                 capture.result(
@@ -481,7 +914,8 @@ class Toolkit:
                     )
                 )
 
-            if not tool.readonly and handler_started and self._capture_observations:
+            obs_mode = tool.observation_mode
+            if obs_mode != "none" and handler_started and self._capture_observations:
                 elapsed_s = round(time.perf_counter() - started, 2)
                 result_dict = native.to_dict()
                 command = {"action": name, **input_dict}
@@ -492,6 +926,18 @@ class Toolkit:
                         result=result_dict,
                         elapsed_s=elapsed_s,
                     )
+                except ToolCancelled as exc:
+                    native.data["error"] = str(exc)
+                    native.data["code"] = "tool_cancelled"
+                    native.data["interrupted"] = True
+                    native.execution_uncertain = (
+                        native.execution_uncertain
+                        or tool.may_have_side_effects_on_error
+                    )
+                    if apply_image_delivery and native.images:
+                        native = self._apply_image_delivery(
+                            native, policy=effective_policy
+                        )
                 except Exception as exc:
                     logger.exception("State capture failed after %s", name)
                     native.data["state_capture_error"] = str(exc)
@@ -501,35 +947,91 @@ class Toolkit:
                         )
                     native.data.setdefault("traceback", traceback.format_exc())
                     native.execution_uncertain = True
+                    if apply_image_delivery and native.images:
+                        native = self._apply_image_delivery(
+                            native, policy=effective_policy
+                        )
                 else:
-                    record = self._state.latest_record()
+                    record = (
+                        self._state.latest_record() if self._state is not None else None
+                    )
+                    delivery_policy: ImageDeliveryPolicy = (
+                        "none"
+                        if effective_policy == "none"
+                        else ("all" if obs_mode == "full" else effective_policy)
+                    )
+                    native_pairs = list(native.iter_images())
+                    observed_pairs = list(observed.iter_images())
+                    combined_pairs = native_pairs + observed_pairs
+                    if (
+                        apply_image_delivery
+                        and delivery_policy != "all"
+                        and combined_pairs
+                    ):
+                        combined_meta = [meta for _, meta in combined_pairs]
+                        kept_indices = _delivered_indices(
+                            combined_meta, delivery_policy
+                        )
+                        split = len(native_pairs)
+                        kept_native = [idx for idx in kept_indices if idx < split]
+                        kept_observed = [
+                            idx - split for idx in kept_indices if idx >= split
+                        ]
+                        native_data = (
+                            reconcile_selected_image_data(
+                                native.data,
+                                combined_meta[:split],
+                                kept_native,
+                            )
+                            if native_pairs
+                            else dict(native.data)
+                        )
+                        observed_data = (
+                            reconcile_selected_image_data(
+                                observed.data,
+                                combined_meta[split:],
+                                kept_observed,
+                            )
+                            if observed_pairs
+                            else dict(observed.data)
+                        )
+                        final_images = [combined_pairs[idx] for idx in kept_indices]
+                    else:
+                        native_data = dict(native.data)
+                        observed_data = dict(observed.data)
+                        final_images = combined_pairs
+
                     if native.is_error:
-                        for key, value in native.data.items():
-                            observed.data.setdefault(key, value)
-                        observed.data["error"] = native.data["error"]
-                    elif tool.preserve_result and native.data:
-                        observed.data.setdefault("tool_result", native.data)
-                    native = ToolResult(
-                        data=observed.data,
-                        images=native.images + observed.images,
+                        for key, value in native_data.items():
+                            observed_data.setdefault(key, value)
+                        observed_data["error"] = native_data["error"]
+                    elif tool.preserve_result and native_data:
+                        observed_data.setdefault("tool_result", native_data)
+                    if tool.action_contract is not None:
+                        observed_data.setdefault(
+                            "action_contract", tool.action_contract
+                        )
+                    native = ToolResult.from_images(
+                        data=observed_data,
+                        images=final_images,
                         execution_uncertain=(
                             native.execution_uncertain or observed.execution_uncertain
                         ),
+                        recorded_step=observed.recorded_step,
                     )
                 if record is not None:
                     self._publish_step(record)
+            else:
+                if tool.action_contract is not None:
+                    native.data.setdefault("action_contract", tool.action_contract)
+                if apply_image_delivery and native.images:
+                    native = self._apply_image_delivery(native, policy=effective_policy)
+            if tool.action_contract is not None:
+                native.data.setdefault("action_contract", tool.action_contract)
 
-            try:
-                json.dumps(native.to_dict(), allow_nan=False, default=str)
-            except (TypeError, ValueError) as exc:
-                native = ToolResult(
-                    data={
-                        "error": f"Tool result serialization failed: {exc}",
-                        "code": "tool_result_serialization_failed",
-                    },
-                    images=native.images,
-                    execution_uncertain=native.execution_uncertain,
-                )
+            native = self._validate_json_result(
+                native, action_contract=tool.action_contract
+            )
             if capture is not None:
                 interrupted = native.data.get("interrupted") is True
                 timed_out = native.data.get("timed_out") is True
@@ -553,40 +1055,212 @@ class Toolkit:
                 )
             return native
         finally:
+            _current_operation.reset(token)
             self._scheduler.release(operation)
+
+    def observation_tool(self) -> str | None:
+        """Select a readonly reader, skipping recorded views on an empty trace."""
+        for name in ("observe", "view_env_state"):
+            declaration = self.get_tool(name)
+            if declaration is None or not declaration.readonly:
+                continue
+            if (
+                name == "view_env_state"
+                and self._state is not None
+                and self._state.latest_record() is None
+            ):
+                return None
+            return name
+        return None
+
+    def _read_observation_tool(self) -> tuple[str, ToolResult] | None:
+        name = self.observation_tool()
+        return (
+            (
+                name,
+                self._execute_tool(
+                    name,
+                    {},
+                    count_tool_call=False,
+                    apply_image_delivery=False,
+                ),
+            )
+            if name
+            else None
+        )
+
+    def read_observation(
+        self,
+        *,
+        max_images: int = MAX_IMAGES,
+        max_total_image_bytes: int = MAX_IMAGE_BYTES,
+    ) -> tuple[str, ToolResult] | None:
+        """Read the preferred observation or recover its recorded artifacts without acting."""
+        observation = self._read_observation_tool()
+        record = self._state.latest_record() if self._state is not None else None
+        delivery_policy = self._image_delivery
+        if observation is not None:
+            name, result = observation
+            if (
+                name == "view_env_state"
+                and record is None
+                and result.data.get("code") == "no_observation"
+            ):
+                return None
+            if (
+                name == "observe"
+                or not result.is_error
+                or record is None
+                or result.data.get("code") in ("tool_cancelled", "cancelled")
+            ):
+                if not result.images:
+                    return observation
+                declaration = self.get_tool(name)
+                fallback_step = (
+                    record.step_idx
+                    if name == "view_env_state" and record is not None
+                    else None
+                )
+                preserved_step = result.recorded_step
+                if preserved_step is None:
+                    preserved_step = fallback_step
+                pairs = list(result.iter_images(fallback_step=fallback_step))
+                metadata = [meta for _, meta in pairs]
+                effective_policy: ImageDeliveryPolicy = (
+                    "none"
+                    if delivery_policy == "none"
+                    else (
+                        "all"
+                        if (
+                            name == "observe"
+                            or (
+                                declaration is not None
+                                and declaration.observation_mode == "full"
+                            )
+                        )
+                        else delivery_policy
+                    )
+                )
+                policy_indices = _delivered_indices(metadata, effective_policy)
+                policy_pairs = [pairs[idx] for idx in policy_indices]
+                selected_rel = _select_image_indices(
+                    policy_pairs,
+                    max_images=max_images,
+                    max_total_image_bytes=max_total_image_bytes,
+                )
+                kept_indices = [policy_indices[rel] for rel in selected_rel]
+                data = reconcile_selected_image_data(
+                    result.data, metadata, kept_indices
+                )
+                return name, ToolResult.from_images(
+                    data,
+                    (pairs[idx] for idx in kept_indices),
+                    execution_uncertain=result.execution_uncertain,
+                    recorded_step=preserved_step,
+                )
+        if record is None:
+            return None
+        artifact_pairs = list(self._artifact_images(record))
+        artifact_meta = [meta for _, meta in artifact_pairs]
+        policy_indices = _delivered_indices(artifact_meta, delivery_policy)
+        policy_pairs = [artifact_pairs[idx] for idx in policy_indices]
+        selected_rel = _select_image_indices(
+            policy_pairs,
+            max_images=max_images,
+            max_total_image_bytes=max_total_image_bytes,
+        )
+        kept_indices = [policy_indices[rel] for rel in selected_rel]
+        return "artifacts", ToolResult.from_images(
+            record.to_blob(),
+            (artifact_pairs[idx] for idx in kept_indices),
+            execution_uncertain=observation is not None
+            and observation[1].execution_uncertain,
+            recorded_step=record.step_idx,
+        )
+
+    def _artifact_images(
+        self, record: StepRecord
+    ) -> Iterator[tuple[bytes, CameraMetadata]]:
+        for name in sorted(record.artifacts):
+            path = Path(name)
+            if path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                continue
+            try:
+                raw = self.state.load_bytes(name, step=record.step_idx)
+            except OSError:
+                continue
+            yield recorded_image(raw, record, path.stem, name)
 
     def refresh_observation(self) -> ToolResult:
         """Capture and publish a fresh observation without executing an action.
 
-        Capture runs exclusively. A paused or closed toolkit raises ToolCancelled.
+        Capture runs exclusively on ``lock_group="robot"`` without charging the
+        tool-call budget. A paused or closed toolkit raises :class:`ToolCancelled`.
         If the refresh is cancelled during capture, a completed step is published
-        before ToolCancelled reaches the caller. Only the caller owning
+        before :class:`ToolCancelled` reaches the caller. Only the caller owning
         cancellation may resume calls.
 
         Returns:
-            The fresh native observation, including its images.
+            The fresh native observation, including its delivered images.
         """
-        operation = self._scheduler.acquire(readonly=False, count_tool_call=False)
+        operation = self._scheduler.acquire(
+            readonly=False,
+            exclusive=True,
+            lock_group="robot",
+            count_tool_call=False,
+        )
+        token = _current_operation.set(operation)
         try:
             self.raise_if_cancelled()
-            previous = self.state.latest_record()
+            previous = self._state.latest_record() if self._state is not None else None
             observed = self.get_env_state(
                 command={"action": "refresh_observation"},
                 result={},
                 elapsed_s=0,
             )
-            record = self.state.latest_record()
+            record = self._state.latest_record() if self._state is not None else None
             if record is not None and (
                 previous is None or record.step_idx != previous.step_idx
             ):
                 self._publish_step(record)
             self.raise_if_cancelled()
-            return observed
+            if observed.images:
+                observed = self._apply_image_delivery(
+                    observed, policy=self._image_delivery
+                )
+            return self._validate_json_result(observed)
         finally:
+            _current_operation.reset(token)
+            self._scheduler.release(operation)
+
+    def capture_initial_state(self) -> ToolResult:
+        """Capture and publish the step-0 observation right after toolkit assembly."""
+        operation = self._scheduler.acquire(
+            readonly=False,
+            exclusive=True,
+            lock_group="robot",
+            count_tool_call=False,
+        )
+        token = _current_operation.set(operation)
+        try:
+            self.raise_if_cancelled()
+            previous = self._state.latest_record() if self._state is not None else None
+            observed = self.get_env_state(command={}, result={}, elapsed_s=0.0)
+            record = self._state.latest_record() if self._state is not None else None
+            if record is not None and (
+                previous is None or record.step_idx != previous.step_idx
+            ):
+                self._publish_step(record)
+            if observed.images:
+                observed = self._apply_image_delivery(
+                    observed, policy=self._image_delivery
+                )
+            return self._validate_json_result(observed)
+        finally:
+            _current_operation.reset(token)
             self._scheduler.release(operation)
 
     def _publish_step(self, record: StepRecord) -> None:
-        """Publish one recorded environment step to the dashboard sink."""
         self._dashboard_events.emit(
             StepRecordEvent(
                 record=record,
@@ -602,10 +1276,14 @@ class Toolkit:
         elapsed_s: float,
     ) -> ToolResult:
         """Capture and return the observation produced by a stateful tool."""
+        if self._hooks is not None:
+            return self._hooks.capture(
+                command=command, result=result, elapsed_s=elapsed_s
+            )
         raise NotImplementedError
 
     # ------------------------------------------------------------------
-    # Server lifecycle hooks (overridden by robot toolkits)
+    # Server lifecycle hooks (providers + backward-compatible subclasses)
     # ------------------------------------------------------------------
 
     def cancel_active_and_wait(self) -> None:
@@ -618,14 +1296,56 @@ class Toolkit:
 
     def raise_if_cancelled(self) -> None:
         """Raise at an environment-defined safe cancellation boundary."""
+        current = _current_operation.get()
+        if current is not None and current.cancel_event.is_set():
+            raise ToolCancelled("tool operation interrupted")
         with self._scheduler.condition:
-            if any(call.cancel_event.is_set() for call in self._scheduler.active):
+            if (
+                self._scheduler.paused
+                or self._scheduler.closed
+                or any(call.cancel_event.is_set() for call in self._scheduler.active)
+            ):
                 raise ToolCancelled("tool operation interrupted")
 
+    def _close_providers(self) -> None:
+        """Close all mounted providers in reverse order, safe against concurrency and BaseException."""
+        with self._scheduler.condition:
+            while self._closing_providers:
+                self._scheduler.condition.wait()
+            if self._providers_closed:
+                return
+            self._closing_providers = True
+
+        try:
+            while True:
+                with self._scheduler.condition:
+                    if not self._providers:
+                        self._provider_tool_names.clear()
+                        self._provider_mounted_orig_names.clear()
+                        self._providers_closed = True
+                        break
+                    provider = self._providers.pop()
+                    self._provider_tool_names.pop(id(provider), None)
+                    self._provider_mounted_orig_names.pop(id(provider), None)
+                try:
+                    provider.close()
+                except Exception:
+                    logger.warning(
+                        "Provider %s close() failed", provider.name, exc_info=True
+                    )
+        finally:
+            with self._scheduler.condition:
+                self._closing_providers = False
+                self._scheduler.condition.notify_all()
+
     def close(self) -> None:
-        """Close admission and drain calls before subclasses release resources."""
-        self._scheduler.cancel(close=True)
-        self.cancel_active_and_wait()
+        """Idempotently drain active calls, honor subclass cancel hooks, and close providers."""
+        calls = self._scheduler.cancel(close=True)
+        try:
+            self.cancel_active_and_wait()
+        finally:
+            self._scheduler.wait(calls)
+            self._close_providers()
 
     def exploration_continuation(self, *, explicit: bool = False) -> str | None:
         """Return a rule-checked continuation at an idle planner boundary."""
@@ -636,8 +1356,11 @@ class Toolkit:
 
         Ground truth for the session loop: an agent may call ``finish`` with
         ``status="success"`` on a cell it did not actually finish, so the
-        handoff decision reads the environment, not the agent.
+        handoff decision reads the environment (or ``EpisodeHooks.solved()``),
+        not the agent.
         """
+        if self._hooks is not None:
+            return bool(self._hooks.solved())
         raise NotImplementedError
 
     def evaluation_metrics(self, *, success: bool | None) -> dict[str, Any]:

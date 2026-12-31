@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import socket
 import threading
@@ -33,6 +34,7 @@ import uvicorn
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from PIL import Image
 from pydantic_ai.messages import BinaryContent
 
 from rpent.dashboard.events import NullDashboardEventSink
@@ -40,16 +42,17 @@ from rpent.memory.manager import MemoryManager
 from rpent.planner.api_loop import _HarnessToolkit
 from rpent.planner.claude_code import _build_rpent_server
 from rpent.planner.gemini_cli import _write_settings as write_gemini_settings
-from rpent.planner.utils.http_mcp_server import HttpMcpServer
+from rpent.planner.utils.http_mcp_server import HttpMcpServer, mcp_result
 from rpent.robots.base import get_toolkit
 from rpent.robots.robot_spec import RunConfig
-from rpent.session import EnvState
+from rpent.session import EnvState, StepRecord
 from rpent.tools.base import MAX_TOOL_TEXT_BYTES, ToolResult, tool
 from rpent.tools.mcp_tools import (
     call_timeout_s,
     list_remote_tools,
     mcp_tool_name,
 )
+from rpent.tools.media import recorded_image
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import init_output_dir
 from rpent.utils.mcp_servers import McpServerSpec
@@ -193,6 +196,62 @@ class _RecordingToolkit(Toolkit):
             {"command": command, "result": result, "elapsed_s": elapsed_s}
         )
         return ToolResult(data={"step": len(self.env_state_calls), "arm": "idle"})
+
+
+def _camera_bytes(fmt: str) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (7, 3)).save(buffer, format=fmt)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["jpeg", "gif", "webp"])
+def test_recorded_camera_uses_encoded_dimensions(fmt: str) -> None:
+    raw = _camera_bytes(fmt)
+    record = StepRecord(step_idx=4, state={})
+    image, meta = recorded_image(raw, record, "wrist", f"wrist.{fmt}")
+    assert image is raw
+    assert (meta.camera, meta.step, meta.image_shape) == ("wrist", 4, (3, 7))
+    assert meta.media_type == f"image/{fmt}"
+
+
+def test_mcp_forwards_supported_images_in_order(tmp_path: Path) -> None:
+    frames = [
+        _camera_bytes("jpeg"),
+        _PNG_BYTES,
+        _camera_bytes("webp"),
+        _camera_bytes("gif"),
+    ]
+    response = types.CallToolResult(**mcp_result(ToolResult(images=frames)))
+    response.content.insert(
+        2,
+        types.ImageContent(
+            type="image",
+            mimeType="image/jpeg",
+            data=base64.b64encode(_PNG_BYTES).decode(),
+        ),
+    )
+    tool = types.Tool(name="cameras", inputSchema={"type": "object"})
+
+    async def handle(
+        name: str, arguments: dict[str, Any], headers: dict[str, str]
+    ) -> types.CallToolResult:
+        return response
+
+    with _running_mcp_server([tool], handle) as (url, _):
+        toolkit = _RecordingToolkit(tmp_path)
+        toolkit.add_mcp_servers((McpServerSpec(name="views", url=url),))
+        result = toolkit.execute_tool("views__cameras", {})
+
+    assert result.images == frames
+    assert [(m.media_type, m.image_shape) for _, m in result.iter_images()] == [
+        ("image/jpeg", (3, 7)),
+        ("image/png", (1, 1)),
+        ("image/webp", (3, 7)),
+        ("image/gif", (3, 7)),
+    ]
+    (rejected,) = result.data["content"]
+    assert rejected["mimeType"] == "image/jpeg"
+    assert "data" not in rejected
 
 
 def test_default_zero_code_registration_returns_remote_payload_directly(
@@ -519,14 +578,22 @@ def test_external_mcp_tools_work_across_all_online_planner_adapters(
 
         # 2. Claude Code SDK bridge exposes the prefixed tool on server "rpent".
         captured_sdk_tools: dict[str, Any] = {}
+        captured_sdk_annotations: dict[str, Any] = {}
 
         class _FakeSdk:
             @staticmethod
-            def tool(name: str, description: str, schema: dict[str, Any]):
+            def tool(
+                name: str,
+                description: str,
+                schema: dict[str, Any],
+                *,
+                annotations: Any = None,
+            ):
                 del description, schema
 
                 def decorate(fn):
                     captured_sdk_tools[name] = fn
+                    captured_sdk_annotations[name] = annotations
                     return fn
 
                 return decorate
@@ -537,8 +604,10 @@ def test_external_mcp_tools_work_across_all_online_planner_adapters(
 
         _build_rpent_server(_FakeSdk(), toolkit=toolkit)
         assert tool_name in captured_sdk_tools
+        assert captured_sdk_annotations[tool_name] is not None
+        assert captured_sdk_annotations[tool_name].openWorldHint is True
         claude_res = asyncio.run(captured_sdk_tools[tool_name]({}))
-        assert not claude_res.get("isError")
+        assert not claude_res.get("is_error")
         assert "remote:read_meter" in claude_res["content"][0]["text"]
 
         # 3. Codex & Gemini CLI share HttpMcpServer; Gemini settings allowlist it.
@@ -664,7 +733,7 @@ def test_timeout_pagination_reserved_fields_and_payload_bounds(
         assert registered == ("paged__page_one", "paged__page_two", "paged__hang")
 
         # Reserved pydantic field names and nullable types forward intact;
-        # non-PNG image blocks keep metadata without raw base64 payload.
+        # invalid JPEG blocks keep metadata without raw base64 payload.
         res1 = toolkit.execute_tool(
             "paged__page_one",
             {"model_dump": "ok", "_private": 7, "nullable": None},

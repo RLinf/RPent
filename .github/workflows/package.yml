@@ -22,6 +22,15 @@ jobs:
           # MANIFEST.in and is installed from the source scope below.
           RPENT_WHEEL_SCOPE: core
         run: uv build
+      - name: Check cli package build and install
+        run: |
+          uv build cli
+          UV_TOOL_DIR="$RUNNER_TEMP/uv-tools" UV_TOOL_BIN_DIR="$RUNNER_TEMP/uv-bin" \
+            uv tool install ./cli
+          "$RUNNER_TEMP/uv-bin/rpent" --version >/dev/null
+          "$RUNNER_TEMP/uv-bin/rpent" --help >/dev/null
+          "$RUNNER_TEMP/uv-bin/rpent" list >/dev/null
+          (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/uv-bin/rpent" --root "$GITHUB_WORKSPACE" list >/dev/null)
       - name: Install the wheel into a fresh environment
         run: |
           uv venv --python 3.11 .venv-wheel

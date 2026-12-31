@@ -1,14 +1,54 @@
 命令行参考
 ==========
 
-使用 ``rpent --robot <name> --help`` 查看所选环境的完整参数。共享参数由 RPent 提供，任务选择、资源路径和服务参数由各环境补充。
+用 ``rpent`` 管理环境、运行任务与维护本地数据。运行 ``rpent --help`` 查看全部子命令，运行 ``rpent run --robot <名称> --help`` 查看所选环境的完整任务参数。
 
 .. code-block:: bash
 
    rpent --help
-   rpent --robot libero --help
-   rpent --robot robocasa --help
-   rpent --robot robotwin --help
+   rpent run --robot libero --help
+
+子命令
+------
+
+``rpent`` 将环境管理（``install``、``list``、``check``、``doctor``）、任务运行（``run``）和常用工具（``check-llm``、``memory``、``flywheel``）统一在同一入口下。
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - 命令
+     - 用途
+   * - ``rpent install``
+     - 安装机器人、仿真环境、模型、工具或基础环境（见 :doc:`../get_started/installation`）。
+   * - ``rpent list`` / ``rpent check``
+     - 列出可用组件，或校验组件清单与依赖解析。
+   * - ``rpent doctor``
+     - 检查已安装虚拟环境的依赖与清单一致性。
+   * - ``rpent run``
+     - 运行机器人任务或 Dashboard（替代已弃用的 ``rpent --robot <名称> ...`` 简写）。
+   * - ``rpent check-llm``
+     - 检查规划器 LLM 连通性与凭据（见 :doc:`configure_planner`）。
+   * - ``rpent memory``
+     - 校验、合并或重建本地任务记忆索引（见 :doc:`memory`）。
+   * - ``rpent flywheel``
+     - 导出采集轨迹用于 VLA 或 VLM 训练（见 :doc:`flywheel`）。
+
+.. dropdown:: 环境选择与 ``--venv``
+
+   ``rpent`` 按以下优先级选择目标虚拟环境：
+
+   1. 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory`` 或 ``rpent flywheel`` 之后的显式 ``--venv <目录>`` 参数。
+   2. 当前已激活的虚拟环境（``VIRTUAL_ENV``）。
+   3. 仓库 ``.rpent/venvs/`` 下匹配的默认环境：``rpent run --robot <名称>`` 匹配 ``robot-<名称>``\ （或唯一包含该机器人的组合环境），``rpent flywheel`` 匹配 ``tool-flywheel``，``rpent check-llm`` 选用包含规划器依赖的环境，``rpent memory`` 选用任一已安装的默认环境。
+
+   ``rpent doctor --robot <名称>`` 始终直接检查 ``robot-<名称>`` 对应的默认环境，不受当前已激活虚拟环境影响。若多个组合默认环境同时包含同一组件，请传入 ``--venv <目录>`` 指定目标环境。
+
+   .. code-block:: bash
+
+      rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
+      rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
+      rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
 
 常用参数
 ------------
@@ -24,7 +64,7 @@
      - 说明
    * - ``--robot``
      - ``—``
-     - 选择已发现的机器人或仿真环境。
+     - 指定要运行的机器人或仿真环境。
    * - ``--planner``
      - ``api``
      - 可选 ``api``、``claude_code``、``codex``、``gemini_cli``、``opencode`` 或 ``flash``。见 :doc:`configure_planner`。
@@ -213,7 +253,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - ``CODEX_API_KEY``
      - ``CODEX_BASE_URL``
 
-模型选择、地址优先级和本地服务示例见 :doc:`configure_planner`。环境安装与诊断使用 ``rpent-install``\ （首次在源码目录中运行使用 ``./rpent-install.sh``，见 :doc:`../get_started/installation`）；连接检查使用 ``rpent-check-llm``；记忆管理使用 ``rpent-memory``，操作方法见 :doc:`memory`。
+模型选择、地址优先级和本地服务示例见 :doc:`configure_planner`。
 
 模型与资源路径由各环境读取，例如 LIBERO 的 ``PI05_CHECKPOINT_PATH``、``SAM3_CHECKPOINT_PATH``，RoboCasa365 的 ``ROBOCASA_ASSETS_PATH``，以及 RoboTwin 的 ``ROBOTWIN_ASSETS_PATH``、``LINGBOT_MODEL_PATH``。
 

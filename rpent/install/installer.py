@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,13 @@ from pathlib import Path
 from typing import Any
 
 from rpent.install.errors import InstallError
-from rpent.install.manifest import Catalog, Component, discover
+from rpent.install.manifest import (
+    Catalog,
+    Component,
+    discover,
+    format_install_command,
+)
+from rpent.install.mirrors import apply_mirror_env
 from rpent.install.resolve import (
     Resolution,
     choose_python,
@@ -347,7 +354,7 @@ def _prepare_destination(
             shown += f", and {len(foreign) - 5} more"
         raise InstallError(
             f"{destination} already contains packages ({shown}) but has no "
-            f"{FINGERPRINT_NAME} (either it was created outside rpent-install or "
+            f"{FINGERPRINT_NAME} (either it was created outside `rpent install` or "
             "a previous install was interrupted); choose a different `--venv`, "
             "pass `--force` to replace it, or use `uv pip install -e .` if "
             "adding RPent to an externally managed environment"
@@ -383,10 +390,14 @@ def probe_command(
     return [str(python), "-I", "-c", "\n".join(lines) + "\n"]
 
 
-def repair_command(resolution: Resolution, *, force: bool = False) -> str:
+def repair_command(
+    resolution: Resolution,
+    *,
+    venv: Path | None = None,
+    force: bool = False,
+) -> str:
     """Return the command that reinstalls ``resolution``."""
-    command = f"rpent-install install {' '.join(resolution.targets)}"
-    return f"{command} --force" if force else command
+    return format_install_command(resolution.targets, venv=venv, force=force)
 
 
 def install(
@@ -399,6 +410,7 @@ def install(
     force: bool = False,
     index_url: str | None = None,
     torch_backend: str | None = None,
+    use_mirror: bool = False,
     probe: bool = True,
     verbose: bool = True,
 ) -> dict[str, Any]:
@@ -433,10 +445,14 @@ def install(
         planner_dependencies=planner,
     )
     uv = find_uv()
-    replaced = _prepare_destination(destination, resolution, force=force)
-    cmd_env = dict(os.environ)
+    cmd_env = apply_mirror_env(
+        os.environ,
+        use_mirror=use_mirror,
+        index_url=index_url or resolution.index_url,
+    )
     if torch_backend:
         cmd_env["UV_TORCH_BACKEND"] = torch_backend
+    replaced = _prepare_destination(destination, resolution, force=force)
 
     created = False
     try:
@@ -562,6 +578,7 @@ def install(
         )
         fingerprint = {
             "targets": list(resolution.targets),
+            "uses_planner": resolution.uses_planner,
             "python": _python_version(python),
             "platform": runtime_platform(),
             "components": {
@@ -589,6 +606,17 @@ def install(
     if replaced is not None:
         shutil.rmtree(replaced, ignore_errors=True)
     if verbose:
+        external = sorted(
+            name
+            for name, comp in resolution.components.items()
+            if comp.external_runtime
+        )
+        if external:
+            joined = ", ".join(external)
+            print(
+                f"note: {joined} install(s) the RPent RPC adapter only; "
+                "run the model runtime/server in its own environment"
+            )
         print(f"installation fingerprint: {written}")
     return fingerprint
 
@@ -619,7 +647,7 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
             Check(
                 FAIL,
                 f"{venv} has no {FINGERPRINT_NAME}; install it with "
-                f"`rpent-install install <components> --venv {venv}`",
+                f"`rpent install --robot <name> --venv {shlex.quote(str(venv))}`",
             )
         ]
     targets = fingerprint.get("targets")
@@ -656,7 +684,7 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
             Check(
                 FAIL,
                 f"fingerprint in {venv} has an invalid components record; rerun "
-                f"`{repair_command(resolution, force=True)} --venv {venv}`",
+                f"`{repair_command(resolution, venv=venv, force=True)}`",
             )
         )
     elif recorded != closure(resolution.components):
@@ -664,7 +692,7 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
             Check(
                 FAIL,
                 "environment holds a different component set; rerun "
-                f"`{repair_command(resolution, force=True)} --venv {venv}`",
+                f"`{repair_command(resolution, venv=venv, force=True)}`",
             )
         )
     elif fingerprint.get("requirements_sha256") != expected_inputs:
@@ -672,7 +700,7 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
             Check(
                 FAIL,
                 "environment is out of date with manifests or overrides; rerun "
-                f"`{repair_command(resolution)} --venv {venv}`",
+                f"`{repair_command(resolution, venv=venv)}`",
             )
         )
     else:
@@ -699,7 +727,7 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
                 FAIL,
                 f"installed for {recorded_platform}, but this machine is "
                 f"{current_platform}; rerun "
-                f"`{repair_command(resolution, force=True)} --venv {venv}`",
+                f"`{repair_command(resolution, venv=venv, force=True)}`",
             )
         )
     else:
@@ -719,8 +747,8 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
                 Check(
                     WARN,
                     "installed packages differ from recorded freeze (e.g. overlaid "
-                    f"packages); rerun `{repair_command(resolution, force=True)} "
-                    f"--venv {venv}` to reset",
+                    f"packages); rerun `{repair_command(resolution, venv=venv, force=True)}` "
+                    "to reset",
                 )
             )
         else:

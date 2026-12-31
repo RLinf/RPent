@@ -33,7 +33,7 @@ import numpy as np
 import pytest
 
 from components.models.sam3.client import Sam3Result
-from robots.libero import robot_spec, toolkit
+from robots.libero import robot_spec, toolkit, tools
 from robots.libero.observations import LiberoGeometryObservations
 from robots.libero.tools import LiberoPrimitives
 from rpent.dashboard.events import NullDashboardEventSink
@@ -301,11 +301,17 @@ def test_generic_localization_is_registered_with_libero_observations(
         )
     expected_view = toolkit.libero_tools.view_env_state(step, state=tk.state)
     assert tk.execute_tool("view_env_state", {"step": step}) == expected_view
+    policy, calibrated, rgb_only = expected_view.image_metadata
+    assert policy.role == "policy" and policy.world_artifact is None
+    assert calibrated.world_artifact == "agentview_world_high.npz"
+    assert rgb_only.role == "rgb_only" and rgb_only.world_artifact is None
     after_action = tk.get_env_state(
         command={"action": "release"}, result={}, elapsed_s=0.5
     )
     assert after_action == ToolResult(
-        data={**expected_view.data, "agent_elapsed_s": 0.5}, images=expected_view.images
+        data={**expected_view.data, "agent_elapsed_s": 0.5},
+        images=expected_view.images,
+        image_metadata=expected_view.image_metadata,
     )
 
     selected = tk.execute_tool(
@@ -521,12 +527,19 @@ def test_toolkit_modes_construct_with_fake_primitives(
 
     assert _tool_names(evaluation) == EVALUATION_TOOLS
     assert _tool_names(exploration) == EVALUATION_TOOLS | {"reset"}
-    assert _readonly_names(evaluation) == COMMON_TOOLS | {
+    assert _readonly_names(evaluation) == (
+        COMMON_TOOLS - {"write_text_file", "finish"}
+    ) | {
         "view_env_state",
         "view_camera_meta",
         "back_project",
         "segment",
     }
+    write_decl = evaluation.get_tool("write_text_file")
+    assert write_decl is not None
+    assert write_decl.readonly is False
+    assert write_decl.lock_group == "workspace"
+    assert write_decl.observation_mode == "none"
     assert _readonly_names(exploration) == _readonly_names(evaluation)
     assert len(dumped) == 2
     assert all(
@@ -649,3 +662,39 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
     result = robot_toolkit.execute_tool("segment", {"prompt": "next"})
     assert result.data["segment_artifact"] == f"segment_{calls + 1:02d}.json"
     assert state.load(result.data["segment_artifact"], step=0)["prompt"] == "next"
+
+
+def test_back_project_uses_matching_recorded_resolution(tmp_path):
+    from rpent.tools.perception import back_project
+
+    state = EnvState(tmp_path)
+    with state.record_step(state={}):
+        for suffix, scale in (("", 1), ("_high", 2)):
+            shape = (2 * scale, 3 * scale, 3)
+            state.save(f"wrist{suffix}.png", np.zeros(shape, np.uint8))
+            state.save(f"wrist_world{suffix}.npz", np.full(shape, float(scale)))
+        state.save(
+            "wrist_metadata.json",
+            {
+                "width": 3,
+                "height": 2,
+                "intrinsic_K": np.eye(3).tolist(),
+                "extrinsic_cam2world": np.eye(4).tolist(),
+            },
+        )
+    provider = LiberoGeometryObservations(state)
+    for scale in (1, 2):
+        result = back_project(
+            camera="wrist",
+            step=0,
+            observations=provider,
+            selection={"image_shape": [2 * scale, 3 * scale], "points_rc": [[1, 2]]},
+        )
+        assert result.data["samples_xyz"] == [[scale] * 3]
+
+
+def test_world_projection_preserves_unmasked_depth_and_camera_axes():
+    meta = {"intrinsic_K": np.eye(3), "extrinsic_cam2world": np.eye(4)}
+    world = tools._world_from_depth(np.array([[0, -1, 2]]), meta)
+    assert world.dtype == np.float64
+    np.testing.assert_array_equal(world, [[[0, 0, 0], [-1, 0, -1], [4, 0, 2]]])

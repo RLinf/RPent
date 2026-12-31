@@ -345,19 +345,96 @@ class RoboTwinAgentEnv(RoboTwinEnv):
             qpos_high.extend([np.inf] * (len(targets) - 1) + [1.0])
             ee_low.extend([-np.inf] * len(pose) + [0.0])
             ee_high.extend([np.inf] * len(pose) + [1.0])
+        left_joints = len(joint_targets[0]) - 1
+        right_joints = len(joint_targets[1]) - 1
+        left_pose_dim = len(poses[0])
+        right_pose_dim = len(poses[1])
+        qpos_segments = [
+            {
+                "name": "left_arm",
+                "kind": "joints",
+                "start": 0,
+                "end": left_joints,
+                "control_mode": "target",
+                "units": "rad",
+            },
+            {
+                "name": "left_gripper",
+                "kind": "gripper",
+                "start": left_joints,
+                "end": left_joints + 1,
+                "open": 1,
+                "close": 0,
+            },
+            {
+                "name": "right_arm",
+                "kind": "joints",
+                "start": left_joints + 1,
+                "end": left_joints + 1 + right_joints,
+                "control_mode": "target",
+                "units": "rad",
+            },
+            {
+                "name": "right_gripper",
+                "kind": "gripper",
+                "start": left_joints + 1 + right_joints,
+                "end": left_joints + right_joints + 2,
+                "open": 1,
+                "close": 0,
+            },
+        ]
+        ee_segments = [
+            {
+                "name": "left_ee",
+                "kind": "pose",
+                "start": 0,
+                "end": left_pose_dim,
+                "axes": ["x", "y", "z", "qw", "qx", "qy", "qz"],
+                "frame": "world",
+                "control_mode": "absolute",
+                "rotation": "quaternion_wxyz",
+                "units": {"position": "m"},
+            },
+            {
+                "name": "left_gripper",
+                "kind": "gripper",
+                "start": left_pose_dim,
+                "end": left_pose_dim + 1,
+                "open": 1,
+                "close": 0,
+            },
+            {
+                "name": "right_ee",
+                "kind": "pose",
+                "start": left_pose_dim + 1,
+                "end": left_pose_dim + 1 + right_pose_dim,
+                "axes": ["x", "y", "z", "qw", "qx", "qy", "qz"],
+                "frame": "world",
+                "control_mode": "absolute",
+                "rotation": "quaternion_wxyz",
+                "units": {"position": "m"},
+            },
+            {
+                "name": "right_gripper",
+                "kind": "gripper",
+                "start": left_pose_dim + 1 + right_pose_dim,
+                "end": left_pose_dim + right_pose_dim + 2,
+                "open": 1,
+                "close": 0,
+            },
+        ]
         return {
             "qpos": box_action_spec(
                 qpos_low,
                 qpos_high,
-                "Native waypoint: left joint targets (radians), left gripper, "
-                "right joint targets (radians), right gripper. Grippers: 0 closed, 1 open. "
-                f"Joint counts: {[len(target) - 1 for target in joint_targets]}.",
+                controller="joint_waypoint",
+                segments=qpos_segments,
             ),
             "ee": box_action_spec(
                 ee_low,
                 ee_high,
-                "Native waypoint: left absolute world xyz (metres), quaternion wxyz, gripper, "
-                "then the same for right. Grippers: 0 closed, 1 open.",
+                controller="ee_waypoint",
+                segments=ee_segments,
             ),
         }
 

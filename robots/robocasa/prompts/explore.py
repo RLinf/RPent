@@ -38,7 +38,7 @@ remain."""
 
 SUCCESS = (
     evaluate_parts.SUCCESS_SIGNAL
-    + " On native `state.success == true`, write the solved audit to "
+    + " On native `success == true` (`robocasa_terminated == true`), write the solved audit to "
     "`{{output_dir}}/{{recipe_tag}}.json` and task-family or global memory "
     "proposals under `{{memory_inbox}}/` before calling `finish`. If the episode "
     "ends unsolved while attempts remain, record the handoff note, `reset`, and retry."
@@ -54,7 +54,7 @@ PROPOSAL = explore.proposal_frontmatter(
 
 USER_MODE = (
     "Exploration mode (`{{explore_attempts_per_session}}` attempts): record "
-    "handoff notes before `reset`, and on `state.success == true` write inbox "
+    "handoff notes before `reset`, and on `success == true` write inbox "
     "memory proposals before calling `finish`."
 )
 

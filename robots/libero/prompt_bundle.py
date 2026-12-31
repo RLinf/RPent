@@ -43,8 +43,11 @@ def system_prompt(
 
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Return operating guidance for Python cells."""
+    values = variables or {}
     return code_parts.system_prompt(
-        policy_kind=(variables or {}).get("policy_kind", "vla")
+        policy_kind=values.get("policy_kind", "vla"),
+        generic_tools=bool(values.get("generic_tools", False)),
+        geometry=bool(values.get("geometry", False)),
     )
 
 

@@ -295,7 +295,20 @@ def test_robolab_pi05_encoder_preserves_droid_contract():
 class _FakeEnv:
     action_specs = {
         "default": box_action_spec(
-            np.full(8, -10), np.full(8, 10), "DROID joint positions"
+            np.full(8, -10),
+            np.full(8, 10),
+            controller="joint_position",
+            segments=[
+                {
+                    "name": "arm",
+                    "kind": "joints",
+                    "start": 0,
+                    "end": 7,
+                    "control_mode": "position",
+                    "units": "rad",
+                },
+                {"name": "gripper", "kind": "gripper", "start": 7, "end": 8},
+            ],
         )
     }
 

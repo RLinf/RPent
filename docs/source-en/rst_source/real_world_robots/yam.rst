@@ -38,13 +38,14 @@ first, then install the YAM environment on each machine as described below:
 
 **Control machine installation**
 
-Create ``.venv-yam-real`` with the ``robot-yam`` component, then add RLinf, the
+Create ``.venv-yam-real`` with ``--robot yam``, then add RLinf, the
 i2rt SDK and the required build dependencies:
 
 .. code-block:: bash
 
    cd /path/to/RPent
-   ./rpent-install.sh install robot-yam --venv .venv-yam-real
+   uv tool install ./cli
+   rpent install --robot yam --venv .venv-yam-real
    source .venv-yam-real/bin/activate
    uv pip install --torch-backend cpu \
      --build-constraints /path/to/RLinf/requirements/embodied/envs/yam-build-constraints.txt \

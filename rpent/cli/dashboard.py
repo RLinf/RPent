@@ -49,7 +49,7 @@ from rpent.planner.base import (
 )
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import get_toolkit
-from rpent.robots.runtime import select_runtime_components
+from rpent.robots.runtime import close_runtime_clients, select_runtime_components
 from rpent.session.planner_capture import (
     end_planner_task,
     start_planner_task,
@@ -242,6 +242,7 @@ def _run_dashboard_task(
     stop_info: dict | None = None
     stop_reason: str | None = None
     task_daemons: list[ProcessDaemon] = []
+    task_runtime_kwargs: dict[str, Any] = {}
     recipe_path = ""
     started = time.time()
     solved = False
@@ -511,6 +512,8 @@ def _run_dashboard_task(
             logger.info("recipe: %s", recipe_path)
         elif task_args.policy_mode == "tools":
             logger.info("recipe: not written (cell unsolved)")
+        for err in close_runtime_clients(task_runtime_kwargs):
+            record_failure(RuntimeError(err), cleanup=True)
         for daemon in reversed(task_daemons):
             try:
                 daemon.stop()

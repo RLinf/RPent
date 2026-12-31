@@ -29,7 +29,7 @@ Check the supported models, planners, tasks, and hardware requirements before in
 
    .. grid-item-card:: Planners
 
-      ``api``, ``claude_code``, ``codex``, ``gemini_cli``
+      ``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``
 
    .. grid-item-card:: Tasks
 
@@ -76,11 +76,11 @@ The table distinguishes planner tools, action-model inputs, and the environment'
 Installation and Resources
 --------------------------
 
-Install the ``robot-<name>`` component into an isolated virtual environment:
+Install the ``rpent`` launcher once with ``uv tool install ./cli`` if needed (see :doc:`../get_started/installation`), then install an isolated virtual environment with ``--robot <name>``:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-<name> --venv .venv-<name>
+   rpent install --robot <name> --venv .venv-<name>
    source .venv-<name>/bin/activate
 
 Download the required simulator assets and action-model weights:

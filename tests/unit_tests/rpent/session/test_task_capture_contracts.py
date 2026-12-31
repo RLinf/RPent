@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import replace
 from typing import Annotated, Literal
 
 import pytest
@@ -78,10 +77,8 @@ def test_task_start_saves_prompts_and_tools_without_mutating_sources(
     assert "tools" not in config
     assert "system_prompt" not in config
     assert "{{output_dir}}" in move.input_schema["properties"]["row"]["description"]
-    toolkit.add_tool(
-        replace(move, description="Changed after task start"), replace=True
-    )
-    move._input_schema["properties"]["row"]["minimum"] = 99
+    toolkit.add_tool(move.wrap(description="Changed after task start"), replace=True)
+    move.spec._input_schema["properties"]["row"]["minimum"] = 99
     config["arguments"]["robot_name"] = "changed"
 
     state.end_task(status="completed", stop_reason="model_output")

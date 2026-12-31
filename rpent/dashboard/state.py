@@ -378,6 +378,9 @@ class DashboardState:
         try:
             result = toolkit.execute_tool(name, arguments)
             raw = result.to_dict()
+            tool_result = raw.get("tool_result")
+            if isinstance(tool_result, dict):
+                raw = {**tool_result, **raw}
             log = raw.get("log")
             if isinstance(log, dict) and isinstance(log.get("result"), dict):
                 # Stateful tools wrap the primitive result in the observation log.
@@ -387,6 +390,10 @@ class DashboardState:
                 for k in (
                     "success",
                     "completed",
+                    "reached",
+                    "status",
+                    "distance_m",
+                    "steps",
                     "executed_steps",
                     "executed_actions",
                     "stop_reason",

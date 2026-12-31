@@ -16,13 +16,13 @@ worker.
 Install
 -------
 
-Install ``robot-franka`` into its own environment from the RPent repository root:
+Install the Franka environment with ``--robot franka`` from the RPent repository root:
 
 .. code-block:: bash
 
-   git clone https://github.com/RLinf/RPent.git
-   cd RPent
-   ./rpent-install.sh install robot-franka --venv .venv-franka-real
+   git clone https://github.com/RLinf/RPent rpent && cd rpent
+   uv tool install ./cli
+   rpent install --robot franka --venv .venv-franka-real
    source .venv-franka-real/bin/activate
 
 It includes RLinf, ``rpent-openpi``, and the Franka camera, gripper, and
@@ -140,7 +140,7 @@ Tools and Artifacts
 -------------------
 
 The extension exposes ``view_env_state``, ``view_camera_meta``, ``move_delta``,
-``rotate_delta``, ``open_gripper``, ``close_gripper``, and ``vla_grasp``.
+``rotate_delta``, ``set_gripper``, and ``vla_grasp``.
 Mutating tools capture robot state, wrist and external RGB images, optional
 aligned depth arrays, and camera metadata in ``states.json`` and the per-step
 image and depth files.
@@ -150,7 +150,7 @@ image and depth files.
 Franka Flash plans (task cards)
 --------------------------------
 
-Single and dual Franka support ``--planner flash`` using a reviewed version-1
+Single and dual Franka support ``--planner flash`` using a reviewed
 JSON plan. A plan records primitive order and motion intent; Molmo selects a
 pixel in a fresh camera image for each translation. Existing calibrated depth
 projection converts it into robot coordinates. No planning model is called.
@@ -211,7 +211,8 @@ frame. A successful RPC does not certify task success: the final operator
 verdict determines the result. ``flash_outcome.json`` and
 ``flash_recipe.jsonl`` record the outcome and issued actions.
 
-Only reviewed v1 plans are supported. Experimental supervised v2 plans,
+Single-arm Franka generates v2 plans and dual Franka generates v1 plans.
+Regenerate single-arm v1 plans with translations. Experimental supervised replay,
 stage splicing, reference-image selection and historical-point reuse are not
 part of this interface. These commands require robot-specific installation and
 operator validation; offline unit tests do not establish real-robot success.

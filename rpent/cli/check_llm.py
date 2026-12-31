@@ -47,7 +47,7 @@ def _parser() -> argparse.ArgumentParser:
         f"{planner}: {seconds}s" for planner, seconds in DEFAULT_TIMEOUT_S.items()
     )
     parser = argparse.ArgumentParser(
-        prog="rpent-check-llm",
+        prog="rpent check-llm",
         description=(
             "Check that the configured LLM backend answers a minimal request."
         ),
@@ -136,8 +136,9 @@ def _remediation(result: LlmCheckResult) -> str:
             "id, your quota, and any rate limit."
         ),
         STATUS_SDK_ERROR: (
-            "The backend failed before a reply arrived. Check that its dependency "
-            "is installed and its configuration is valid."
+            "The backend failed before a reply arrived. Install an RPent "
+            "environment (`rpent install --robot <name>`), pass `--venv <dir>`, "
+            "or check that its dependency and configuration are valid."
         ),
     }
     return hints.get(result.status, "")

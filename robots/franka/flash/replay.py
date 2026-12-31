@@ -196,7 +196,7 @@ def replay(
     grounding_agent: Any = None,
 ) -> dict:
     """Replay validated primitives and record the operator outcome."""
-    validate_card(card)
+    card = validate_card(card)
     events = []
     outcome = {
         "card": card["task"],

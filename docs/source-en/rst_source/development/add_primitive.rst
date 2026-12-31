@@ -67,14 +67,21 @@ tools in the robot's ``Toolkit`` subclass:
            self._primitives = MyRobotPrimitives(env)
            self.add_tools(iter_tools(self._primitives))
 
-Type annotations and the docstring define the model-facing schema. Toolkit
-validates arguments and captures state through ``get_env_state`` after execution.
-Use ``@tool(readonly=True)`` for readers such as ``view_env_state`` and
-``back_project``. For module-level tools, exclude internal resources with
-``@tool(exclude=("state",))`` and bind them with ``Tool.with_handler``.
-All online planners use the registered declarations. If your robot uses
-``move_to`` or RGB-D perception, see :ref:`reuse-shared-primitives` below
-before writing custom implementations.
+``@tool`` derives the model-facing schema from type annotations, Pydantic
+``Field`` constraints, and Google-style docstrings. ``Toolkit`` validates
+arguments before dispatch and captures state with ``get_env_state`` afterward
+(see :doc:`interfaces` for ``ToolSpec`` and ``Toolkit`` contracts). Common
+options:
+
+- ``@tool(readonly=True)``: mark readers such as ``view_env_state`` and
+  ``back_project`` so they can run concurrently and skip ``get_env_state``.
+- ``@tool(exclude=("state",))`` with ``Tool.with_handler(...)``: hide internal
+  resources on module-level tools and bind them at registration.
+- ``Tool.wrap()``: customize a tool's description, schema, scheduling flag,
+  or argument/result transforms without editing its underlying handler.
+
+If your robot uses ``move_to`` or RGB-D perception, check
+:ref:`reuse-shared-primitives` before writing custom implementations.
 
 .. _add-primitive-model-based:
 
@@ -97,9 +104,11 @@ action handler raises or if ``get_env_state`` raises after the action.
 - If your backend returns without confirming whether an action ran, return
   ``ToolResult(data={"error": "No gripper acknowledgement"}, execution_uncertain=True)``.
   The caller can then check the gripper before retrying.
-- If a readonly tool writes to a file, a failed write can leave the file
-  partially updated. Use ``@tool(readonly=True, uncertain_on_error=True)``
-  for tools like ``write_text_file``.
+- If a tool writes to a file without moving the robot, a failed write can leave
+  the file partially updated. Use
+  ``@tool(readonly=False, lock_group="workspace", observation_mode="none", uncertain_on_error=True)``
+  for tools like ``write_text_file`` so writes serialize on the workspace lock,
+  skip robot observation capture, and still flag ``execution_uncertain=True`` on error.
 
 Observe the Environment Between Calls
 -------------------------------------
@@ -152,17 +161,24 @@ Design Principles for a New Primitive
 
 - **Tools describe intent, not motion.** A good tool name is
   ``pi0_pick``, not ``execute_action_chunk_of_length_20``.
-- **Stateful tools capture state before returning to the planner.** Toolkit
-  calls ``get_env_state`` after the handler while retaining exclusive execution.
-  ``readonly`` tools skip this capture and may run alongside other readonly tools.
+- **Stateful tools capture state before returning.** Keep the default
+  ``get_env_state`` capture on state-changing tools; mark read-only inspection
+  tools ``readonly=True``.
 - **Keep result data small.** Tool return values are fed back to the LLM
   as text. Save larger observations through ``EnvState.save``; ``EnvState``
   automatically records each logical base name in its owned
   ``StepRecord.artifacts`` set. Expose images through ``view_env_state`` and
   geometry through environment tools rather than returning raw paths.
-- **Guardrails belong in env_server**, not in the toolkit. The LLM
-  can and will call any tool with any arguments; workspace bounds
-  and safety clamps must be enforced on the server side.
+- **Keep camera labels with their images.** After loading each image, call
+  ``rpent.tools.media.recorded_image`` with the bytes, step record,
+  camera name and artifact name. Supply ``world`` only for a map from the
+  same camera, step and resolution. Pass the returned pairs of image bytes
+  and camera metadata to ``ToolResult.from_images`` in display order.
+  Specify image dimensions as [height, width].
+  Index the world map by [row, column].
+- **Enforce guardrails on the server.** The LLM can call any tool with any
+  arguments; enforce workspace bounds and safety clamps in ``env_server``, not
+  in the toolkit.
 
 .. _reuse-shared-primitives:
 
@@ -172,13 +188,14 @@ Reuse Shared Controllers and Toolkits
 RPent provides reusable motion controllers and perception tools that platforms
 can wire directly into their toolkit.
 
-Shared ``move_to`` Controllers
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Shared Motion Controllers
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 If your ``move_to`` primitive uses closed-loop Cartesian servoing or
-joint-space motion planning, reuse the controllers in ``rpent/tools/move_to/``
-instead of reimplementing target validation and convergence checks. See
-:ref:`add-robot-move-to` for the callback contract and examples.
+joint-space motion planning, or your gripper tool uses closed-loop opening
+control, reuse the controllers in ``rpent/tools/motion/`` instead of
+reimplementing target validation and convergence checks. See
+:ref:`add-robot-move-to` for the callback contracts and examples.
 
 .. _rgbd-robot-integration:
 
@@ -186,15 +203,20 @@ Register the RGB-D Perception Toolkit
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 To expose the shared RGB-D tools (:doc:`../toolkits/rgbd`) on a simulator or
-real robot, first declare ``tool-rgbd`` under ``requires`` in your robot's
-``component.toml``. Next, implement ``get_observation(camera=..., step=...)`` on
-the platform's observation adapter to return a
-``components.tools.rgbd.observation.GeometryObservation`` with the RGB image and
-3D data for that camera and step. The adapter can supply an aligned world XYZ
-map in meters, or an aligned optical-axis depth map in meters together with the
-camera intrinsics and the camera-to-world transform (for wrist cameras, use the
-arm's capture-time pose). See ``robots/libero/observations.py`` and
-``robots/libero/toolkit.py`` for a complete reference implementation.
+real robot, supply an ``ObservationProvider`` (using
+``rpent.tools.robot.DiskSnapshotStore`` / ``InMemoryObservationStore``, or a
+custom class implementing ``get_observation(camera=..., step=...)`` returning a
+``rpent.tools.robot.CalibratedFrame``) with the RGB image and 3D data for that
+camera and step. It can supply an aligned world XYZ map in meters, or an
+aligned optical-axis depth map in meters together with the camera intrinsics
+and the camera-to-world transform (for wrist cameras, use the arm's
+capture-time pose). Pass ``camera_axes="opengl"`` for OpenGL/MuJoCo camera
+poses (+Y up, -Z forward). Depth-backed observations project only queried pixels
+for ``back_project`` and ``segment`` and compute the full ``world_xyz`` map on
+demand. If you also enable the optional ``geometry`` sub-agent, declare
+``tool-geometry`` under ``requires`` in your robot's ``component.toml``. See
+``robots/libero/observations.py``, ``robots/metaworld/geometry.py``, and
+``robots/libero/toolkit.py`` for reference implementations.
 
 To filter ``back_project`` samples by height, supply the world up direction
 (``up_direction``). When ``geometry`` measures the object described in ``query``,
@@ -202,32 +224,38 @@ supply both ``up_direction`` and ``camera_to_world``. For multi-camera setups,
 implement ``additional_observations(primary)`` to return other views from the
 same step in the same world frame.
 
-Register the tools in your ``Toolkit`` subclass's ``__init__``. Prepare the
-observation adapter ``observations``, the session's ``EnvState`` instance
+Mount ``PerceptionToolProvider`` on your ``Toolkit`` with the
+``ObservationProvider`` ``observations``, the session's ``EnvState`` instance
 ``state``, an initialized segmentation client ``segmenter``, and—when enabling
 ``geometry``—a grounding client ``grounder`` (set ``grounder`` to ``None`` if
 you only need ``back_project`` and ``segment``):
 
 .. code-block:: python
 
-   from functools import partial
+   from rpent.tools.perception import PerceptionToolProvider
 
-   from components.tools.rgbd.back_project import back_project
-   from components.tools.rgbd.segment import SegmentTool
-
-   sample = back_project.with_handler(partial(back_project, observations=observations))
-   self.add_tool(sample)
-   masks = SegmentTool(observations=observations, state=state, segmenter=segmenter)
-   self.add_tool(masks.segment)
+   self.mount(
+       PerceptionToolProvider(observations, segmenter=segmenter, state=state)
+   )
 
    if grounder is not None:
-       from components.tools.rgbd.geometry.geometry_tool import GeometryTool
+       from components.tools.geometry.geometry_tool import GeometryTool
 
        geometry = GeometryTool(
            observations=observations, state=state, segmenter=segmenter,
            grounder=grounder, check_cancelled=self.raise_if_cancelled,
        )
        self.add_tool(geometry.geometry)
+
+To run ``back_project`` and ``segment`` without writing step files to disk, use
+``rpent.tools.robot.InMemoryObservationStore`` as ``observations`` (which
+supports ``record(..., lazy_capture=...)`` plus ``register_mask`` and
+``get_mask`` for bit-packed masks) and pass ``state=None`` to
+``PerceptionToolProvider`` (set ``render_overlay=False`` to skip encoding
+overlay PNGs). When running multiple text-prompt ``segment`` calls in one
+read-only turn, ``Toolkit.execute_readonly_batch()`` automatically coalesces
+same-view prompts into one ``segment_texts`` RPC via ``BatchScopeProvider``
+(or wrap calls directly in ``PerceptionToolProvider.batch_text_queries(calls)``).
 
 ``geometry`` caches measurement results for the current observation step. If you
 reuse the same geometry tool instance across episodes and step numbers restart,

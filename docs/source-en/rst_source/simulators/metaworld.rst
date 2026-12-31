@@ -69,7 +69,7 @@ The table separates what the planner sees, which tools step the simulator, and h
    * - Item
      - Description
    * - Observation
-     - ``view_env_state`` returns the latest 480 x 480 RGB image, end-effector position, gripper opening, task instruction, simulator step count (``steps``), recorded snapshot index (``step``), and whether the episode has ended. ``back_project`` reads world coordinates from the recorded depth image. Object and goal coordinates are not exposed.
+     - ``view_env_state`` returns the latest 480 x 480 RGB image, end-effector position, gripper opening, task instruction, cumulative simulator step count (``episode_steps``), recorded snapshot index (``step``), and ``terminated`` / ``truncated`` flags. ``back_project`` reads world coordinates from the recorded depth image. Object and goal coordinates are not exposed.
    * - Action
      - ``move_to`` moves the end effector toward a world XYZ target, and ``set_gripper`` opens or closes the gripper in place. The wrist orientation is fixed. With ``--am-endpoint``, ``wam_act`` executes action chunks from an external WAM worker.
    * - Reward / success
@@ -79,9 +79,9 @@ The table separates what the planner sees, which tools step the simulator, and h
 
 .. dropdown:: Motion and Projection Details
 
-   ``move_to(target_xyz, gripper, max_steps=50)`` applies closed-loop XYZ corrections at MetaWorld's native action scale of 0.01 m per step. A call runs at most 100 steps; its ``motion_result`` reports ``reached``, ``distance_m``, and the number of steps this call executed. When a tool result includes an observation, its top-level ``steps`` field is the episode's cumulative simulator count; ``motion_result.steps`` counts only that call. It stops when the end effector is within 5 mm of the target, when the episode ends, or at ``max_steps``. Motions are not collision-aware.
+   ``move_to(target_xyz, gripper=None, max_steps=50)`` applies closed-loop XYZ corrections at MetaWorld's native action scale of 0.01 m per step. A call defaults to 50 steps and runs at most 100 steps; its ``tool_result`` reports ``reached``, ``distance_m``, ``steps``, and ``stop_reason``. When a tool result includes an observation, its top-level ``episode_steps`` field is the episode's cumulative simulator count and ``tool_result.steps`` counts only that call. It stops when the end effector is within 5 mm of the target, when progress stalls, when the episode ends, or at ``max_steps``. Motions are not collision-aware.
 
-   The gripper value applies only on executed steps: +1 closes and -1 opens. If the end effector already lies within 5 mm of the target, ``move_to`` takes zero steps and leaves the gripper unchanged. Use ``set_gripper(gripper, steps=10)`` to open or close in place; it runs at most 20 steps.
+   The gripper value uses normalized ``[0.0, 1.0]`` (``0.0`` closes, ``1.0`` opens); omit ``gripper`` to hold the current grip. If the end effector already lies within 5 mm of the target and an explicit ``gripper`` value is passed, ``move_to`` still actuates the gripper in place. Use ``set_gripper(gripper, steps=10)`` to open or close in place; it runs at most 50 steps.
 
    MetaWorld's success tolerance can be looser than 5 mm, so an episode may succeed and end before ``move_to`` reports ``reached``.
 
@@ -90,11 +90,14 @@ The table separates what the planner sees, which tools step the simulator, and h
 Installation
 ------------
 
-Install the ``robot-metaworld`` component into its own environment. MetaWorld ships its task assets in the package, so nothing else needs to be downloaded:
+Install the ``rpent`` launcher once with ``uv tool install ./cli`` if you have
+not already (see :doc:`../get_started/installation`), then install the
+MetaWorld environment with ``--robot metaworld``. MetaWorld ships its task
+assets in the package, so nothing else needs to be downloaded:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-metaworld --venv .venv-metaworld
+   rpent install --robot metaworld --venv .venv-metaworld
    source .venv-metaworld/bin/activate
 
 .. note::

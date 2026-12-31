@@ -38,7 +38,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
    * - Planner
      - 选择工具、维护模型交互并返回 ``PlannerResult``。``api`` 使用 Pydantic AI 原生循环，并通过 Harness 的分级上下文压缩管理历史；``claude_code`` 和 ``codex`` 使用各自的 SDK，``gemini_cli`` 和 ``opencode`` 复用 ``rpent/planner/utils/acp.py`` 中的 ACP 驱动。LIBERO Flash 执行保存的计划。
    * - Toolkit
-     - 定义工具参数、分发调用、保存状态，并将工具返回值转换为供规划器读取的 ``ToolResult``。
+     - 提供无状态 ``ToolSpec`` 契约、校验入参、调度工具调用、采集状态，并向规划器返回 ``ToolResult``。
    * - Environment service
      - 拥有仿真器或真机连接，执行动作并提供原生状态与成功判定。
    * - VLA / perception services
@@ -55,11 +55,17 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 
 ``tests/tooling/layout.py`` 按 ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/`` 的依赖方向检查导入边界：
 
-- 核心 ``rpent/`` 按名称动态发现组件，不静态导入具体机器人、仿真器、模型或工具；仅核心工具入口 ``rpent/cli/flywheel.py`` 与 ``rpent/cli/mapping.py`` 例外，会导入 ``components/tools/``。
-- ``components/sim/`` 仅依赖 ``rpent/``；``components/models/`` 仅依赖 ``rpent/`` 与 ``components/sim/``；``components/tools/`` 仅依赖 ``rpent/`` 与 ``components/models/`` 中的模型 client。
+- 核心 ``rpent/`` 按名称动态发现组件，不静态导入具体机器人、仿真器、模型或工具；例外是 ``rpent/cli/flywheel.py`` 和 ``rpent/cli/mapping.py`` 可以导入 ``components/tools/``。
+- ``components/sim/`` 仅导入 ``rpent/``，且 ``components/sim/`` 与机器人服务端环境模块（``robots/*/{env_server,rlinf_env,rpent_env}.py``）均禁止导入 ``rpent.tools``、``rpent.prompt`` 和 ``rpent.planner``。
+- ``components/models/`` 仅导入 ``rpent/`` 与 ``components/sim/``。
+- ``components/tools/`` 仅导入 ``rpent/`` 与 ``components/models/`` 中的模型 client。
 - 仿真器、模型和工具各自禁止同层互导；机器人包之间的跨包导入必须在 ``component.toml`` 的 ``imports`` 中显式声明。
+- ``rpent/`` 下新增的顶级包须对应中性能力层（能在 ``v2``、``r2`` 等后续版本中复用，避免带版本号的项目或模型代号），并在 ``tests/tooling/layout.py`` 的 ``CORE_TOP_LEVEL_PACKAGES`` 与中英文 ``architecture.rst`` 中登记。
+- 核心 ``rpent/`` 不引入下游 ``components/tools/`` 的参数词汇，也不写死单一模型或训练器的默认值。新增 ``server``、``client``、``transport`` 或 ``cli`` 层前，先确认它没有重复 ``rpent/utils/rpc/`` 的能力，且不属于外部训练或编排框架。
 
-打包上，PyPI wheel（``RPENT_WHEEL_SCOPE=core``）仅包含 ``rpent/``\ （核心运行时与可选扩展 ``rpent[planner]``），而源码仓库通过各目录的 ``component.toml`` 清单配合 ``rpent-install`` 为 ``robots/`` 与 ``components/`` 创建隔离环境。
+打包上，PyPI wheel（``RPENT_WHEEL_SCOPE=core``）仅包含 ``rpent/``\ （核心运行时与可选扩展 ``rpent[planner]``），而源码仓库通过各目录的 ``component.toml`` 清单配合 ``rpent install`` 为 ``robots/`` 与 ``components/`` 创建隔离环境。
+
+由于不同仿真环境和动作模型依赖相互冲突的 Python、CUDA 和 MuJoCo 版本，``cli/`` 将零依赖的 ``rpent`` 启动器与 ``.rpent/venvs/`` 下的组件虚拟环境解耦。启动器先定位当前源码仓库，直接针对清单执行 ``install``、``list``、``check`` 和 ``doctor``，并将运行时子命令（``run``、``check-llm``、``memory``、``flywheel``）切入目标虚拟环境执行；目标环境按显式 ``--venv``、当前激活的 ``VIRTUAL_ENV``、``rpent-install.json`` 记录的默认环境顺序解析。
 
 .. code-block:: text
 
@@ -68,12 +74,14 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
        env/          # 环境契约、client、facade、动作规格
        models/       # 模型契约、client、facade、后端注册、平台助手
      cli/            # CLI、Dashboard 启动器、记忆与安装命令
+     code_policy/    # 面向 code policy 的单次沙箱 Python 执行
      planner/        # 模型后端与 Planner 基类
      prompt/         # 共享提示词拼装
      session/        # Session 与任务生命周期
+     spatial/        # 纯几何、姿态与投影数学（仅标准库与 NumPy）
      dashboard/      # Web UI 与事件投递
      robots/         # 发现、描述符、运行时组件
-     tools/          # Toolkit 与共享工具行为
+     tools/          # ToolSpec、Toolkit、MCP 与标准机器人/感知工具
      memory/         # 记忆权限、合并与索引
      evaluation/     # 评测结果支持
      utils/          # 日志、配置、RPC 传输与共享工具
@@ -94,6 +102,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
      models/         # 模型服务，每个子目录一个可安装组件
      tools/          # 只依赖 rpent 与模型 client 的工具
      infra/          # 基础设施组件：只有清单，没有代码
+   cli/              # 零依赖 rpent 启动器包
    rpent-install.sh  # 在干净源码目录中引导安装器
    tests/
      tooling/        # 仓库结构与导入边界检查

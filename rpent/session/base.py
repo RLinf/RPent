@@ -22,7 +22,7 @@ import json
 import math
 import os
 import threading
-from collections.abc import Generator
+from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
@@ -125,6 +125,11 @@ class EnvState:
         self._predictions: dict[str, PredictionRecord] = {}
         self._id_counters = dict.fromkeys(("P", "T", "O", "A", "V"), 0)
         self.reset()
+
+    @property
+    def output_dir(self) -> Path:
+        """Return the root directory where this session writes state and artifacts."""
+        return self._output_dir
 
     # -- private file resolution -----------------------------------------
 
@@ -905,6 +910,9 @@ class EnvState:
     def _resolve_read_step(self, step: int | None) -> int | None:
         if step is None:
             return None
+        if isinstance(step, bool) or not isinstance(step, (int, np.integer)):
+            raise ValueError(f"step must be an integer, -1, or None, got {step!r}")
+        step = int(step)
         if step == -1:
             latest = self.latest_step
             if latest is None:
@@ -942,10 +950,13 @@ class EnvState:
             )
             try:
                 if suffix in _IMAGE_SUFFIXES:
-                    array = np.asarray(value)
-                    if array.dtype != np.uint8:
-                        array = array.astype(np.uint8)
-                    imageio.imwrite(temporary, array)
+                    if isinstance(value, (bytes, bytearray, memoryview)):
+                        temporary.write_bytes(bytes(value))
+                    else:
+                        array = np.asarray(value)
+                        if array.dtype != np.uint8:
+                            array = array.astype(np.uint8)
+                        imageio.imwrite(temporary, array)
                 elif suffix == ".npy":
                     np.save(temporary, np.asarray(value))
                 elif suffix == ".npz":
@@ -1018,6 +1029,19 @@ class EnvState:
         resolved_step = self._resolve_read_step(step)
         return self._artifact_file(name, resolved_step).read_bytes()
 
+    def iter_recorded_images(
+        self, record: StepRecord, cameras: Iterable[tuple[str, str]]
+    ) -> Iterator[tuple[str, str, bytes]]:
+        """Yield (camera, artifact, bytes) in caller order, skipping absent or pruned images."""
+        for camera, artifact in cameras:
+            if artifact not in record.artifacts:
+                continue
+            try:
+                image = self.load_bytes(artifact, step=record.step_idx)
+            except FileNotFoundError:
+                continue
+            yield camera, artifact, image
+
     def artifact_path(self, name: str, *, step: int | None = -1) -> Path:
         """Return the canonical filesystem path for an artifact."""
         resolved_step = self._resolve_read_step(step)
@@ -1086,6 +1110,7 @@ class EnvState:
         self._step_open = True
         try:
             yield record.step_idx
+            self._write_manifest()
         except BaseException as e:
             for name in record.artifacts:
                 try:
@@ -1104,12 +1129,19 @@ class EnvState:
                 record.step_idx,
                 e,
             )
+            try:
+                self._write_manifest()
+            except OSError as manifest_error:
+                logger.warning(
+                    "failed to rewrite manifest after discarding step %d: %s",
+                    record.step_idx,
+                    manifest_error,
+                )
             if not isinstance(e, Exception):
                 raise
             raise RuntimeError(f"failed to record step {record.step_idx}: {e}") from e
         finally:
             self._step_open = False
-            self._write_manifest()
 
     def get(self, step: int = -1) -> StepRecord:
         resolved_step = self._resolve_read_step(step)

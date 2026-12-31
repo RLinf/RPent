@@ -29,7 +29,7 @@ ROLE_RESET_BUDGET = "You get one graded episode and a limited number of resets."
 
 EPISODE_END = "The episode ends at success, at the time limit, or on a simulator error."
 EPISODE_END_BY_AGENT = (
-    "The service never reports success, so `efe_end_episode` ends the episode; "
+    "The service never reports success, so `{{tool_prefix}}efe_end_episode` ends the episode; "
     "it also ends at the time limit or on a simulator error."
 )
 
@@ -60,17 +60,17 @@ GOAL_REACHED_BY_SERVICE = (
     "If the goal is reached, stop acting: the episode may already be over."
 )
 GOAL_REACHED_BY_AGENT = (
-    "If the goal is reached, call `efe_end_episode`; the verifier grades the "
+    "If the goal is reached, call `{{tool_prefix}}efe_end_episode`; the verifier grades the "
     "state it ended in."
 )
 
 RULES = BulletList(
     [
-        "Look before you move: call `efe_observe` and read the frames.",
+        "Look before you move: call `{{tool_prefix}}efe_observe` and read the frames.",
         "Use the action layout the service reports. Never assume a fixed width.",
         "A rejected call does not advance the simulator; read the error and correct it.",
-        "After a connection error, call `efe_recover` and read the status. Never resend a command that may have executed.",
-        "The EFE verifier decides success. `finish` ends your session and is not a score.",
+        "After a connection error, call `{{tool_prefix}}efe_recover` and read the status. Never resend a command that may have executed.",
+        "The EFE verifier decides success. `{{tool_prefix}}finish` ends your session and is not a score.",
         GOAL_REACHED_BY_SERVICE,
     ]
 )

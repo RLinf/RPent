@@ -21,7 +21,8 @@ import pytest
 
 from components.sim.metaworld.control import METAWORLD_CONTROL
 from components.sim.metaworld.wam_client import MetaWorldWAMClient
-from tests.unit_tests.robots.metaworld.test_contracts import toolkit
+from robots.metaworld.adapter import MetaWorldWamProvider
+from tests.unit_tests.robots.metaworld.test_contracts import adapter_harness
 
 
 def metadata():
@@ -75,29 +76,33 @@ def test_rejects_bad_chunk_before_any_step(actions):
     rpc = Mock()
     rpc.call.side_effect = [metadata(), {"actions": actions}]
     model = MetaWorldWAMClient(rpc)
-    tk = toolkit()
-    tk._wam = model
-    tk.env.get_obs = Mock(return_value=observation())
+    adapter, _, env, _ = adapter_harness()
+    provider = MetaWorldWamProvider(
+        adapter, model, check_cancelled=adapter.check_cancelled
+    )
+    env.get_obs = Mock(return_value=observation())
     with pytest.raises(ValueError):
-        tk.wam_act()
-    tk.env.step.assert_not_called()
+        provider.wam_act()
+    env.step.assert_not_called()
 
 
 def test_chunks_refresh_observations_and_stop_at_terminal():
     rpc = Mock()
     rpc.call.side_effect = [metadata(), {"actions": np.zeros((3, 4))}]
-    tk = toolkit()
-    tk._wam = MetaWorldWAMClient(rpc)
+    adapter, _, env, _ = adapter_harness()
+    provider = MetaWorldWamProvider(
+        adapter, MetaWorldWAMClient(rpc), check_cancelled=adapter.check_cancelled
+    )
     obs = observation()
-    tk.env.get_obs = lambda: obs
+    env.get_obs = lambda: obs
 
     def step(action):
         obs["terminated"] = True
         return obs, 0, True, False, {}
 
-    tk.env.step.side_effect = step
-    assert tk.wam_act(max_chunks=3).data["steps"] == 1
-    assert tk.env.step.call_count == 1
+    env.step.side_effect = step
+    assert provider.wam_act(max_chunks=3).data["steps"] == 1
+    assert env.step.call_count == 1
     request = rpc.call.call_args.kwargs["args"][0]
     assert request["images"]["primary"].shape == (3, 4, 3)
     assert request["state"]["gripper_opening"].shape == (1,)
@@ -108,10 +113,38 @@ def test_chunks_refresh_observations_and_stop_at_terminal():
 def test_wam_checks_cancellation_before_predicting():
     from rpent.tools.toolkit import ToolCancelled
 
-    tk = toolkit()
-    tk._wam = Mock()
-    tk.raise_if_cancelled.side_effect = ToolCancelled("stop")
+    adapter, _, env, check_cancelled = adapter_harness()
+    wam = Mock()
+    provider = MetaWorldWamProvider(
+        adapter, wam, check_cancelled=adapter.check_cancelled
+    )
+    check_cancelled.side_effect = ToolCancelled("stop")
     with pytest.raises(ToolCancelled):
-        tk.wam_act()
-    tk._wam.predict.assert_not_called()
-    tk.env.step.assert_not_called()
+        provider.wam_act()
+    wam.predict.assert_not_called()
+    env.step.assert_not_called()
+
+
+def test_wam_act_syncs_gripper_hold_for_subsequent_move_to():
+    """Bug #1: closing gripper inside wam_act must be preserved by move_to(gripper=None)."""
+    rpc = Mock()
+    # MetaWorld action[3] = +1.0 closes the Sawyer gripper.
+    rpc.call.side_effect = [
+        metadata(),
+        {"actions": np.array([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.1, 1.0]])},
+    ]
+    adapter, motion, env, _ = adapter_harness()
+    obs = observation()
+    env.get_obs = lambda: obs
+    provider = MetaWorldWamProvider(
+        adapter, MetaWorldWAMClient(rpc), check_cancelled=adapter.check_cancelled
+    )
+
+    res = provider.wam_act(max_chunks=1)
+    assert res.data["steps"] == 2
+    env.step.reset_mock()
+
+    motion.move_to([0.2, 0.0, 0.0], gripper=None, max_steps=2)
+    assert env.step.call_count == 2
+    for call in env.step.call_args_list:
+        assert call.args[0][3] == 1.0
