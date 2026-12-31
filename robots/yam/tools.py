@@ -17,7 +17,7 @@ import numpy as np
 from pydantic import Field
 
 from robots.yam.contracts import YAM_CAMERA_NAMES
-from robots.yam.projection import _validate_camera_meta, world_from_depth_region
+from robots.yam.projection import validate_camera_meta, world_from_depth_region
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.world_coordinates import (
@@ -53,7 +53,7 @@ def _tool_error(code: str, message: str | None = None, **details: Any) -> ToolRe
 
 
 @dataclass(frozen=True)
-class _YamDepthWorldSource:
+class YamDepthWorldSource:
     """Lazy distortion-aware YAM world source backed by depth + camera_meta."""
 
     depth: np.ndarray
@@ -91,7 +91,7 @@ class _YamDepthWorldSource:
             raise IndexError(
                 f"pixel indices must be within [0, {height}) x [0, {width})"
             )
-        transform, rays = _validate_camera_meta(self.depth.shape, self.camera_meta)
+        transform, rays = validate_camera_meta(self.depth.shape, self.camera_meta)
         depth_values = np.asarray(self.depth[row_arr, col_arr], dtype=np.float32)
         world = (rays[row_arr, col_arr] * depth_values[:, None]) @ transform[
             :3, :3
@@ -140,7 +140,7 @@ def _build_yam_source(
                 step_idx=step_idx,
             ),
         )
-    return _YamDepthWorldSource(depth=depth, camera_meta=camera_meta), None
+    return YamDepthWorldSource(depth=depth, camera_meta=camera_meta), None
 
 
 def _load_view_source(

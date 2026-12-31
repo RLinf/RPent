@@ -488,7 +488,7 @@ toolkit 模块通常包含四部分：
 
 用 ``rpent.tools.exploration`` 中的 ``AttemptBudget`` 按会话统计探索尝试次数，配合 ``exploration_finish_refusal`` 和 ``exploration_reset_refusal`` 复用探索模式的 ``finish`` 与 ``reset`` 校验。如果显式重置后才开始首次尝试，传入 ``initial_attempt=0`` 或 ``initial_session_attempt=0``。
 
-用 ``rpent.session.video`` 中的 ``EpisodeVideoRecorder`` 保存 Dashboard 动作片段和 ``episode.mp4``。原语类需提供 ``start_recording``、``recorded_frame_count``、``frame_slice`` 和 ``stop_recording``。初始化原语后在 recorder 上调用 ``start()``。每步状态采集前后分别调用 ``take_clip_start()`` 和 ``save_action_clip()``，再将返回的 ``ActionClipHandle`` 传给 ``self.attach_action_video(handle)``。片段会在后台线程编码并写入 ``_dashboard_clips/``。在 toolkit 的 ``close()`` 中调用 ``save_episode_video()`` 和 recorder 的 ``close()``。``save_episode_video()`` 已包含停止录制、提交编码和排空待处理任务。多回合增量录制时，可在回合间搭配 ``submit_episode_video()`` 与非阻塞的 ``flush_completed()``，并在退出时调用 recorder 的 ``close()``。
+用 ``rpent.session.video`` 中的 ``EpisodeVideoRecorder`` 保存 Dashboard 动作片段和 ``episode.mp4``。原语类需提供 ``start_recording``、``recorded_frame_count``、``frame_slice`` 和 ``stop_recording``。初始化原语后在 recorder 上调用 ``start()``。每步状态采集前后分别调用 ``take_clip_start()`` 和 ``save_action_clip()``，再把返回的 ``ActionClipHandle`` 传给 ``self.attach_action_video(handle)``。片段写入 ``_dashboard_clips/``。在 toolkit 的 ``close()`` 中调用 ``save_episode_video()`` 和 recorder 的 ``close()``。多回合增量录制时，可在回合间搭配 ``submit_episode_video()`` 与非阻塞的 ``flush_completed()``，并在退出时调用 recorder 的 ``close()``。
 
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~

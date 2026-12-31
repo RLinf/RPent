@@ -129,7 +129,6 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             "Base calibration is invalidated on reset.",
         )
     if group == "yam":
-        # Lazy depth-based projection replaces eager world_xyz.npy persistence.
         expected["sample_world_xyz"]["description"] = (
             "Project same-frame YAM world xyz around [row,col] pixels on demand."
         )
@@ -137,7 +136,6 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             "Project deterministic world-xyz samples from a half-open bbox on demand."
         )
     if group == "robotwin":
-        # Lazy depth-based projection replaces eager world_xyz persistence.
         expected["sample_world_xyz"]["description"] = expected["sample_world_xyz"][
             "description"
         ].replace(

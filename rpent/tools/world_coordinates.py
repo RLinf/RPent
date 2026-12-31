@@ -24,7 +24,11 @@ import numpy as np
 from pydantic import Field
 
 from rpent.session import EnvState, StepRecord
-from rpent.spatial.projection import back_project_pixels, validate_calibration
+from rpent.spatial.projection import (
+    CameraAxes,
+    back_project_pixels,
+    validate_calibration,
+)
 from rpent.tools.base import ToolResult, tool, tool_error
 from rpent.tools.media import CameraMetadata, recorded_image
 
@@ -119,7 +123,7 @@ class DepthWorldSource:
     depth: np.ndarray
     intrinsic: np.ndarray
     cam2world: np.ndarray
-    camera_axes: str = "opengl"
+    camera_axes: CameraAxes = "opengl"
     mask_invalid: bool = True
 
     @property
@@ -135,7 +139,7 @@ class DepthWorldSource:
             cols,
             self.intrinsic,
             self.cam2world,
-            camera_axes=self.camera_axes,  # type: ignore[arg-type]
+            camera_axes=self.camera_axes,
             mask_invalid=self.mask_invalid,
         )
 
@@ -165,15 +169,15 @@ def _extract_camera_calibration(
         raise ValueError("camera metadata missing 'intrinsic_K' or 'intrinsic_matrix'")
     if raw_pose is None:
         raise ValueError("camera metadata missing 'cam2world_gl' or 'extrinsic_matrix'")
-    if not isinstance(camera_axes, str):
+    if camera_axes == "opencv":
+        axes: CameraAxes = "opencv"
+    elif camera_axes == "opengl":
+        axes = "opengl"
+    else:
         raise ValueError(
             f"camera_axes must be 'opencv' or 'opengl', got {camera_axes!r}"
         )
-    intrinsic, cam2world_cv = validate_calibration(
-        raw_k,
-        raw_pose,
-        camera_axes,  # type: ignore[arg-type]
-    )
+    intrinsic, cam2world_cv = validate_calibration(raw_k, raw_pose, axes)
     height, width = shape
     if "height" in camera_meta or "width" in camera_meta:
         meta_height = camera_meta.get("height")

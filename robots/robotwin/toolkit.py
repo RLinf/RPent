@@ -193,10 +193,6 @@ class RoboTwinToolkit(Toolkit):
 
         This is the dump/recording path consumed by ``tools.dump_observation``
         and the lazy ``sample_world_xyz`` / ``query_world_map`` agent tools.
-        It fetches depth and camera_meta so world coordinates can be
-        back-projected on demand -- distinct from the rgb-only observation
-        built for LingBot inference in
-        ``RoboTwinPrimitives._build_lingbot_observation``.
         """
         env = self._primitives.env
         views: dict[str, dict[str, Any]] = {}

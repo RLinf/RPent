@@ -84,7 +84,7 @@ class RoboCasaToolkit(Toolkit):
         )
         self._mode = mode
         self._attempt_budget = AttemptBudget(attempts_per_session)
-        self._world_cache = robocasa_tools._FullWorldCache()
+        self._world_cache = robocasa_tools.FullWorldCache()
         self.init_primitives(
             runtime_kwargs={
                 **runtime_kwargs,

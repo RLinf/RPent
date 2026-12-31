@@ -1,14 +1,24 @@
 # Copyright 2026 The RPent Authors.
 # Licensed under the Apache License, Version 2.0.
 
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator, Sequence
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
 
 from robots.yam import projection, tools
+from robots.yam.primitives import YamPrimitives
 from rpent.session import EnvState
-from rpent.tools.toolkit import Toolkit
+from rpent.session.video import EpisodeVideoRecorder
+
+_DEFAULT_DISTORTION = (0.1, -0.02, 0.005, -0.004, 0.001)
+_DeprojectCall = tuple[tuple[float, ...], tuple[int, int], float]
 
 
 class _FakeDistortion:
@@ -23,8 +33,10 @@ class _FakeIntrinsics:
     pass
 
 
-def _make_fake_realsense(calls: list):
-    def deproject(intr, pixel, depth):
+def _make_fake_realsense(
+    calls: list[_DeprojectCall],
+) -> SimpleNamespace:
+    def deproject(intr: Any, pixel: Sequence[int], depth: float) -> list[float]:
         calls.append((tuple(intr.coeffs), tuple(pixel), depth))
         col, row = pixel
         x = (col - intr.ppx) / intr.fx
@@ -44,7 +56,12 @@ def _make_fake_realsense(calls: list):
     )
 
 
-def _distorted_meta(height=4, width=5):
+def _distorted_meta(
+    height: int = 4,
+    width: int = 5,
+    *,
+    coeffs: tuple[float, ...] = _DEFAULT_DISTORTION,
+) -> dict[str, Any]:
     return {
         "name": "top",
         "height": height,
@@ -55,7 +72,7 @@ def _distorted_meta(height=4, width=5):
             [0.0, 0.0, 1.0],
         ],
         "distortion_model": "inverse_brown_conrady",
-        "distortion_coeffs": [0.1, -0.02, 0.005, -0.004, 0.001],
+        "distortion_coeffs": list(coeffs),
         "cam2world_cv": [
             [1.0, 0.0, 0.0, 0.5],
             [0.0, 0.0, -1.0, -0.2],
@@ -66,18 +83,16 @@ def _distorted_meta(height=4, width=5):
 
 
 @pytest.fixture
-def fake_realsense(monkeypatch):
-    calls = []
+def fake_realsense(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_DeprojectCall]]:
+    calls: list[_DeprojectCall] = []
     fake_rs = _make_fake_realsense(calls)
-    projection._rays.cache_clear()
     monkeypatch.setattr(projection, "require", lambda group, pkg: fake_rs)
-    try:
-        yield calls
-    finally:
-        projection._rays.cache_clear()
+    yield calls
 
 
-def test_distorted_region_and_pixel_projection_match_full_frame(fake_realsense):
+def test_distorted_region_and_pixel_projection_match_full_frame(
+    fake_realsense: list[_DeprojectCall],
+) -> None:
     calls = fake_realsense
 
     depth = np.linspace(0.5, 2.0, 20, dtype=np.float32).reshape(4, 5)
@@ -98,7 +113,7 @@ def test_distorted_region_and_pixel_projection_match_full_frame(fake_realsense):
     assert not np.allclose(full[3, 4], full_zero[3, 4])
 
 
-def test_projection_valid_false_is_rejected_everywhere(monkeypatch, tmp_path):
+def test_projection_valid_false_is_rejected_everywhere(tmp_path: Path) -> None:
     depth = np.ones((4, 5), dtype=np.float32)
     meta = {
         **_distorted_meta(4, 5),
@@ -139,7 +154,9 @@ def test_projection_valid_false_is_rejected_everywhere(monkeypatch, tmp_path):
     assert "wrist camera frame lag exceeded 50 ms" in box["error"]["message"]
 
 
-def test_yam_toolkit_does_not_persist_world_xyz_and_queries_lazily(toolkit_factory):
+def test_yam_toolkit_does_not_persist_world_xyz_and_queries_lazily(
+    toolkit_factory: Any,
+) -> None:
     toolkit = toolkit_factory()
     record = toolkit.state.get(0)
     for view in ("top", "left", "right"):
@@ -165,11 +182,13 @@ def test_yam_toolkit_does_not_persist_world_xyz_and_queries_lazily(toolkit_facto
 
 
 def test_yam_toolkit_preserves_world_xyz_limitation_in_view_specs(
-    toolkit_factory, client, monkeypatch
-):
+    toolkit_factory: Any,
+    client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     orig_observe = client.observe
 
-    def lagged_observe():
+    def lagged_observe() -> tuple[dict[str, Any], dict[str, Any]]:
         obs, info = orig_observe()
         obs["views"]["left"]["camera_meta"]["projection_valid"] = False
         obs["views"]["left"]["camera_meta"]["projection_limitation"] = (
@@ -188,35 +207,44 @@ def test_yam_toolkit_preserves_world_xyz_limitation_in_view_specs(
 
 
 def test_yam_toolkit_close_stops_hardware_before_draining_video(
-    toolkit_factory, ready_client, monkeypatch
-):
+    toolkit_factory: Any,
+    ready_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     toolkit = toolkit_factory()
-    order = []
+    order: list[str] = []
+    submitted_names: list[str] = []
 
-    orig_super_close = Toolkit.close
-
-    def tracked_super_close(self):
-        order.append("scheduler_close")
-        orig_super_close(self)
-
-    def tracked_stop():
+    def tracked_stop() -> None:
         order.append("request_stop")
         raise RuntimeError("stop rpc boom")
 
-    def fake_stop_recording():
+    def tracked_stop_recording(self: YamPrimitives) -> list[np.ndarray]:
+        del self
         order.append("stop_recording")
         return [np.zeros((2, 3, 3), dtype=np.uint8)]
 
-    fake_video = SimpleNamespace(
-        submit_episode_video=lambda frames, *, name: order.append(f"submit:{name}"),
-        close=lambda: order.append("video_close"),
-    )
+    def tracked_submit(
+        self: EpisodeVideoRecorder,
+        frames: Sequence[object],
+        *,
+        name: str = "episode.mp4",
+    ) -> None:
+        del self, frames
+        submitted_names.append(name)
+        order.append(f"submit:{name}")
+
+    orig_video_close = EpisodeVideoRecorder.close
+
+    def tracked_video_close(self: EpisodeVideoRecorder) -> None:
+        order.append("video_close")
+        orig_video_close(self)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Toolkit, "close", tracked_super_close)
         patch.setattr(ready_client, "request_stop", tracked_stop)
-        patch.setattr(toolkit._primitives, "stop_recording", fake_stop_recording)
-        toolkit._video = fake_video
+        patch.setattr(YamPrimitives, "stop_recording", tracked_stop_recording)
+        patch.setattr(EpisodeVideoRecorder, "submit_episode_video", tracked_submit)
+        patch.setattr(EpisodeVideoRecorder, "close", tracked_video_close)
 
         with pytest.raises(
             RuntimeError,
@@ -224,18 +252,19 @@ def test_yam_toolkit_close_stops_hardware_before_draining_video(
         ):
             toolkit.close()
 
+    assert len(submitted_names) == 1
+    assert re.fullmatch(r"episode_\d{3}\.mp4", submitted_names[0])
     assert order == [
-        "scheduler_close",
         "request_stop",
         "stop_recording",
-        f"submit:episode_{toolkit._attempt_budget.attempt:03d}.mp4",
+        f"submit:{submitted_names[0]}",
         "video_close",
     ]
 
 
-def test_yam_depth_world_source_project_pixels_validation():
+def test_yam_depth_world_source_project_pixels_validation() -> None:
     depth = np.ones((4, 5), dtype=np.float32)
-    source = tools._YamDepthWorldSource(depth=depth, camera_meta=_distorted_meta(4, 5))
+    source = tools.YamDepthWorldSource(depth=depth, camera_meta=_distorted_meta(4, 5))
 
     empty = source.project_pixels([], [])
     assert empty.shape == (0, 3)
@@ -255,10 +284,16 @@ def test_yam_depth_world_source_project_pixels_validation():
         source.project_pixels([0], [5])
 
 
-def test_yam_depth_world_source_project_pixels_matches_region(fake_realsense):
+def test_yam_depth_world_source_project_pixels_matches_region(
+    fake_realsense: list[_DeprojectCall],
+) -> None:
     del fake_realsense
     depth = np.arange(1, 21, dtype=np.float32).reshape(4, 5)
-    source = tools._YamDepthWorldSource(depth=depth, camera_meta=_distorted_meta(4, 5))
+    # Distinct coefficients avoid sharing cached rays with other tests.
+    source = tools.YamDepthWorldSource(
+        depth=depth,
+        camera_meta=_distorted_meta(4, 5, coeffs=(0.08, -0.01, 0.004, -0.003, 0.0005)),
+    )
     rows = [0, 3, 1]
     cols = [0, 4, 2]
     projected = source.project_pixels(rows, cols)

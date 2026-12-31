@@ -28,7 +28,8 @@ from rpent.utils.logging import get_logger
 
 logger = get_logger("trajectory_sink")
 
-DEFAULT_MAX_BYTES = 128 * 1024 * 1024
+# Queued payload bytes above this fall back to synchronous writes.
+_MAX_BYTES = 128 * 1024 * 1024
 
 
 def _temporary_file(destination: Path) -> Path:
@@ -60,14 +61,7 @@ def _snapshot(value: np.ndarray | bytes) -> np.ndarray | bytes:
 class TrajectorySink:
     """Single-thread FIFO background writer with bounded queued memory."""
 
-    def __init__(self, *, max_bytes: int = DEFAULT_MAX_BYTES) -> None:
-        if (
-            isinstance(max_bytes, bool)
-            or not isinstance(max_bytes, int)
-            or max_bytes <= 0
-        ):
-            raise ValueError(f"max_bytes must be a positive integer, got {max_bytes!r}")
-        self._max_bytes = max_bytes
+    def __init__(self) -> None:
         self._cond = threading.Condition()
         self._queue: deque[tuple[Path, Path, np.ndarray | bytes, int]] = deque()
         self._pending_paths: set[Path] = set()
@@ -189,8 +183,8 @@ class TrajectorySink:
                 self._cond.wait()
             if (
                 self._closed
-                or size > self._max_bytes
-                or self._queued_bytes + size > self._max_bytes
+                or size > _MAX_BYTES
+                or self._queued_bytes + size > _MAX_BYTES
             ):
                 self._pending_paths.add(key)
                 sync_fallback = True

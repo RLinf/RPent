@@ -136,7 +136,8 @@ class EnvState:
     # -- private file resolution -----------------------------------------
 
     @staticmethod
-    def _validate_name(name: str) -> str:
+    def validate_name(name: str) -> str:
+        """Return ``name`` if it is a safe base artifact filename, else raise ``ValueError``."""
         if not isinstance(name, str) or not name:
             raise ValueError("artifact name must be a non-empty string")
         path = Path(name)
@@ -149,7 +150,7 @@ class EnvState:
         return name
 
     def _artifact_file(self, name: str, step: int | None) -> Path:
-        name = self._validate_name(name)
+        name = self.validate_name(name)
         if step is None:
             return self._output_dir / name
         if step < 0:
@@ -619,11 +620,6 @@ class EnvState:
             return copy.deepcopy(list(self._predictions.values()))
 
     @property
-    def output_dir(self) -> Path:
-        """Return the root output directory for this session."""
-        return self._output_dir
-
-    @property
     def has_active_task(self) -> bool:
         """Return whether a task is currently running."""
         with self._records_lock:
@@ -655,7 +651,7 @@ class EnvState:
             raise TypeError("trajectory artifacts must be numpy arrays or bytes")
         is_bytes = isinstance(value, bytes)
         suffix = ".bin" if is_bytes else ".npy"
-        name = self._validate_name(
+        name = self.validate_name(
             name if name is not None else f"capture-{uuid4().hex}{suffix}"
         )
         if Path(name).suffix != suffix:
@@ -1033,11 +1029,11 @@ class EnvState:
             finally:
                 temporary.unlink(missing_ok=True)
 
-    def _adopt_file(self, name: str, source: Path, *, step: int | None = -1) -> str:
+    def adopt_file(self, name: str, source: Path, *, step: int | None = -1) -> str:
         """Move a same-filesystem file into place as an artifact.
 
-        Internal helper for producers that already wrote a temporary file next
-        to the run directory; unlike :meth:`save`, this consumes ``source``.
+        Unlike :meth:`save`, this consumes ``source``; producers write a
+        temporary file next to the run directory and hand it over here.
         """
         with self._artifact_lock:
             step = self._resolve_read_step(step)

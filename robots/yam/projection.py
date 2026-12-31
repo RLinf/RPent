@@ -15,6 +15,7 @@ No camera is opened here. See librealsense/src/rs.cpp rs2_deproject_pixel_to_poi
 """
 
 from functools import lru_cache
+from typing import Any
 
 import numpy as np
 
@@ -140,9 +141,10 @@ def validate_camera_meta_header(
     return transform, intrinsic, (height, width), model, tuple(float(c) for c in coeffs)
 
 
-def _validate_camera_meta(
-    depth_shape: tuple[int, ...], camera_meta: dict
+def validate_camera_meta(
+    depth_shape: tuple[int, ...], camera_meta: dict[str, Any]
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(cam2world transform, unit-depth rays)`` for RealSense metadata."""
     transform, intrinsic, (height, width), model, coeffs = validate_camera_meta_header(
         depth_shape, camera_meta
     )
@@ -150,21 +152,23 @@ def _validate_camera_meta(
     return transform, rays
 
 
-def world_from_depth(depth_metric, camera_meta: dict) -> np.ndarray:
+def world_from_depth(
+    depth_metric: np.ndarray, camera_meta: dict[str, Any]
+) -> np.ndarray:
     shape = depth_metric.shape
     return world_from_depth_region(depth_metric, camera_meta, 0, 0, shape[0], shape[1])
 
 
 def world_from_depth_region(
-    depth_metric,
-    camera_meta: dict,
+    depth_metric: np.ndarray,
+    camera_meta: dict[str, Any],
     row_start: int,
     col_start: int,
     row_end: int,
     col_end: int,
 ) -> np.ndarray:
     """Project a half-open [row_start:row_end, col_start:col_end] region using cached RealSense rays."""
-    transform, rays = _validate_camera_meta(depth_metric.shape, camera_meta)
+    transform, rays = validate_camera_meta(depth_metric.shape, camera_meta)
     depth_patch = np.asarray(
         depth_metric[row_start:row_end, col_start:col_end], dtype=np.float32
     )

@@ -40,9 +40,8 @@ from rpent.spatial.orientation import (
 )
 from rpent.spatial.projection import back_project_pixels, validate_calibration
 from rpent.tools import Tool, ToolResult, tool
-from rpent.tools.media import recorded_image
+from rpent.tools.media import png_shape, recorded_image
 from rpent.tools.motion import positive_finite, servo_move_to
-from rpent.tools.media import png_shape
 from rpent.utils.logging import get_logger
 
 if TYPE_CHECKING:

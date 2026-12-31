@@ -1269,7 +1269,7 @@ class DashboardState:
         if entry is None:
             return None
         if isinstance(entry, ActionClipHandle):
-            return entry.wait(timeout=15.0)
+            return entry.wait()
         return entry if entry.exists() else None
 
     def has_video(self) -> bool:

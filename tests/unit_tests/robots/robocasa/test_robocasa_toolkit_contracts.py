@@ -25,7 +25,7 @@ import numpy as np
 import pytest
 
 from robots.robocasa import robot_spec, toolkit
-from rpent.dashboard.events import NullDashboardEventSink
+from rpent.dashboard.events import NullDashboardEventSink, StepRecordEvent
 from rpent.memory import MemoryManager
 from rpent.robots import RunConfig
 from rpent.session import Payload
@@ -249,53 +249,70 @@ def test_optional_reading_preserves_no_reset(
         assert resets == []
 
 
-def test_exploration_attempt_budget_and_solved_guards():
-    from rpent.tools.exploration import AttemptBudget
+def test_exploration_attempt_budget_and_solved_guards(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_single_arm_primitives: type[Any],
+) -> None:
+    import robots.robocasa.primitives as primitives_module
 
-    robot_toolkit = toolkit.RoboCasaToolkit.__new__(toolkit.RoboCasaToolkit)
-    robot_toolkit._attempt_budget = AttemptBudget(2)
-    records = [SimpleNamespace(extras={"success": False})]
-    robot_toolkit._state = SimpleNamespace(latest_record=lambda: records[-1])
-    resets = []
-    cache_clears = 0
-
-    class _SpyCache:
-        def __init__(self) -> None:
-            self.populated = True
-
-        def clear(self) -> None:
-            nonlocal cache_clears
-            cache_clears += 1
-            self.populated = False
-
-    robot_toolkit._world_cache = _SpyCache()
-    robot_toolkit._primitives = SimpleNamespace(
-        reset=lambda: resets.append(1) or ToolResult()
+    fake_primitives = fake_single_arm_primitives.for_robot(
+        primitives_module.RoboCasaPrimitives
     )
-
-    def inner(**kwargs):
-        return ToolResult(data=kwargs)
-
-    assert (
-        robot_toolkit._guarded_finish(inner, status="stuck").data["error"]
-        == "finish refused"
+    monkeypatch.setattr(primitives_module, "RoboCasaPrimitives", fake_primitives)
+    monkeypatch.setattr(
+        toolkit.robocasa_tools,
+        "dump_state",
+        lambda primitives, state, log: _record(step_idx=0),
     )
-    assert robot_toolkit._reset_episode().data["attempt"] == 2
-    assert cache_clears == 1
-    assert not robot_toolkit._world_cache.populated
-    robot_toolkit._world_cache.populated = True
-    assert robot_toolkit._reset_episode().data["error"] == "reset refused"
-    assert cache_clears == 1
-    assert robot_toolkit._world_cache.populated
-    assert resets == [1]
-    assert robot_toolkit._guarded_finish(inner, status="stuck").data == {
-        "status": "stuck"
-    }
-    records.append(SimpleNamespace(extras={"success": True}))
-    assert robot_toolkit._reset_episode().data["error"] == "reset refused"
-    assert robot_toolkit._guarded_finish(inner, status="success").data == {
-        "status": "success"
-    }
+    robot_toolkit = toolkit.RoboCasaToolkit(
+        runtime_kwargs={"env_client": SimpleNamespace(reset=lambda: None)},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        mode="exploration",
+        attempts_per_session=2,
+        state_output_dir=tmp_path / "run",
+    )
+    robot_toolkit.get_env_state = lambda *, command, result, elapsed_s: ToolResult(
+        data=dict(result)
+    )
+    with robot_toolkit.state.record_step(state={}, extras={"success": False}):
+        pass
+
+    refused = robot_toolkit.execute_tool(
+        "finish", {"status": "stuck", "summary": "not solved yet"}
+    )
+    assert refused.data["error"] == "finish refused"
+
+    first_reset = robot_toolkit.execute_tool("reset", {})
+    assert first_reset.data["attempt"] == 2
+    primitive = fake_primitives.instances[0]
+    assert primitive.reset_calls == 1
+
+    second_reset = robot_toolkit.execute_tool("reset", {})
+    assert second_reset.data["error"] == "reset refused"
+    assert primitive.reset_calls == 1
+
+    spent_finish = robot_toolkit.execute_tool(
+        "finish", {"status": "stuck", "summary": "budget spent"}
+    )
+    assert spent_finish.data["_finish"] is True
+    assert spent_finish.data["status"] == "stuck"
+
+    with robot_toolkit.state.record_step(state={}, extras={"success": True}):
+        pass
+    assert robot_toolkit.solved() is True
+
+    solved_reset = robot_toolkit.execute_tool("reset", {})
+    assert solved_reset.data["error"] == "reset refused"
+    assert primitive.reset_calls == 1
+
+    solved_finish = robot_toolkit.execute_tool(
+        "finish", {"status": "success", "summary": "solved"}
+    )
+    assert solved_finish.data["_finish"] is True
+    assert solved_finish.data["status"] == "success"
+    assert solved_finish.data["summary"] == "solved"
 
 
 def test_exploration_recipe_exports_only_winning_attempt(tmp_path):
@@ -444,7 +461,6 @@ def test_save_observation_artifacts_depth_npy_live_meta_and_floor(tmp_path):
     assert expected_metas.issubset(rec0.artifacts)
     assert "navview_floor.png" in rec0.artifacts
     assert not any(name.endswith(".npz") for name in rec0.artifacts)
-    assert set(tools._HEAVY_ARTIFACTS) == expected_depths
 
     # Verify float32 dtype for all saved depth arrays.
     for name in expected_depths:
@@ -480,7 +496,7 @@ def test_back_project_and_query_world_map_from_depth_and_intrinsic_k(tmp_path):
     from robots.robocasa import tools
     from rpent.session import EnvState
 
-    cache = tools._FullWorldCache()
+    cache = tools.FullWorldCache()
     state = EnvState(tmp_path)
     intrinsic = [[2.0, 0.0, 1.0], [0.0, 2.0, 1.0], [0.0, 0.0, 1.0]]
     cam2world = np.eye(4, dtype=np.float64)
@@ -543,58 +559,140 @@ def test_back_project_and_query_world_map_from_depth_and_intrinsic_k(tmp_path):
     cache.clear()
 
 
-def test_toolkit_video_handle_and_close_hooks(monkeypatch):
-    handle = object()
-    events = []
-    robot_toolkit = toolkit.RoboCasaToolkit.__new__(toolkit.RoboCasaToolkit)
-    robot_toolkit._primitives = SimpleNamespace()
-    robot_toolkit._state = SimpleNamespace()
-    robot_toolkit._dashboard_events = SimpleNamespace(enabled=True)
-    robot_toolkit._video = SimpleNamespace(
-        take_clip_start=lambda: 3,
-        save_action_clip=lambda **kwargs: events.append(("clip", kwargs)) or handle,
-        save_episode_video=lambda: events.append(("episode", None)),
-        close=lambda: events.append(("close", None)),
-    )
-    robot_toolkit._world_cache = SimpleNamespace(
-        clear=lambda: events.append(("cache_clear", None))
-    )
-    robot_toolkit.attach_action_video = lambda h: events.append(("attach", h))
+def test_toolkit_video_handle_and_close_hooks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_single_arm_primitives: type[Any],
+) -> None:
+    import robots.robocasa.primitives as primitives_module
+    import rpent.session.video as video_module
 
-    monkeypatch.setattr(
-        toolkit.robocasa_tools,
-        "dump_state",
-        lambda *args, **kwargs: _record(step_idx=7),
+    class RecordingSink:
+        enabled = True
+
+        def __init__(self) -> None:
+            self.events: list[Any] = []
+
+        def emit(self, event: Any) -> None:
+            self.events.append(event)
+
+    frames: list[np.ndarray] = []
+    stopped: list[Any] = []
+    fake_primitives = fake_single_arm_primitives.for_robot(
+        primitives_module.RoboCasaPrimitives
     )
     monkeypatch.setattr(
-        toolkit.robocasa_tools,
-        "view_env_state",
-        lambda *args, **kwargs: ToolResult(data={}),
+        fake_primitives, "recorded_frame_count", lambda self: len(frames)
+    )
+    monkeypatch.setattr(
+        fake_primitives, "frame_slice", lambda self, start: frames[int(start) :]
     )
 
-    robot_toolkit.get_env_state(command={"action": "move_to"}, result={}, elapsed_s=0.1)
-    assert ("attach", handle) in events
+    def stop_recording(self):
+        stopped.append(self)
+        return list(frames)
 
-    events.clear()
-    monkeypatch.setattr(
-        Toolkit, "close", lambda self: events.append(("super_close", None))
+    monkeypatch.setattr(fake_primitives, "stop_recording", stop_recording)
+
+    def fake_mimwrite(path, images, **kwargs):
+        del images, kwargs
+        Path(path).write_bytes(b"mp4")
+
+    monkeypatch.setattr(video_module.imageio, "mimwrite", fake_mimwrite)
+    monkeypatch.setattr(primitives_module, "RoboCasaPrimitives", fake_primitives)
+
+    def fake_dump_state(primitives, env_state, log):
+        del primitives, log
+        with env_state.record_step(state={}) as step_idx:
+            pass
+        return env_state.get(step_idx)
+
+    monkeypatch.setattr(toolkit.robocasa_tools, "dump_state", fake_dump_state)
+    sink = RecordingSink()
+    robot_toolkit = toolkit.RoboCasaToolkit(
+        runtime_kwargs={"env_client": SimpleNamespace(reset=lambda: None)},
+        dashboard_events=sink,
+        memory=None,
+        mode="evaluation",
+        state_output_dir=tmp_path / "run",
     )
+    frames.append(np.zeros((4, 4, 3), dtype=np.uint8))
+
+    robot_toolkit.refresh_observation()
+
+    step_events = [event for event in sink.events if isinstance(event, StepRecordEvent)]
+    assert step_events[-1].record.step_idx == 1
+    handle = step_events[-1].action_video
+    assert handle is not None
+    clip_path = handle.wait(timeout=10)
+    assert clip_path is not None
+    assert clip_path.name == "step_01_refresh_observation.mp4"
+    assert clip_path.is_file()
+
     robot_toolkit.close()
-    assert events == [
-        ("super_close", None),
-        ("cache_clear", None),
-        ("episode", None),
-        ("close", None),
-    ]
+
+    assert stopped == [fake_primitives.instances[0]]
+    assert fake_primitives.instances[0].recording_started is True
+    episode = tmp_path / "run" / "episode.mp4"
+    assert episode.is_file()
+    assert episode.read_bytes() == b"mp4"
+    closed = robot_toolkit.execute_tool("view_env_state", {})
+    assert closed.data["code"] == "tool_cancelled"
 
 
-def test_keep_heavy_default_is_25(monkeypatch):
+def test_dump_state_prunes_old_heavy_depth_after_default_window(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from robots.robocasa import tools
     from robots.robocasa.primitives import RoboCasaPrimitives
+    from rpent.session import EnvState
 
     monkeypatch.delenv("RLDX_KEEP_HEAVY_NPY", raising=False)
-    env = SimpleNamespace(reset=lambda: None)
-    prim = RoboCasaPrimitives(
-        env_client=env, workdir="/tmp/rpent_unused_test", hi_res=0
+
+    def fake_render(cam, height=None, width=None, depth=False):
+        del cam, height, width
+        rgb = np.zeros((4, 6, 3), dtype=np.uint8)
+        metric = np.full((4, 6), 1.5, dtype=np.float32)
+        return (rgb, metric) if depth else rgb
+
+    def fake_meta(cam, height=None, width=None):
+        del cam, height, width
+        cam2world = np.eye(4, dtype=np.float64)
+        cam2world[2, 3] = -1.45
+        return {
+            "intrinsic": [[10.0, 0.0, 2.0], [0.0, 10.0, 1.0], [0.0, 0.0, 1.0]],
+            "extrinsic_cam2world": cam2world.tolist(),
+        }
+
+    env = SimpleNamespace(
+        reset=lambda: None,
+        current_raw_obs={
+            "language": "task",
+            "robot0_base_pos": [0.0, 0.0, 0.0],
+            "robot0_base_quat": [0.0, 0.0, 0.0, 1.0],
+        },
+        get_task_language=lambda: "task",
+        check_success=lambda: False,
+        terminated=False,
+        eef_pos=np.zeros(3),
+        eef_quat=np.array([0.0, 0.0, 0.0, 1.0]),
+        gripper_qpos=np.zeros(2),
+        render_camera=fake_render,
+        get_camera_meta=fake_meta,
     )
-    assert prim._keep_heavy == 25
-    assert not hasattr(prim, "_cam_meta_cache")
+    primitives = RoboCasaPrimitives(env_client=env, workdir=tmp_path / "work", hi_res=0)
+    state = EnvState(tmp_path / "run")
+    for _ in range(27):
+        tools.dump_state(primitives, state)
+
+    for name in (
+        "agentview_depth.npy",
+        "navview_depth.npy",
+        "wrist_depth.npy",
+    ):
+        assert not state.exists(name, step=0)
+        assert not state.exists(name, step=1)
+        assert state.exists(name, step=2)
+        assert state.exists(name, step=26)
+    assert state.exists("agentview_metadata.json", step=0)
+    assert state.exists("navview_floor.png", step=0)

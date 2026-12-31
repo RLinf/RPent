@@ -33,12 +33,12 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ActionClipHandle",
-    "DEFAULT_MAX_BYTES",
     "EpisodeVideoRecorder",
     "FrameRecordingPrimitives",
 ]
 
-DEFAULT_MAX_BYTES = 128 * 1024 * 1024
+# Frames larger than this are encoded without an extra copy to bound memory use.
+_MAX_COPY_BYTES = 128 * 1024 * 1024
 
 logger = get_logger("episode_video")
 
@@ -60,16 +60,11 @@ class FrameRecordingPrimitives(Protocol):
 
 
 class ActionClipHandle:
-    """Handle for an action clip encoding asynchronously off the step path.
+    """Handle for an action clip encoding asynchronously off the step path."""
 
-    Completion must go through ``_finish`` (as ``save_action_clip`` does);
-    callers that only set ``ready`` directly retain ``wait()`` compatibility
-    but leave ``succeeded`` as ``None``.
-    """
-
-    def __init__(self, path: Path, ready: threading.Event) -> None:
+    def __init__(self, path: Path) -> None:
         self.path = path
-        self.ready = ready
+        self._ready = threading.Event()
         self._lock = threading.Lock()
         self._succeeded: bool | None = None
         self._callbacks: list[Callable[[ActionClipHandle], None]] = []
@@ -88,14 +83,15 @@ class ActionClipHandle:
                 return
         callback(self)
 
-    def _finish(self, succeeded: bool) -> None:
+    def finish(self, succeeded: bool) -> None:
+        """Mark the clip finished and release waiters; later calls are ignored."""
         with self._lock:
             if self._succeeded is not None:
                 return
             self._succeeded = succeeded
             callbacks = self._callbacks
             self._callbacks = []
-        self.ready.set()
+        self._ready.set()
         for callback in callbacks:
             try:
                 callback(self)
@@ -104,7 +100,7 @@ class ActionClipHandle:
 
     def wait(self, timeout: float = 15.0) -> Path | None:
         """Wait for encoding to finish and return ``path`` iff it exists as a file."""
-        if not self.ready.wait(timeout=timeout):
+        if not self._ready.wait(timeout=timeout):
             return None
         if self.succeeded is False:
             return None
@@ -140,20 +136,12 @@ class EpisodeVideoRecorder:
         state: EnvState,
         *,
         fps: int = 20,
-        max_bytes: int = DEFAULT_MAX_BYTES,
     ) -> None:
         if isinstance(fps, bool) or not isinstance(fps, int) or fps <= 0:
             raise ValueError(f"fps must be a positive integer, got {fps!r}")
-        if (
-            isinstance(max_bytes, bool)
-            or not isinstance(max_bytes, int)
-            or max_bytes <= 0
-        ):
-            raise ValueError(f"max_bytes must be a positive integer, got {max_bytes!r}")
         self._primitives = primitives
         self._state = state
         self._fps = fps
-        self._max_bytes = max_bytes
         self._queued_bytes = 0
         self._sync_in_flight = 0
         self._closed = False
@@ -181,6 +169,7 @@ class EpisodeVideoRecorder:
         key: str | None = None,
         on_abort: Callable[[], None] | None = None,
     ) -> bool:
+        # imageio's bundled ffmpeg would otherwise install its own SIGINT handler.
         os.environ.setdefault("IMAGEIO_FFMPEG_NO_PREVENT_SIGINT", "1")
         with self._cond:
             while (key is not None and key in self._pending_keys) or (
@@ -189,8 +178,8 @@ class EpisodeVideoRecorder:
                 self._cond.wait()
             if (
                 self._closed
-                or size_bytes > self._max_bytes
-                or self._queued_bytes + size_bytes > self._max_bytes
+                or size_bytes > _MAX_COPY_BYTES
+                or self._queued_bytes + size_bytes > _MAX_COPY_BYTES
             ):
                 sync_fallback = True
             else:
@@ -306,12 +295,11 @@ class EpisodeVideoRecorder:
         step_idx: int,
         enabled: bool,
     ) -> ActionClipHandle | None:
-        """Asynchronously encode frames since ``frame_start`` outside ``EnvState``.
+        """Asynchronously encode frames since ``frame_start`` into the Dashboard clips directory.
 
-        Frames are copied when ``size_bytes <= max_bytes`` and the recorder is
-        open, including when queue backpressure or worker start failure later
-        forces a synchronous fallback; oversized or closed submissions encode
-        synchronously without the extra copy.
+        Returns ``None`` when clips are disabled, there are no new frames, or the
+        clip cannot be prepared; an encoding failure completes the returned
+        handle with ``succeeded == False``.
         """
         if not enabled or self._primitives is None:
             return None
@@ -321,12 +309,12 @@ class EpisodeVideoRecorder:
                 return None
             frame_snapshot = list(frames)
             clip_name = f"step_{step_idx:02d}_{action}.mp4"
-            self._state._validate_name(clip_name)
+            self._state.validate_name(clip_name)
             dest = Path(self._state.output_dir) / "_dashboard_clips" / clip_name
             size_bytes = _frames_nbytes(frame_snapshot)
-            if size_bytes <= self._max_bytes and not self._closed:
+            if size_bytes <= _MAX_COPY_BYTES and not self._closed:
                 frame_snapshot = [frame.copy() for frame in frame_snapshot]
-            handle = ActionClipHandle(path=dest, ready=threading.Event())
+            handle = ActionClipHandle(path=dest)
         except Exception as exc:
             logger.warning(
                 "failed to save action clip for step %s: %s",
@@ -344,17 +332,17 @@ class EpisodeVideoRecorder:
                     step_idx,
                     exc,
                 )
-                handle._finish(False)
+                handle.finish(False)
                 if not isinstance(exc, Exception):
                     raise
             else:
-                handle._finish(True)
+                handle.finish(True)
 
         self._enqueue(
             _encode_clip,
             size_bytes=size_bytes,
             key=str(dest.resolve()),
-            on_abort=lambda: handle._finish(False),
+            on_abort=lambda: handle.finish(False),
         )
         return handle
 
@@ -364,24 +352,22 @@ class EpisodeVideoRecorder:
         *,
         name: str = "episode.mp4",
     ) -> None:
-        """Asynchronously encode ``frames``; register in ``EnvState`` during ``drain()``.
+        """Asynchronously encode ``frames`` for artifact ``name``.
 
-        Frames are copied when ``size_bytes <= max_bytes`` and the recorder is
-        open, including when queue backpressure or worker start failure later
-        forces a synchronous fallback; oversized or closed submissions encode
-        synchronously without the extra copy.
+        Encoded videos are registered in ``EnvState`` during :meth:`drain` or
+        :meth:`flush_completed`.
         """
         frame_snapshot = list(frames)
         if not frame_snapshot:
             return
-        self._state._validate_name(name)
+        self._state.validate_name(name)
         episode_path = Path(name)
         temp_dest = (
             Path(self._state.output_dir)
             / f".{episode_path.stem}.{uuid4().hex}.episode.tmp{episode_path.suffix}"
         )
         size_bytes = _frames_nbytes(frame_snapshot)
-        if size_bytes <= self._max_bytes and not self._closed:
+        if size_bytes <= _MAX_COPY_BYTES and not self._closed:
             frame_snapshot = [frame.copy() for frame in frame_snapshot]
 
         def _encode_episode() -> None:
@@ -410,14 +396,11 @@ class EpisodeVideoRecorder:
         if self._primitives is not None:
             try:
                 frames = self._primitives.stop_recording()
-            except Exception as exc:
-                logger.warning("failed to save episode video: %s", exc)
-            else:
                 if frames:
-                    try:
-                        self.submit_episode_video(frames, name=name)
-                    except Exception as exc:
-                        logger.warning("failed to save episode video: %s", exc)
+                    self.submit_episode_video(frames, name=name)
+            except Exception as exc:
+                # Best-effort recording cleanup: video errors must not fail the run.
+                logger.warning("failed to save episode video: %s", exc)
         self.drain()
 
     def flush_completed(self) -> None:
@@ -428,8 +411,9 @@ class EpisodeVideoRecorder:
                 self._completed_episodes = []
             for name, temp_dest in completed:
                 try:
-                    self._state._adopt_file(name, temp_dest, step=None)
+                    self._state.adopt_file(name, temp_dest, step=None)
                 except Exception as exc:
+                    # Best-effort: leave the episode video unregistered and keep closing.
                     logger.warning("failed to save episode video: %s", exc)
                 finally:
                     temp_dest.unlink(missing_ok=True)

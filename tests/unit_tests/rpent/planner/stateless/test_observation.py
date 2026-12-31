@@ -284,7 +284,7 @@ def test_recorded_views_reach_planner_without_positional_labels(
 
 
 def test_recorded_image_depth_and_pixel_order(tmp_path: Path) -> None:
-    from rpent.tools.observation import recorded_image
+    from rpent.tools.media import recorded_image
 
     state = EnvState(tmp_path)
     with state.record_step(state={}) as step:

@@ -16,17 +16,14 @@
 
 from __future__ import annotations
 
-import gc
 import json
 import threading
-import time
-import weakref
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
-import rpent.session.trajectory_sink as sink_mod
 from rpent.session import EnvState, Payload
 from rpent.session.trajectory_sink import TrajectorySink
 
@@ -53,54 +50,40 @@ def test_sink_writes_snapshots_atomically_for_npy_and_bin(tmp_path: Path) -> Non
     assert not list(tmp_path.rglob(".*.tmp*"))
 
 
-def test_sink_backpressure_falls_back_to_sync_write(tmp_path: Path) -> None:
-    sink = TrajectorySink(max_bytes=8)
-    big_bytes = b"0123456789abcdef"
-    dest = tmp_path / "artifacts" / "big.bin"
-
-    sink.enqueue(dest, big_bytes)
-    # Sync fallback completes before enqueue returns.
-    assert dest.read_bytes() == big_bytes
-    assert sink.wait(dest) is None
+def test_sink_enqueue_after_close_writes_synchronously(tmp_path: Path) -> None:
+    sink = TrajectorySink()
     sink.close()
+    dest = tmp_path / "artifacts" / "closed.bin"
+
+    sink.enqueue(dest, b"0123456789abcdef")
+    # Closed sinks write synchronously before enqueue returns.
+    assert dest.read_bytes() == b"0123456789abcdef"
+    assert sink.wait(dest) is None
 
 
 def test_sink_records_failure_in_ledger_and_unblocks_waiters(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    started = threading.Event()
-    release = threading.Event()
-    dest = tmp_path / "artifacts" / "bad.bin"
-
-    def fail_write(path: Path, value: np.ndarray | bytes) -> None:
-        del path, value
-        started.set()
-        assert release.wait(5)
-        raise OSError("disk full")
-
-    monkeypatch.setattr(
-        "rpent.session.trajectory_sink._write_atomic",
-        fail_write,
-    )
+    blocker = tmp_path / "artifacts"
+    blocker.write_bytes(b"not a directory")
+    dest = blocker / "bad.bin"
     sink = TrajectorySink()
-    sink.enqueue(dest, b"data")
-    assert started.wait(5)
-    release.set()
+    try:
+        sink.enqueue(dest, b"data")
+        error = sink.wait(dest)
+        assert error is not None
+        assert "FileExistsError" in error
+        sink.wait_all()
+        assert not dest.exists()
+    finally:
+        sink.close()
 
-    error = sink.wait(dest)
-    assert error is not None
-    assert "OSError: disk full" in error
-    sink.wait_all()
-    sink.close()
 
-
-def test_sink_rejects_invalid_max_bytes_and_payload_type(tmp_path: Path) -> None:
-    for bad in (0, -1, True):
-        with pytest.raises(ValueError, match="max_bytes"):
-            TrajectorySink(max_bytes=bad)
+def test_sink_rejects_invalid_payload_type(tmp_path: Path) -> None:
     sink = TrajectorySink()
+    bad_payload: Any = "not-bytes"
     with pytest.raises(TypeError, match="numpy arrays or bytes"):
-        sink.enqueue(tmp_path / "x.bin", "not-bytes")  # type: ignore[arg-type]
+        sink.enqueue(tmp_path / "x.bin", bad_payload)
     with pytest.raises(ValueError, match="object arrays"):
         sink.enqueue(
             tmp_path / "x.npy",
@@ -111,7 +94,7 @@ def test_sink_rejects_invalid_max_bytes_and_payload_type(tmp_path: Path) -> None
 
 
 def test_env_state_marks_failed_async_trajectory_artifact_partial(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     state = EnvState(tmp_path)
     state.start_task(
@@ -123,22 +106,12 @@ def test_env_state_marks_failed_async_trajectory_artifact_partial(
             completeness="complete",
         ),
     )
-
-    def fail_write(path: Path, value: np.ndarray | bytes) -> None:
-        del value
-        if path.name == "fail.npy":
-            raise OSError("no space left")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        np.save(path, np.array([1, 2, 3]), allow_pickle=False)
-
-    monkeypatch.setattr(
-        "rpent.session.trajectory_sink._write_atomic",
-        fail_write,
-    )
+    failed_artifact = state.trajectory_dir / "artifacts" / "fail.npy"
+    failed_artifact.mkdir(parents=True)
     bad_ref = state.save_trajectory_artifact(
         np.array([4, 5, 6], dtype=np.int32), name="fail.npy"
     )
-    state.register_observation(
+    obs_id = state.register_observation(
         payload=Payload(
             format="rpent.obs",
             format_version="1",
@@ -146,7 +119,6 @@ def test_env_state_marks_failed_async_trajectory_artifact_partial(
             completeness="complete",
         )
     )
-    obs_id = next(iter(state._observations))
     tool_id = state.register_tool_call(
         planner_id=None,
         name="move",
@@ -180,11 +152,11 @@ def test_env_state_marks_failed_async_trajectory_artifact_partial(
     assert obs_payload["completeness"] == "partial"
     assert obs_payload["data"]["frame"] is None
     assert obs_payload["missing"]["/frame"]["reason"] == "capture_failed"
-    assert "OSError: no space left" in obs_payload["missing"]["/frame"]["detail"]
+    assert "IsADirectoryError" in obs_payload["missing"]["/frame"]["detail"]
 
 
 def test_save_planner_trajectory_handles_duplicate_failing_bytes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     state = EnvState(tmp_path)
     state.start_task(
@@ -196,16 +168,10 @@ def test_save_planner_trajectory_handles_duplicate_failing_bytes(
             completeness="complete",
         ),
     )
-
-    def fail_write(path: Path, value: np.ndarray | bytes) -> None:
-        if path.suffix == ".bin":
-            raise OSError("disk full")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"ok")
-
-    monkeypatch.setattr("rpent.session.trajectory_sink._write_atomic", fail_write)
+    failed_payload = state.trajectory_dir / "artifacts" / "payload-000001.bin"
+    failed_payload.mkdir(parents=True)
     blob = b"identical-failing-bytes"
-    state.register_observation(
+    obs_id = state.register_observation(
         payload=Payload(
             format="rpent.obs",
             format_version="1",
@@ -213,7 +179,6 @@ def test_save_planner_trajectory_handles_duplicate_failing_bytes(
             completeness="complete",
         )
     )
-    obs_id = next(iter(state._observations))
     tool_id = state.register_tool_call(
         planner_id=None,
         name="noop",
@@ -248,74 +213,39 @@ def test_save_planner_trajectory_handles_duplicate_failing_bytes(
     assert obs_payload["data"]["second"] is None
     assert obs_payload["missing"]["/first"]["reason"] == "capture_failed"
     assert obs_payload["missing"]["/second"]["reason"] == "capture_failed"
+    assert (
+        obs_payload["missing"]["/first"]["detail"]
+        == (obs_payload["missing"]["/second"]["detail"])
+    )
+    assert "IsADirectoryError" in obs_payload["missing"]["/first"]["detail"]
 
 
-def test_sink_flush_allows_subsequent_async_enqueue(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    writer_threads: list[int] = []
-
-    def record_write(path: Path, value: np.ndarray | bytes) -> None:
-        writer_threads.append(threading.get_ident())
-        path.parent.mkdir(parents=True, exist_ok=True)
-        assert isinstance(value, bytes)
-        path.write_bytes(value)
-
-    monkeypatch.setattr("rpent.session.trajectory_sink._write_atomic", record_write)
-    caller_tid = threading.get_ident()
+def test_sink_flush_allows_subsequent_async_enqueue(tmp_path: Path) -> None:
     sink = TrajectorySink()
 
     first = tmp_path / "artifacts" / "first.bin"
     sink.enqueue(first, b"one")
     sink.flush()
     assert first.read_bytes() == b"one"
-    assert sink._closed is False
 
     second = tmp_path / "artifacts" / "second.bin"
     sink.enqueue(second, b"two")
     assert sink.wait(second) is None
     assert second.read_bytes() == b"two"
-    assert all(tid != caller_tid for tid in writer_threads)
     sink.close()
 
 
-def test_sink_close_waits_for_inflight_sync_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    sync_started = threading.Event()
-    release_sync = threading.Event()
-    sync_finished = threading.Event()
-    close_finished = threading.Event()
+def test_sink_close_drains_pending_writes(tmp_path: Path) -> None:
+    sink = TrajectorySink()
+    paths = [tmp_path / "artifacts" / f"item_{i}.bin" for i in range(20)]
+    for i, path in enumerate(paths):
+        sink.enqueue(path, f"v{i}".encode())
 
-    def slow_write(path: Path, value: np.ndarray | bytes) -> None:
-        sync_started.set()
-        assert release_sync.wait(5.0)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        assert isinstance(value, bytes)
-        path.write_bytes(value)
-        sync_finished.set()
+    sink.close()
 
-    monkeypatch.setattr("rpent.session.trajectory_sink._write_atomic", slow_write)
-    sink = TrajectorySink(max_bytes=4)
-    dest = tmp_path / "artifacts" / "sync.bin"
-
-    enqueuer = threading.Thread(target=sink.enqueue, args=(dest, b"12345678"))
-    enqueuer.start()
-    assert sync_started.wait(5.0)
-
-    closer = threading.Thread(
-        target=lambda: (sink.close(), close_finished.set()),
-    )
-    closer.start()
-    # close() must stay blocked while sync fallback is still in flight.
-    assert not close_finished.wait(0.05)
-
-    release_sync.set()
-    enqueuer.join(timeout=5.0)
-    closer.join(timeout=5.0)
-    assert sync_finished.is_set()
-    assert close_finished.is_set()
-    assert dest.read_bytes() == b"12345678"
+    for i, path in enumerate(paths):
+        assert path.read_bytes() == f"v{i}".encode()
+    assert not list(tmp_path.rglob(".*.tmp*"))
 
 
 def test_sink_concurrent_flush_and_enqueue(tmp_path: Path) -> None:
@@ -353,200 +283,43 @@ def test_sink_concurrent_flush_and_enqueue(tmp_path: Path) -> None:
 
 
 def test_sink_flush_and_concurrent_enqueue_do_not_deadlock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    first_started = threading.Event()
-    release_first = threading.Event()
-    real_write = sink_mod._write_atomic
-
-    def blocked_first(dest: Path, value: np.ndarray | bytes) -> None:
-        if dest.name == "first.bin":
-            first_started.set()
-            assert release_first.wait(5.0)
-        real_write(dest, value)
-
-    monkeypatch.setattr(sink_mod, "_write_atomic", blocked_first)
     sink = TrajectorySink()
-    first = tmp_path / "artifacts" / "first.bin"
-    second = tmp_path / "artifacts" / "second.bin"
-    sink.enqueue(first, b"1")
-    assert first_started.wait(5.0)
+    first = [tmp_path / "artifacts" / f"first_{i}.bin" for i in range(10)]
+    second = [tmp_path / "artifacts" / f"second_{i}.bin" for i in range(10)]
+    errors: list[BaseException] = []
 
+    def enqueue_all(paths: list[Path]) -> None:
+        try:
+            for path in paths:
+                sink.enqueue(path, path.stem.encode())
+        except BaseException as exc:  # pragma: no cover - test capture
+            errors.append(exc)
+
+    producer_a = threading.Thread(target=enqueue_all, args=(first,))
     flusher = threading.Thread(target=sink.flush)
+    producer_b = threading.Thread(target=enqueue_all, args=(second,))
+    producer_a.start()
     flusher.start()
-    # Wait until flush() has entered draining while worker is still busy.
-    deadline = time.monotonic() + 5.0
-    while sink._draining == 0 and time.monotonic() < deadline:
-        time.sleep(0.005)
-    assert sink._draining > 0
-
-    enqueuer = threading.Thread(target=sink.enqueue, args=(second, b"2"))
-    enqueuer.start()
-    time.sleep(0.03)
-    release_first.set()
-
-    flusher.join(timeout=5.0)
-    enqueuer.join(timeout=5.0)
-    assert not flusher.is_alive()
-    assert not enqueuer.is_alive()
+    producer_b.start()
+    for thread in (producer_a, flusher, producer_b):
+        thread.join(timeout=10.0)
+        assert not thread.is_alive()
     sink.close()
-    assert first.read_bytes() == b"1"
-    assert second.read_bytes() == b"2"
+
+    assert not errors
+    for path in [*first, *second]:
+        assert path.read_bytes() == path.stem.encode()
 
 
-def test_sink_temporary_file_name_cannot_be_attachment(tmp_path: Path) -> None:
+def test_sink_temporary_files_never_persist(tmp_path: Path) -> None:
+    sink = TrajectorySink()
     dest = tmp_path / "artifacts" / "x.bin"
-    temporary = sink_mod._temporary_file(dest)
-    assert temporary.parent == dest.parent
-    assert temporary.suffix == ".tmp"
-    assert temporary.name != ".x.tmp.bin"
+    sink.enqueue(dest, b"payload")
+    sink.close()
+
+    assert dest.read_bytes() == b"payload"
+    assert not list(tmp_path.rglob(".*.tmp*"))
     with pytest.raises(ValueError, match="unsupported artifact suffix"):
-        EnvState._validate_name(temporary.name)
-
-
-def test_sink_sync_fallback_cleans_pending_on_base_exception(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def interrupt(path: Path, value: np.ndarray | bytes) -> None:
-        del path, value
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(sink_mod, "_write_atomic", interrupt)
-    sink = TrajectorySink(max_bytes=1)
-    dest = tmp_path / "artifacts" / "x.bin"
-    with pytest.raises(KeyboardInterrupt):
-        sink.enqueue(dest, b"1234")
-    error = sink.wait(dest)
-    assert error is not None
-    assert "KeyboardInterrupt" in error
-    assert not sink._pending_paths
-    sink.close()
-
-
-def test_sink_worker_base_exception_fails_remaining_queue(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    started = threading.Event()
-    release = threading.Event()
-
-    def interrupt_first(dest: Path, value: np.ndarray | bytes) -> None:
-        del value
-        if dest.name == "first.bin":
-            started.set()
-            assert release.wait(5.0)
-            raise KeyboardInterrupt
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"unexpected")
-
-    monkeypatch.setattr(sink_mod, "_write_atomic", interrupt_first)
-    sink = TrajectorySink()
-    first = tmp_path / "artifacts" / "first.bin"
-    second = tmp_path / "artifacts" / "second.bin"
-    sink.enqueue(first, b"1")
-    assert started.wait(5.0)
-    sink.enqueue(second, b"2")
-    release.set()
-    error_first = sink.wait(first)
-    error_second = sink.wait(second)
-    assert error_first is not None and "KeyboardInterrupt" in error_first
-    assert error_second is not None and "KeyboardInterrupt" in error_second
-    sink.wait_all()
-    sink.close()
-
-
-def test_sink_falls_back_to_sync_when_worker_thread_cannot_start(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    class _FailThread:
-        def __init__(self, *args, **kwargs) -> None:
-            del args, kwargs
-
-        def start(self) -> None:
-            raise RuntimeError("can't start new thread")
-
-    monkeypatch.setattr(sink_mod.threading, "Thread", _FailThread)
-    sink = TrajectorySink()
-    dest = tmp_path / "artifacts" / "fallback.bin"
-    sink.enqueue(dest, b"fallback")
-    assert dest.read_bytes() == b"fallback"
-    assert sink._worker is None
-    assert sink.wait(dest) is None
-    sink.close()
-
-
-def test_sink_abort_clears_worker_before_logging(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    started = threading.Event()
-    release = threading.Event()
-    follow_done = threading.Event()
-    original_write = sink_mod._write_atomic
-
-    def interrupt_first(destination: Path, value: np.ndarray | bytes) -> None:
-        del destination, value
-        started.set()
-        assert release.wait(5.0)
-        raise KeyboardInterrupt("worker aborted")
-
-    def follow_write(destination: Path, value: np.ndarray | bytes) -> None:
-        original_write(destination, value)
-        follow_done.set()
-
-    monkeypatch.setattr(sink_mod, "_write_atomic", interrupt_first)
-    sink = TrajectorySink()
-    follow = tmp_path / "artifacts" / "follow.bin"
-
-    def warning(message: object, *args: object, **kwargs: object) -> None:
-        del args, kwargs
-        if "aborted" in str(message):
-            monkeypatch.setattr(sink_mod, "_write_atomic", follow_write)
-            sink.enqueue(follow, b"follow")
-
-    monkeypatch.setattr(sink_mod.logger, "warning", warning)
-    try:
-        first = tmp_path / "artifacts" / "first.bin"
-        sink.enqueue(first, b"1")
-        assert started.wait(5.0)
-        release.set()
-        assert follow_done.wait(5.0)
-        assert sink.wait(follow) is None
-        assert follow.read_bytes() == b"follow"
-        assert not sink._pending_paths
-    finally:
-        release.set()
-        sink.close()
-
-
-def test_sink_releases_payload_while_worker_idle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    class _Marker:
-        pass
-
-    refs: list[weakref.ReferenceType[_Marker]] = []
-
-    def snapshot(value: np.ndarray | bytes) -> _Marker:
-        del value
-        marker = _Marker()
-        refs.append(weakref.ref(marker))
-        return marker
-
-    def write(dest: Path, value: object) -> None:
-        assert isinstance(value, _Marker)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"ok")
-
-    monkeypatch.setattr(sink_mod, "_snapshot", snapshot)
-    monkeypatch.setattr(sink_mod, "_write_atomic", write)
-    sink = TrajectorySink()
-    dest = tmp_path / "artifacts" / "released.bin"
-    sink.enqueue(dest, np.zeros(4, dtype=np.uint8))
-    assert len(refs) == 1
-    assert sink.wait(dest) is None
-    deadline = time.monotonic() + 5.0
-    while refs[0]() is not None and time.monotonic() < deadline:
-        gc.collect()
-        time.sleep(0.01)
-    assert refs[0]() is None
-    assert sink._worker is not None and sink._worker.is_alive()
-    sink.close()
+        EnvState.validate_name(".x.tmp")

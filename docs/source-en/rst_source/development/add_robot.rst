@@ -710,10 +710,9 @@ Dashboard clips and ``episode.mp4``. Your primitives class must expose
 ``stop_recording``. On the recorder, call ``start`` after initializing
 primitives, and call ``take_clip_start`` before and ``save_action_clip`` after
 each step's state capture. Pass the returned ``ActionClipHandle`` to
-``self.attach_action_video(handle)``; clips are encoded on a background thread
-and written to ``_dashboard_clips/``. In your toolkit's ``close()``, call
-``save_episode_video()`` (which stops recording, submits encoding, and drains
-pending tasks) and ``close()`` on the recorder. For incremental multi-episode
+``self.attach_action_video(handle)``; clips are saved under ``_dashboard_clips/``.
+In your toolkit's ``close()``, call
+``save_episode_video()`` and ``close()`` on the recorder. For incremental multi-episode
 recording, use ``submit_episode_video()`` together with non-blocking
 ``flush_completed()`` between episodes, then call ``close()`` on the recorder
 at shutdown.

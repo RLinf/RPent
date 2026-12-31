@@ -1044,13 +1044,33 @@ def test_robotwin_toolkit_attaches_action_clip_and_closes_video(
     monkeypatch.setattr(
         templates, "default_variables", lambda: {"output_dir": "/offline/output"}
     )
-    monkeypatch.setattr(toolkit, "RoboTwinPrimitives", FakeRoboTwinPrimitives)
+
+    def offline_env() -> SimpleNamespace:
+        meta = {
+            "height": 4,
+            "width": 4,
+            "intrinsic_K": np.eye(3),
+            "cam2world_gl": np.eye(4),
+        }
+        return SimpleNamespace(
+            render_camera=lambda camera_name, depth=True: (
+                np.zeros((4, 4, 3), dtype=np.uint8),
+                np.zeros((4, 4), dtype=np.float32),
+            ),
+            get_camera_meta=lambda camera_name: dict(meta),
+            last_reset_info={"actual_seed": 7},
+            last_info={"robot_state": {}},
+            server_meta={"task_name": "demo"},
+            get_task_language=lambda: "offline",
+        )
+
+    class OfflineRoboTwinPrimitives(FakeRoboTwinPrimitives):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.env = offline_env()
+
+    monkeypatch.setattr(toolkit, "RoboTwinPrimitives", OfflineRoboTwinPrimitives)
     monkeypatch.setattr(toolkit, "get_output_dir", lambda: tmp_path)
-    monkeypatch.setattr(
-        toolkit.RoboTwinToolkit,
-        "_capture_full_observation",
-        lambda self: {"views": {}, "robot_state": {}, "task_language": "offline"},
-    )
     monkeypatch.setattr(
         toolkit.tools,
         "dump_observation",

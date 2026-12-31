@@ -716,9 +716,7 @@ def main() -> int:
         parser.error(str(exc))
     # Reject an explicit output dir before parse_config() can touch it (for
     # example EFE creates codex-home inside output_dir during parsing).
-    if getattr(args, "output_dir", None) is not None and check_output_dir_clean(
-        args.output_dir
-    ):
+    if args.output_dir is not None and check_output_dir_clean(args.output_dir):
         return 1
     if args.dashboard:
         from rpent.cli.dashboard import run_dashboard_session

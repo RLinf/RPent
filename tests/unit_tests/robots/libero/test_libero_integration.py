@@ -533,8 +533,8 @@ def test_close_saves_video_and_handles_video_errors(tmp_path, monkeypatch, failu
         SimpleNamespace(
             save=save,
             output_dir=tmp_path,
-            _validate_name=EnvState._validate_name,
-            _adopt_file=save,
+            validate_name=EnvState.validate_name,
+            adopt_file=save,
         ),
     )
 

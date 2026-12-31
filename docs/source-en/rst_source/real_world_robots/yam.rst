@@ -392,13 +392,11 @@ another new directory. Check:
 * ``result.json``: environment success, planner finish requests and runtime errors.
 * ``transcript_*.json`` and ``run.log``: messages, tool calls and runtime logs.
 * ``states.json`` and its referenced RGB, depth, camera metadata and state files:
-  observations and actions for each step. 3D coordinates are projected on demand
-  from depth and camera metadata via ``sample_world_xyz`` or ``query_world_map``.
-* ``episode_*.mp4``: episode videos. Episode reset submits the previous episode
-  for background encoding (sync fallback registers immediately; async encoding
-  registers on a later state capture, next reset or close), and close submits
-  any remaining video and waits for encoding to finish. Per-session exploration
-  states are under ``sessions/session_<NNN>/``.
+  observations and actions for each step. 3D coordinates are computed on demand
+  from depth and camera metadata by the world-coordinate tools.
+* ``episode_*.mp4``: episode videos, written when an episode ends and when the
+  run is closed. Per-session exploration states are under
+  ``sessions/session_<NNN>/``.
 
 After confirming task completion on site, use ``status`` to read the current
 ``episode_id``, replace ``CURRENT_ID`` below and submit the success result:

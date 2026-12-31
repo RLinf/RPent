@@ -74,10 +74,10 @@ _CAMERA_META_ARTIFACTS = {
     "wrist": ("wrist_metadata.json", None),
 }
 
-_FullWorldCacheKey = tuple[str, int, str, str, int, int, bytes, bytes]
+FullWorldCacheKey = tuple[str, int, str, str, int, int, bytes, bytes]
 
 
-class _FullWorldCache:
+class FullWorldCache:
     """Single-entry in-memory cache for full-image projection.
 
     Used ONLY by ``query_world_map(z_min, z_max, ...)``. Keyed by output_dir,
@@ -87,16 +87,16 @@ class _FullWorldCache:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._entries: dict[_FullWorldCacheKey, np.ndarray] = {}
+        self._entries: dict[FullWorldCacheKey, np.ndarray] = {}
 
-    def get(self, key: _FullWorldCacheKey, shape: tuple[int, int]) -> np.ndarray | None:
+    def get(self, key: FullWorldCacheKey, shape: tuple[int, int]) -> np.ndarray | None:
         with self._lock:
             cached = self._entries.get(key)
             if cached is not None and cached.shape[:2] == shape:
                 return cached
         return None
 
-    def put(self, key: _FullWorldCacheKey, world: np.ndarray) -> None:
+    def put(self, key: FullWorldCacheKey, world: np.ndarray) -> None:
         with self._lock:
             self._entries.clear()
             self._entries[key] = world
@@ -150,7 +150,7 @@ def _get_cached_full_world(
     depth: np.ndarray,
     intrinsic: np.ndarray,
     cam2world: np.ndarray,
-    cache: _FullWorldCache | None = None,
+    cache: FullWorldCache | None = None,
 ) -> np.ndarray:
     """Return the cached full-image world map for this step (at most 1 entry)."""
     if cache is None:
@@ -172,7 +172,7 @@ def _get_cached_full_world(
         else:
             mtime_ns = st.st_mtime_ns
             size = st.st_size
-    key: _FullWorldCacheKey = (
+    key: FullWorldCacheKey = (
         str(state.output_dir),
         step_idx,
         camera,
@@ -551,7 +551,7 @@ def query_world_map(
     min_cluster_size: int = 10,
     *,
     state: EnvState,
-    cache: _FullWorldCache | None = None,
+    cache: FullWorldCache | None = None,
 ) -> ToolResult:
     """Query the world map by Z-range / XY region to find objects at specific heights. Loads the world map once, filters pixels by z_min <= z <= z_max, optionally restricts to x_range / y_range, then clusters contiguous pixels into objects.
 

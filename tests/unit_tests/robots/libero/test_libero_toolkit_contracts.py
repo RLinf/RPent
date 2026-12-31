@@ -881,13 +881,23 @@ def test_libero_back_project_and_segment_math_equivalence(tmp_path):
         atol=1e-6,
     )
 
-    # Mask projection mathematical equivalence.
+    # Mask projection mathematical equivalence through the public segment tool.
     mask = np.zeros((height, width), dtype=bool)
     mask[1:5, 2:6] = True
-    mask_res = tools._mask_to_world(mask, depth, meta)
+    primitives = tools.LiberoPrimitives(
+        env=None,
+        model=None,
+        sam3_client=SimpleNamespace(
+            segment=lambda *a, **kw: Sam3Result(found=True, mask=mask, score=0.9)
+        ),
+        check_cancelled=lambda: None,
+    )
+    segment = primitives.segment(
+        prompt="target", camera="agentview", step=step, state=state
+    )
     mask_pts = expected_world[mask]
     np.testing.assert_allclose(
-        mask_res["world_xyz"],
+        segment.data["world_xyz"],
         [round(float(v), 4) for v in np.median(mask_pts, axis=0)],
         atol=1e-6,
     )
