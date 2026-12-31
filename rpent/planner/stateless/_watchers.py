@@ -32,7 +32,7 @@ _CANCEL_ONLY_TOKENS = frozenset({"/interrupt", "/stop", "/cancel"})
 
 
 def _cancel_tokens() -> frozenset[str]:
-    from rpent.cli.tui import QUIT_TOKENS as tui_quit_tokens
+    from rpent.utils.terminal_input import QUIT_TOKENS as tui_quit_tokens
 
     return _CANCEL_ONLY_TOKENS | tui_quit_tokens
 

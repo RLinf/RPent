@@ -28,6 +28,7 @@ from typing import Any
 import pytest
 
 from rpent.dashboard.events import NullDashboardEventSink
+from rpent.planner.cancel import InternalCancelError, PlannerCancelController
 from rpent.planner.context.strategy import Request
 from rpent.planner.stateless._types import BackendTurnResult
 from rpent.planner.stateless.gate import _ToolGate
@@ -164,6 +165,7 @@ class ScriptedBackend:
         self.timeouts_seen: list[float | None] = []
         self.cancelled = False
         self.closed = False
+        self._cancel_controller = PlannerCancelController()
         self.trace_stats: dict[str, Any] | None = None
 
     def extra_stats(self) -> dict[str, Any]:
@@ -188,16 +190,24 @@ class ScriptedBackend:
             return BackendTurnResult(status="no_code")
         item = self._turns.pop(0)
         if callable(item):
-            res = item(request=request, tools=tools, timeout_s=timeout_s)
-            if asyncio.iscoroutine(res):
-                res = await res
-            return res
+
+            async def _invoke_item() -> BackendTurnResult:
+                res = item(request=request, tools=tools, timeout_s=timeout_s)
+                if asyncio.iscoroutine(res):
+                    res = await res
+                return res
+
+            try:
+                return await self._cancel_controller.run(_invoke_item())
+            except InternalCancelError:
+                return BackendTurnResult(status="cancelled", error="cancelled")
         if item.code is not None and item.status == "completed":
             tools._submit_python({"code": item.code})
         return item
 
     def cancel(self) -> None:
         self.cancelled = True
+        self._cancel_controller.cancel_internal("cancelled")
 
     async def aclose(self) -> None:
         self.closed = True

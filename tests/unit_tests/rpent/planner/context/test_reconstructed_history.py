@@ -70,7 +70,9 @@ def _make_ctx(
 
 
 def test_adapt_system_prompt_inserts_before_protected_section_idempotently() -> None:
-    strategy = ReconstructedHistoryStrategy()
+    from rpent.prompt.stateless_code import PROTECTED_SECTION_RE
+
+    strategy = ReconstructedHistoryStrategy(protected_section_re=PROTECTED_SECTION_RE)
     raw = "Header rules.\n\nRobot operating knowledge:\nKeep below.\n"
     adapted = strategy.adapt_system_prompt(raw)
     assert adapted.index(RECONSTRUCTED_HISTORY_FORMAT_PROMPT) < adapted.index(
@@ -78,6 +80,38 @@ def test_adapt_system_prompt_inserts_before_protected_section_idempotently() -> 
     )
     assert strategy.adapt_system_prompt(adapted) == adapted
     assert strategy.adapt_system_prompt("   ") == "   "
+
+
+def test_adapt_system_prompt_without_protected_section_re_appends() -> None:
+    strategy = ReconstructedHistoryStrategy(protected_section_re=None)
+    raw = "Header rules.\n\nRobot operating knowledge:\nKeep below.\n"
+    adapted = strategy.adapt_system_prompt(raw)
+    assert adapted.index("Robot operating knowledge:") < adapted.index(
+        RECONSTRUCTED_HISTORY_FORMAT_PROMPT
+    )
+    assert strategy.adapt_system_prompt(adapted) == adapted
+
+
+def test_default_protected_section_re_matches_prompt_module() -> None:
+    from rpent.planner.context.reconstructed_history import (
+        DEFAULT_PROTECTED_SECTION_RE,
+    )
+    from rpent.planner.context.strategy import load_strategy
+    from rpent.prompt.stateless_code import PROTECTED_SECTION_RE
+
+    assert DEFAULT_PROTECTED_SECTION_RE.pattern == PROTECTED_SECTION_RE.pattern
+    assert DEFAULT_PROTECTED_SECTION_RE.flags == PROTECTED_SECTION_RE.flags
+
+    raw = "Header rules.\n\nRobot operating knowledge:\nKeep below.\n"
+    for strategy in (
+        ReconstructedHistoryStrategy(),
+        load_strategy("reconstructed_history"),
+    ):
+        assert strategy is not None
+        adapted = strategy.adapt_system_prompt(raw)
+        assert adapted.index(RECONSTRUCTED_HISTORY_FORMAT_PROMPT) < adapted.index(
+            "Robot operating knowledge:"
+        )
 
 
 def test_project_call_result_strips_bulky_fields_and_merges_errors() -> None:

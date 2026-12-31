@@ -44,6 +44,7 @@ logger = get_logger("planner")
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
+    from rpent.planner.cancel import PlannerCancelController
     from rpent.planner.context.strategy import BaseContextStrategy
 
     # These are contracts for the planner's own interfaces, not imports it
@@ -307,11 +308,19 @@ class PlannerCancellation:
                         del self._callbacks[idx]
                         break
 
-    async def _run(self, solve: Coroutine[Any, Any, PlannerResult]) -> PlannerResult:
+    async def _run(
+        self,
+        solve: Coroutine[Any, Any, PlannerResult],
+        *,
+        cancel_controller: PlannerCancelController | None = None,
+    ) -> PlannerResult:
         loop, task = asyncio.get_running_loop(), asyncio.current_task()
         assert task is not None
 
         def _cancel_task() -> None:
+            if cancel_controller is not None:
+                cancel_controller.cancel_internal("cancelled")
+                return
             if not loop.is_closed():
                 try:
                     loop.call_soon_threadsafe(task.cancel)
@@ -320,6 +329,9 @@ class PlannerCancellation:
 
         with self._lock:
             if self._requested:
+                if cancel_controller is not None:
+                    cancel_controller.cancel_internal("cancelled")
+                    solve.close()
                 raise asyncio.CancelledError
             self._task_cancellers.append(_cancel_task)
         try:
@@ -333,13 +345,36 @@ class PlannerCancellation:
 
 
 def run_planner_loop(
-    solve: Coroutine[Any, Any, PlannerResult], cancellation: PlannerCancellation | None
+    solve: Coroutine[Any, Any, PlannerResult],
+    cancellation: PlannerCancellation | None,
+    *,
+    cancel_controller: PlannerCancelController | None = None,
 ) -> PlannerResult:
-    """Run a planner loop with optional cancellation from another thread."""
+    """Run a planner loop with optional cancellation from another thread.
+
+    Args:
+        solve: Planner loop coroutine to run on a new event loop.
+        cancellation: Optional cross-thread cancellation coordinator.
+        cancel_controller: Optional child-task controller signalled by
+            ``cancellation`` instead of cancelling the outer task directly.
+            Requires ``cancellation`` to be provided.
+
+    Returns:
+        The ``PlannerResult`` returned by ``solve``.
+
+    Raises:
+        ValueError: If ``cancel_controller`` is provided without
+            ``cancellation``.
+    """
     if cancellation is None:
+        if cancel_controller is not None:
+            solve.close()
+            raise ValueError("cancel_controller requires cancellation to be provided")
         return asyncio.run(solve)
     with closing(solve):
-        return asyncio.run(cancellation._run(solve))
+        return asyncio.run(
+            cancellation._run(solve, cancel_controller=cancel_controller)
+        )
 
 
 class Planner(ABC):

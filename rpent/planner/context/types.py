@@ -21,12 +21,20 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, Union
+from typing import Any, Literal, Protocol, Union
 
 from rpent.utils.image import infer_image_media_type as infer_image_media_type
 
-if TYPE_CHECKING:
-    from rpent.tools.media import CameraMetadata
+
+class CameraMetadataProtocol(Protocol):
+    """Structural protocol for camera metadata used by ``ImagePart.__post_init__``."""
+
+    @property
+    def media_type(self) -> str: ...
+
+    @property
+    def label(self) -> str: ...
+
 
 PYTHON_TOOL_NAME = "python"
 DEFAULT_MAX_INPUT_TOKENS = 300_000
@@ -161,7 +169,7 @@ class ImagePart:
     data: bytes
     media_type: str = ""
     label: str = ""
-    metadata: CameraMetadata | None = None
+    metadata: CameraMetadataProtocol | None = None
 
     def __post_init__(self) -> None:
         if self.metadata is not None:

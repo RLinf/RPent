@@ -388,3 +388,73 @@ def test_check_imports_forbids_env_servers_from_importing_tools_prompts_or_plann
         "robot 'demo' rlinf_env must not import rpent.tools",
         "robot 'demo' rpent_env must not import rpent.prompt",
     }
+
+
+def test_check_imports_enforces_planner_context_boundaries(tmp_path):
+    _write(
+        tmp_path,
+        "rpent/planner/context/bad.py",
+        "from rpent.tools import observation\n"
+        "from rpent.prompt import stateless_code\n"
+        "import rpent.session\n"
+        "import rpent.spatial\n"
+        "import rpent.cli\n"
+        "import rpent.dashboard\n"
+        "import rpent.code_policy\n",
+    )
+
+    messages = {f.message for f in layout.check_imports(tmp_path)}
+    assert messages == {
+        "rpent/planner/context/ must not import rpent.tools",
+        "rpent/planner/context/ must not import rpent.prompt",
+        "rpent/planner/context/ must not import rpent.session",
+        "rpent/planner/context/ must not import rpent.spatial",
+        "rpent/planner/ must not import rpent.cli",
+        "rpent/planner/context/ must not import rpent.dashboard",
+        "rpent/planner/context/ must not import rpent.code_policy",
+    }
+
+
+def test_check_imports_enforces_planner_cli_boundary(tmp_path):
+    _write(
+        tmp_path,
+        "rpent/planner/other.py",
+        "import rpent.cli\n",
+    )
+
+    messages = {f.message for f in layout.check_imports(tmp_path)}
+    assert messages == {
+        "rpent/planner/ must not import rpent.cli",
+    }
+
+
+def test_check_imports_bans_top_level_pydantic_ai_in_context_and_rollout(tmp_path):
+    _write(
+        tmp_path,
+        "rpent/planner/context/adapters.py",
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    from pydantic_ai.messages import ModelMessage\n"
+        "def convert():\n"
+        "    from pydantic_ai.messages import BinaryContent\n"
+        "    return BinaryContent\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/planner/context/bad_top.py",
+        "import pydantic_ai\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/planner/rollout/bad.py",
+        "from pydantic_ai import Agent\n",
+    )
+
+    messages = {f.message for f in layout.check_imports(tmp_path)}
+    assert messages == {
+        (
+            "rpent/planner/context/bad_top.py must not have "
+            "top-level import of pydantic_ai"
+        ),
+        "rpent/planner/rollout/bad.py must not have top-level import of pydantic_ai",
+    }

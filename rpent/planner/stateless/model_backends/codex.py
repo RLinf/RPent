@@ -33,6 +33,7 @@ from rpent.planner.base import (
     REASONING_EFFORTS,
     _wait_for_cleanup,
 )
+from rpent.planner.cancel import InternalCancelError, PlannerCancelController
 from rpent.planner.context.strategy import Request
 from rpent.planner.context.types import (
     PYTHON_TOOL_NAME,
@@ -45,11 +46,7 @@ from rpent.planner.context.types import (
     format_tool_result_content,
     infer_image_media_type,
 )
-from rpent.planner.stateless._types import (
-    BackendTurnResult,
-    external_cancel_requested,
-    uncancel_current_task,
-)
+from rpent.planner.stateless._types import BackendTurnResult
 from rpent.planner.stateless.model_backends._codex_runtime import (
     _CodexTurnState,
     _McpBridge,
@@ -203,10 +200,8 @@ class CodexTextBackend:
         self._codex: Any = None
         self._codex_started = False
         self._needs_reset = False
-        self._cancelled = False
         self._closed = False
-        self._active_loop: asyncio.AbstractEventLoop | None = None
-        self._active_task: asyncio.Task[Any] | None = None
+        self._cancel_controller = PlannerCancelController()
         self._capture_state: Any = None
         self._trace_root: Path | None = None
         self._trace_stats: dict[str, Any] | None = None
@@ -238,18 +233,8 @@ class CodexTextBackend:
         return self._temp_dir.name
 
     def cancel(self) -> None:
-        with self._turn_lock:
-            already_cancelled = self._cancelled
-            self._cancelled = True
-            loop, task = self._active_loop, self._active_task
-        if (
-            not already_cancelled
-            and loop is not None
-            and task is not None
-            and not loop.is_closed()
-        ):
-            with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(task.cancel)
+        """Request cancellation of the active Codex turn from any thread."""
+        self._cancel_controller.cancel_internal("cancelled")
 
     def adapt_system_prompt(self, raw_system_prompt: str) -> str:
         if not raw_system_prompt:
@@ -337,7 +322,7 @@ class CodexTextBackend:
     async def aclose(self) -> None:
         with self._turn_lock:
             self._closed = True
-            active_loop, active_task = self._active_loop, self._active_task
+        active_loop, active_task = self._cancel_controller.active_child_task()
         self.cancel()
         if (
             active_task is not None
@@ -491,44 +476,40 @@ class CodexTextBackend:
             raise ValueError("timeout_s must be finite and positive")
 
         turn_input = _flatten_request_to_turn_input(request, no_images=self.no_images)
-        loop = asyncio.get_running_loop()
         started = time.monotonic()
         state = _CodexTurnState()
 
         with self._turn_lock:
-            if self._closed or self._cancelled:
+            if self._closed or self._cancel_controller.is_internally_cancelled:
                 return BackendTurnResult(
                     code=None, status="cancelled", error="cancelled", elapsed_s=0.0
                 )
-            inner_task = asyncio.create_task(
+
+        async def _run_turn() -> BaseException | None:
+            return await asyncio.wait_for(
                 self._run_turn_inner(
                     base_instructions=request.system or None,
                     turn_input=turn_input,
                     tools=tools,
                     state=state,
-                )
+                ),
+                timeout=eff_timeout,
             )
-            self._active_loop, self._active_task = loop, inner_task
 
         result: BackendTurnResult | None = None
         needs_reset = False
         try:
-            inner_exc = await asyncio.wait_for(inner_task, timeout=eff_timeout)
-        except asyncio.CancelledError as exc:
-            if not inner_task.done():
-                inner_task.cancel()
-                with contextlib.suppress(BaseException):
-                    await _wait_for_cleanup(inner_task)
-            if external_cancel_requested(cancel_requested=self._cancelled):
-                needs_reset = True
-                raise
-            uncancel_current_task()
+            inner_exc = await self._cancel_controller.run(_run_turn())
+        except InternalCancelError as exc:
             result, needs_reset = build_exception_result(
                 state,
                 exc,
                 elapsed_s=round(time.monotonic() - started, 4),
                 timeout_s=eff_timeout,
             )
+        except asyncio.CancelledError:
+            needs_reset = True
+            raise
         except (asyncio.TimeoutError, TimeoutError) as exc:
             result, needs_reset = build_exception_result(
                 state,
@@ -558,7 +539,7 @@ class CodexTextBackend:
                     tools,
                     elapsed_s=round(time.monotonic() - started, 4),
                     timeout_s=eff_timeout,
-                    cancelled=self._cancelled,
+                    cancelled=self._cancel_controller.is_internally_cancelled,
                 )
         finally:
             if (
@@ -569,8 +550,6 @@ class CodexTextBackend:
                 tools.abort_accepted_capture()
             tools.close()
             self._mcp.bind_gate(None)
-            with self._turn_lock:
-                self._active_loop = self._active_task = None
             if needs_reset:
                 self._needs_reset = True
         return result

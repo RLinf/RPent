@@ -29,6 +29,11 @@ Rules enforced against the current tree:
 - ``rpent/tools/``, ``components/sim/``, and ``robots/`` must not import
   ``pydantic_ai`` (or ``pydantic_ai_harness``) so tool definitions and
   environment layers stay independent of optional planner SDKs.
+- ``rpent/planner/`` must not import ``rpent.cli``; ``rpent/planner/context/``
+  must not import ``rpent.tools``, ``rpent.prompt``, ``rpent.session``,
+  ``rpent.spatial``, ``rpent.dashboard``, or ``rpent.code_policy``; and
+  ``rpent/planner/{context,rollout}/`` must not import ``pydantic_ai`` (or
+  ``pydantic_ai_harness``) at module top level.
 - ``components/sim/`` and robot server-side environment modules
   (``robots/*/{env_server,rlinf_env,rpent_env}.py``) must not import
   ``rpent.tools``, ``rpent.prompt``, or ``rpent.planner`` so environment
@@ -80,6 +85,19 @@ CORE_TOP_LEVEL_PACKAGES = frozenset(
 CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
 ENV_SERVER_FORBIDDEN_PACKAGES = ("rpent.tools", "rpent.prompt", "rpent.planner")
 ENV_SERVER_ROBOT_FILES = frozenset({"env_server.py", "rlinf_env.py", "rpent_env.py"})
+PLANNER_CONTEXT_FORBIDDEN_PACKAGES = (
+    "rpent.tools",
+    "rpent.prompt",
+    "rpent.session",
+    "rpent.spatial",
+    "rpent.dashboard",
+    "rpent.code_policy",
+)
+PLANNER_FORBIDDEN_PACKAGES = ("rpent.cli",)
+PLANNER_NO_TOP_LEVEL_PYDANTIC_AI_PREFIXES = (
+    "rpent/planner/context/",
+    "rpent/planner/rollout/",
+)
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
 
 ERROR = "error"
@@ -190,6 +208,97 @@ def _imports(path: Path, root: Path) -> list[tuple[int, str]]:
     return imports
 
 
+def _collect_call_imports(node: ast.AST | None) -> list[tuple[int, str]]:
+    if node is None:
+        return []
+    imports: list[tuple[int, str]] = []
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call):
+            target = _literal_import_target(child)
+            if target is not None:
+                imports.append((child.lineno, target))
+    return imports
+
+
+def _collect_imports_from_nodes(
+    path: Path, root: Path, nodes: list[ast.stmt]
+) -> list[tuple[int, str]]:
+    imports: list[tuple[int, str]] = []
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.append((node.lineno, alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0:
+                if not node.module:
+                    continue
+                imports.append((node.lineno, node.module))
+                imports.extend(
+                    _named_imports(root, tuple(node.module.split(".")), node)
+                )
+            else:
+                base = _relative_target(path, root, node)
+                if base is not None:
+                    imports.append((node.lineno, ".".join(base)))
+                    imports.extend(_named_imports(root, base, node))
+        elif isinstance(node, ast.If):
+            if _is_type_checking(node.test):
+                imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
+            else:
+                imports.extend(_collect_call_imports(node.test))
+                imports.extend(_collect_imports_from_nodes(path, root, node.body))
+                imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
+        # ast.TryStar was introduced in Python 3.11; runtime supports Python 3.10.
+        elif isinstance(node, (ast.Try, getattr(ast, "TryStar", ()))):
+            imports.extend(_collect_imports_from_nodes(path, root, node.body))
+            for handler in node.handlers:
+                imports.extend(_collect_call_imports(handler.type))
+                imports.extend(_collect_imports_from_nodes(path, root, handler.body))
+            imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
+            imports.extend(_collect_imports_from_nodes(path, root, node.finalbody))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                imports.extend(_collect_call_imports(item.context_expr))
+            imports.extend(_collect_imports_from_nodes(path, root, node.body))
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            imports.extend(_collect_call_imports(node.iter))
+            imports.extend(_collect_imports_from_nodes(path, root, node.body))
+            imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
+        elif isinstance(node, ast.While):
+            imports.extend(_collect_call_imports(node.test))
+            imports.extend(_collect_imports_from_nodes(path, root, node.body))
+            imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
+        elif isinstance(node, ast.Match):
+            imports.extend(_collect_call_imports(node.subject))
+            for case in node.cases:
+                imports.extend(_collect_call_imports(case.guard))
+                imports.extend(_collect_imports_from_nodes(path, root, case.body))
+        elif isinstance(node, ast.ClassDef):
+            for expr in (*node.decorator_list, *node.bases):
+                imports.extend(_collect_call_imports(expr))
+            for kw in node.keywords:
+                imports.extend(_collect_call_imports(kw.value))
+            imports.extend(_collect_imports_from_nodes(path, root, node.body))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for expr in (
+                *node.decorator_list,
+                *node.args.defaults,
+                *node.args.kw_defaults,
+            ):
+                imports.extend(_collect_call_imports(expr))
+        else:
+            imports.extend(_collect_call_imports(node))
+    return imports
+
+
+def _top_level_imports(path: Path, root: Path) -> list[tuple[int, str]]:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return []
+    return _collect_imports_from_nodes(path, root, tree.body)
+
+
 def _under(module: str, package: str) -> bool:
     return module == package or module.startswith(f"{package}.")
 
@@ -279,7 +388,39 @@ def check_imports(root: Path) -> list[Finding]:
             continue
         relative = path.relative_to(root).as_posix()
         kind, name = owner
+        if relative.startswith(PLANNER_NO_TOP_LEVEL_PYDANTIC_AI_PREFIXES):
+            for line, module in _top_level_imports(path, root):
+                if _under(module, "pydantic_ai") or _under(
+                    module, "pydantic_ai_harness"
+                ):
+                    findings.append(
+                        Finding(
+                            path,
+                            line,
+                            f"{relative} must not have top-level import of {module}",
+                        )
+                    )
         for line, module in _imports(path, root):
+            if relative.startswith("rpent/planner/context/"):
+                for forbidden in PLANNER_CONTEXT_FORBIDDEN_PACKAGES:
+                    if _under(module, forbidden):
+                        findings.append(
+                            Finding(
+                                path,
+                                line,
+                                f"rpent/planner/context/ must not import {forbidden}",
+                            )
+                        )
+            if relative.startswith("rpent/planner/"):
+                for forbidden in PLANNER_FORBIDDEN_PACKAGES:
+                    if _under(module, forbidden):
+                        findings.append(
+                            Finding(
+                                path,
+                                line,
+                                f"rpent/planner/ must not import {forbidden}",
+                            )
+                        )
             if relative.startswith("rpent/spatial/"):
                 if relative == "rpent/spatial/__init__.py":
                     findings.append(

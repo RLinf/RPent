@@ -33,7 +33,12 @@ from rpent.planner.stateless.gate import _ToolGate, validate_program
 from rpent.planner.stateless.planner import StatelessPlanner
 from rpent.tools.base import ToolResult
 
-from .conftest import DummyRobotToolkit, ScriptedBackend, make_policy_tools
+from .conftest import (
+    DummyRobotToolkit,
+    ScriptedBackend,
+    install_fake_codex,
+    make_policy_tools,
+)
 
 
 class _RecordingSink:
@@ -676,5 +681,321 @@ def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
         assert result.stop_info["execution_certain"] is True
         assert len(backend.requests_seen) == 1
         assert tools.finish_result is None
+    finally:
+        tools.close()
+
+
+def test_interrupted_cell_emits_single_tool_result_and_usage_event(
+    unsandboxed_worker: Path,
+) -> None:
+    import threading
+    import time
+
+    from rpent.tools.base import tool
+
+    class _BlockingReadonlyRobot(DummyRobotToolkit):
+        def __init__(self) -> None:
+            self.entered = threading.Event()
+            super().__init__()
+            self.add_tool(self.wait_state)
+
+        @tool(readonly=True)
+        def wait_state(self) -> ToolResult:
+            self.entered.set()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                self.raise_if_cancelled()
+                time.sleep(0.01)
+            raise RuntimeError("wait_state was not cancelled")
+
+    sink = _RecordingSink()
+    robot = _BlockingReadonlyRobot()
+    tools = make_policy_tools(unsandboxed_worker / "cell_cancel_emit", robot)
+    cancellation = PlannerCancellation()
+    planner = StatelessPlanner(
+        ScriptedBackend([BackendTurnResult(code="robo.wait_state()")]),
+        dashboard_events=sink,
+    )
+
+    def _cancel_when_entered() -> None:
+        if robot.entered.wait(timeout=5.0):
+            cancellation.cancel()
+
+    canceller = threading.Thread(target=_cancel_when_entered, daemon=True)
+    try:
+        canceller.start()
+        res = planner.solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools,
+            max_turns=2,
+            cancellation=cancellation,
+        )
+        assert res.stop_reason == "cancelled"
+        assert res.stats["tool_calls"] == 1
+        tool_results = [
+            ev
+            for ev in sink.events
+            if isinstance(ev, TranscriptEvent)
+            and ev.payload.get("type") == "tool_result"
+        ]
+        usage_events = [ev for ev in sink.events if isinstance(ev, UsageEvent)]
+        assert len(tool_results) == 1
+        assert usage_events
+        assert usage_events[-1].tool_calls == 1
+    finally:
+        canceller.join(timeout=2.0)
+        tools.close()
+
+
+def test_internal_cancel_during_api_repair_turn_preserves_usage(
+    unsandboxed_worker: Path,
+) -> None:
+    import threading
+
+    from pydantic_ai.messages import ModelResponse
+    from pydantic_ai.messages import ToolCallPart as PydanticToolCallPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+    from pydantic_ai.usage import RequestUsage
+
+    from rpent.planner.stateless.model_backends.api import ApiBackend
+
+    calls = 0
+    second_call_entered = threading.Event()
+
+    async def _model(messages: list[Any], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return ModelResponse(
+                parts=[
+                    PydanticToolCallPart(
+                        tool_name="python",
+                        args={"code": "def broken(:"},
+                        tool_call_id="bad_1",
+                    )
+                ],
+                usage=RequestUsage(input_tokens=11, output_tokens=7),
+            )
+        second_call_entered.set()
+        await asyncio.sleep(10.0)
+        return ModelResponse(parts=[])
+
+    sink = _RecordingSink()
+    tools = make_policy_tools(unsandboxed_worker / "api_repair_cancel")
+    cancellation = PlannerCancellation()
+    backend = ApiBackend(model=FunctionModel(_model), reasoning_effort="none")
+    planner = StatelessPlanner(backend, dashboard_events=sink)
+
+    def _cancel_on_repair() -> None:
+        if second_call_entered.wait(timeout=5.0):
+            cancellation.cancel()
+
+    canceller = threading.Thread(target=_cancel_on_repair, daemon=True)
+    try:
+        canceller.start()
+        res = planner.solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools,
+            max_turns=2,
+            cancellation=cancellation,
+        )
+        assert res.stop_reason == "cancelled"
+        assert res.stats["input_tokens"] == 11
+        assert res.stats["output_tokens"] == 7
+        usage_events = [ev for ev in sink.events if isinstance(ev, UsageEvent)]
+        assert usage_events
+        assert usage_events[-1].inp == 11
+        assert usage_events[-1].out == 7
+    finally:
+        canceller.join(timeout=2.0)
+        tools.close()
+
+
+def test_internal_cancel_during_codex_turn_preserves_usage_and_cleanup(
+    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import sys
+    import threading
+    import types
+    import urllib.request
+
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:  # pragma: no cover
+        import tomli as tomllib
+
+    from rpent.planner.stateless.model_backends.codex import CodexTextBackend
+
+    monkeypatch.setenv("CODEX_HOME", str(unsandboxed_worker / "clean_codex_home"))
+    usage_emitted = threading.Event()
+    recorded: dict[str, list[Any]] = {}
+
+    def _resolve_mcp_url() -> str:
+        cfg = recorded["configs"][-1]
+        for override in cfg.config_overrides or ():
+            if isinstance(override, str) and override.startswith("mcp_servers="):
+                parsed = tomllib.loads(override)
+                return str(parsed["mcp_servers"]["rpent"]["url"])
+        raise AssertionError("Codex config did not include rpent mcp_servers override")
+
+    def _post_invalid_python_mcp_call(mcp_url: str, req_id: int) -> dict[str, Any]:
+        payload = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {"name": "python", "arguments": {"code": "def bad(:"}},
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            mcp_url,
+            data=payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=5) as resp:
+            assert resp.status == 200
+            return json.loads(resp.read().decode("utf-8"))
+
+    class _SlowUsageTurn:
+        async def interrupt(self) -> None:
+            raise TimeoutError("interrupt timed out")
+
+        async def stream(self):
+            yield types.SimpleNamespace(
+                method="thread/tokenUsage/updated",
+                payload={
+                    "tokenUsage": {
+                        "last": {
+                            "inputTokens": 23,
+                            "cachedInputTokens": 5,
+                            "outputTokens": 13,
+                        }
+                    }
+                },
+            )
+            # Submit 3 invalid cells over the real loopback MCP endpoint so Codex
+            # hits the retry cap and sets cleanup_incomplete=True when interrupt()
+            # times out, then block in post-interrupt drain until internal cancel.
+            mcp_url = _resolve_mcp_url()
+            for req_id in range(1, 4):
+                body = await asyncio.to_thread(
+                    _post_invalid_python_mcp_call, mcp_url, req_id
+                )
+                result_text = json.dumps(body)
+                assert "SyntaxError" in result_text, (
+                    f"expected SyntaxError from invalid MCP submission, got {body!r}"
+                )
+                yield types.SimpleNamespace(
+                    method="item/completed",
+                    payload={
+                        "item": {
+                            "type": "mcpToolCall",
+                            "server": "rpent",
+                            "tool": "python",
+                            "status": "completed",
+                            "arguments": {"code": "def bad(:"},
+                        }
+                    },
+                )
+            # Reaching the next stream step proves codex already ran
+            # _safe_interrupt() and set state.cleanup_incomplete = True.
+            yield types.SimpleNamespace(method="item/delta", payload={})
+            usage_emitted.set()
+            await asyncio.sleep(10.0)
+
+    recorded.update(install_fake_codex(monkeypatch, lambda *a: _SlowUsageTurn()))
+    sink = _RecordingSink()
+    tools = make_policy_tools(unsandboxed_worker / "codex_cancel_workdir")
+    cancellation = PlannerCancellation()
+    backend = CodexTextBackend(cwd=unsandboxed_worker / "codex_cwd")
+    planner = StatelessPlanner(backend, dashboard_events=sink)
+
+    def _cancel_after_usage() -> None:
+        if usage_emitted.wait(timeout=5.0):
+            cancellation.cancel()
+
+    canceller = threading.Thread(target=_cancel_after_usage, daemon=True)
+    try:
+        canceller.start()
+        res = planner.solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools,
+            max_turns=2,
+            cancellation=cancellation,
+        )
+        assert res.stop_reason == "cancelled"
+        assert res.stop_info is not None
+        assert res.stop_info["cleanup_complete"] is False
+        assert res.stop_info["allow_new_session"] is False
+        assert res.stats["input_tokens"] == 23
+        assert res.stats["output_tokens"] == 13
+        usage_events = [ev for ev in sink.events if isinstance(ev, UsageEvent)]
+        assert usage_events
+        assert usage_events[-1].inp == 23
+        assert usage_events[-1].out == 13
+    finally:
+        canceller.join(timeout=2.0)
+        asyncio.run(backend.aclose())
+        tools.close()
+
+
+def test_cell_cancelled_before_start_emits_tool_result_and_usage_event(
+    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling an accepted cell before a record exists still pairs tool_result."""
+    from rpent.planner.stateless import planner as planner_module
+
+    sink = _RecordingSink()
+    tools = make_policy_tools(unsandboxed_worker / "cell_cancel_before_start")
+    cancellation = PlannerCancellation()
+    planner = StatelessPlanner(
+        ScriptedBackend([BackendTurnResult(code="x = 1")]),
+        dashboard_events=sink,
+    )
+
+    async def _cancel_before_cell_starts(*args: Any, **kwargs: Any) -> Any:
+        cancellation.cancel()
+        await asyncio.sleep(0)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        planner_module, "_execute_python_cell_safely", _cancel_before_cell_starts
+    )
+    try:
+        res = planner.solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools,
+            max_turns=2,
+            cancellation=cancellation,
+        )
+        assert res.stop_reason == "cancelled"
+        assert res.stats["tool_calls"] == 0
+        tool_calls = [
+            ev
+            for ev in sink.events
+            if isinstance(ev, TranscriptEvent) and ev.payload.get("type") == "tool_call"
+        ]
+        tool_results = [
+            ev
+            for ev in sink.events
+            if isinstance(ev, TranscriptEvent)
+            and ev.payload.get("type") == "tool_result"
+        ]
+        usage_events = [ev for ev in sink.events if isinstance(ev, UsageEvent)]
+        assert len(tool_calls) == 1
+        assert len(tool_results) == 1
+        assert "cancelled during cell execution" in tool_results[0].payload["result"]
+        assert usage_events
+        assert usage_events[-1].tool_calls == 0
     finally:
         tools.close()

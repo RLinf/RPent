@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -36,10 +37,15 @@ from rpent.planner.context.types import (
     dump_json_strict,
     sanitize_json_value,
 )
-from rpent.prompt.stateless_code import PROTECTED_SECTION_RE
 
 FULL_FEEDBACK_LAYOUT = "full_feedback.reconstructed_history.v1"
 FEEDBACK_POLICY = "structured_no_process_logs.v1"
+# Kept in sync with rpent.prompt.stateless_code.PROTECTED_SECTION_RE via unit
+# tests so rpent/planner/context/ avoids importing rpent.prompt.
+DEFAULT_PROTECTED_SECTION_RE = re.compile(
+    r"(?im)^(?:═+\s*\n\s*)?"
+    r"(?:Robot operating knowledge|API reference|(?:API REFERENCE|TASK)\s*:)"
+)
 
 RECONSTRUCTED_HISTORY_FORMAT_PROMPT = f"""
 Input format (`{FULL_FEEDBACK_LAYOUT}`) and feedback policy (`{FEEDBACK_POLICY}`):
@@ -145,6 +151,19 @@ class ReconstructedHistoryStrategy(BaseContextStrategy):
         codex_sandbox="read-only",
     )
 
+    def __init__(
+        self,
+        protected_section_re: re.Pattern[str] | None = DEFAULT_PROTECTED_SECTION_RE,
+    ) -> None:
+        """Initialize the strategy with an optional protected-section anchor pattern.
+
+        Args:
+            protected_section_re: Regex matching the start of protected prompt
+                sections before which the format instructions are injected, or
+                ``None`` to always append the format prompt at the end.
+        """
+        self._protected_section_re = protected_section_re
+
     def adapt_system_prompt(self, system_prompt: str) -> str:
         """Inject the reconstructed-history wire-format prompt idempotently."""
         if (
@@ -152,7 +171,11 @@ class ReconstructedHistoryStrategy(BaseContextStrategy):
             or RECONSTRUCTED_HISTORY_FORMAT_PROMPT in system_prompt
         ):
             return system_prompt
-        match = PROTECTED_SECTION_RE.search(system_prompt)
+        match = (
+            self._protected_section_re.search(system_prompt)
+            if self._protected_section_re is not None
+            else None
+        )
         if match is not None:
             head = system_prompt[: match.start()].rstrip()
             tail = system_prompt[match.start() :]

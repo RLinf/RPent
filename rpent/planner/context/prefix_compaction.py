@@ -20,7 +20,7 @@ import hashlib
 import json
 import math
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from rpent.planner.context.adapters import item_to_openai_messages
@@ -340,6 +340,15 @@ def next_prompt_tokens(
     )
 
 
+def _non_opening_image_count(items: Sequence[Item], preserve_opening: bool) -> int:
+    start = 1 if preserve_opening else 0
+    return sum(
+        1
+        for i in range(start, len(items))
+        if any(isinstance(part, ImagePart) for part in items[i].parts)
+    )
+
+
 def _prune_request_items(items: list[Item], cfg: PrefixCompactionConfig) -> bool:
     """Keep recent image observations and reasoning independently, newest first."""
     images, thinking = cfg.keep_recent_images, cfg.keep_recent_thinking
@@ -440,28 +449,73 @@ class PrefixCompactionStrategy(BaseCompactionStrategy):
 
         kept = list(request.items)
         changed = _prune_request_items(kept, cfg)
-        if changed and not over_items:
-            candidate = Request(system=request.system, items=tuple(kept))
-            before = (
-                estimated
-                if estimated is not None
-                else estimate_openai_request_tokens(
-                    request, tools, text_counter, image_counter
+        # Tier-1 evaluation: accept in-place pruning before sliding messages if it
+        # satisfies the token budget (or drops an image under force mode).
+        if not over_items and (changed or (force and cfg.keep_recent_images > 1)):
+            before: int | None = estimated
+            images_before: int | None = None
+
+            def _prune_outcome() -> tuple[Request, int, bool, int]:
+                # Measure token savings and whether any non-opening image was dropped.
+                nonlocal before, images_before
+                if before is None:
+                    before = estimate_openai_request_tokens(
+                        request, tools, text_counter, image_counter
+                    )
+                if images_before is None:
+                    images_before = _non_opening_image_count(
+                        request.items, cfg.preserve_opening_images
+                    )
+                cand = Request(system=request.system, items=tuple(kept))
+                delta = max(
+                    0,
+                    before
+                    - estimate_openai_request_tokens(
+                        cand, tools, text_counter, image_counter
+                    ),
                 )
-            )
-            saved = max(
-                0,
-                before
-                - estimate_openai_request_tokens(
-                    candidate, tools, text_counter, image_counter
-                ),
-            )
-            if (
-                limit is None
-                or current_tokens is None
-                or current_tokens - saved <= limit
-            ) and (not force or saved):
-                return candidate
+                images_after = _non_opening_image_count(
+                    kept, cfg.preserve_opening_images
+                )
+                dropped_image = images_after < images_before
+                return cand, delta, dropped_image, images_after
+
+            def _can_return(saved: int, dropped_image: bool, images_after: int) -> bool:
+                # Normal mode only needs to fit the limit; force mode requires real
+                # savings and prefers dropping at least one image when relaxation is
+                # still possible (never below one retained non-opening image).
+                if not force:
+                    return (
+                        limit is None
+                        or current_tokens is None
+                        or current_tokens - saved <= limit
+                    )
+                if saved <= 0:
+                    return False
+                if (
+                    limit is not None
+                    and current_tokens is not None
+                    and current_tokens > limit
+                ):
+                    return current_tokens - saved <= limit
+                can_relax_images = cfg.keep_recent_images > 1 and images_after > 1
+                return dropped_image or not can_relax_images
+
+            if changed:
+                candidate, saved, dropped_image, images_after = _prune_outcome()
+                if _can_return(saved, dropped_image, images_after):
+                    return candidate
+
+            # Force fallback: step down image retention (floor 1) against `kept`
+            # until the acceptance contract holds or no more images can be dropped.
+            if force and cfg.keep_recent_images > 1:
+                for relaxed_keep in range(cfg.keep_recent_images - 1, 0, -1):
+                    relaxed_cfg = replace(cfg, keep_recent_images=relaxed_keep)
+                    if _prune_request_items(kept, relaxed_cfg):
+                        changed = True
+                        candidate, saved, dropped_image, images_after = _prune_outcome()
+                        if _can_return(saved, dropped_image, images_after):
+                            return candidate
 
         cutoff = find_safe_cutoff(kept, cfg.keep_messages)
         start = (

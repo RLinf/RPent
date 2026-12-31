@@ -31,6 +31,7 @@ from pydantic_ai.usage import RequestUsage
 from rpent.planner.context.strategy import Request
 from rpent.planner.context.types import Item
 from rpent.planner.context.types import TextPart as CtxTextPart
+from rpent.planner.stateless._types import BackendTurnResult
 from rpent.planner.stateless.gate import _ToolGate
 from rpent.planner.stateless.model_backends.api import ApiBackend
 from rpent.prompt.stateless_code import PYTHON_TOOL_FORMAT_GUIDANCE
@@ -281,23 +282,17 @@ def test_api_backend_validation_capture_and_finish_reason_errors(
         tools.close()
 
 
-def test_external_cancel_propagates_on_python_310(
-    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
+def test_external_cancel_propagates_and_submission_edge_cases(
+    unsandboxed_worker: Path,
 ) -> None:
-    from rpent.planner.stateless._types import external_cancel_requested
-
-    monkeypatch.setattr("rpent.planner.stateless._types.sys.version_info", (3, 10, 12))
-    assert external_cancel_requested(cancel_requested=False) is True
-    assert external_cancel_requested(cancel_requested=True) is False
-
     entered = asyncio.Event()
 
-    async def _slow_model(messages: Any, info: Any) -> ModelResponse:
+    async def _slow_model(messages: list[Any], info: AgentInfo) -> ModelResponse:
         entered.set()
         await asyncio.sleep(10.0)
         return ModelResponse(parts=[TextPart(content="late")])
 
-    tools = make_policy_tools(unsandboxed_worker / "api_cancel_310")
+    tools = make_policy_tools(unsandboxed_worker / "api_cancel_external")
     try:
         backend = ApiBackend(model=FunctionModel(_slow_model), reasoning_effort="none")
         gate = _ToolGate(tools)
@@ -383,5 +378,33 @@ def test_external_cancel_propagates_on_python_310(
             reasoning_effort="high",
         )
         assert anthropic_backend._settings["max_tokens"] > 16384
+    finally:
+        tools.close()
+
+
+def test_internal_cancel_returns_cancelled_status(unsandboxed_worker: Path) -> None:
+    entered = asyncio.Event()
+
+    async def _slow_model(messages: list[Any], info: AgentInfo) -> ModelResponse:
+        entered.set()
+        await asyncio.sleep(10.0)
+        return ModelResponse(parts=[TextPart(content="late")])
+
+    tools = make_policy_tools(unsandboxed_worker / "api_cancel_internal")
+    try:
+        backend = ApiBackend(model=FunctionModel(_slow_model), reasoning_effort="none")
+        gate = _ToolGate(tools)
+        gate.begin_turn(turn=1, next_cell_index=1)
+
+        async def _run_internal() -> BackendTurnResult:
+            task = asyncio.create_task(
+                backend.submit_turn(request=_simple_request(), tools=gate)
+            )
+            await entered.wait()
+            backend.cancel()
+            return await task
+
+        result = asyncio.run(_run_internal())
+        assert result.status == "cancelled"
     finally:
         tools.close()
