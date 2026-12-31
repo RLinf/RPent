@@ -98,6 +98,15 @@ For packaging, the PyPI wheel (``RPENT_WHEEL_SCOPE=core``) ships only
 a source checkout builds isolated environments for ``robots/`` and
 ``components/`` from their ``component.toml`` manifests via ``rpent install``.
 
+Because simulators and action models pin incompatible Python, CUDA, and MuJoCo
+versions, ``cli/`` packages a zero-dependency ``rpent`` launcher separately from
+component virtual environments under ``.rpent/venvs/``. The launcher locates the
+active source checkout, runs ``install``, ``list``, ``check``, and ``doctor``
+against its manifests, and re-execs runtime subcommands (``run``, ``check-llm``,
+``memory``, ``flywheel``) into the target virtual environment—resolving
+``--venv`` first, then an active ``VIRTUAL_ENV``, then the matching default
+checkout environment recorded in ``rpent-install.json``.
+
 .. code-block:: text
 
    rpent/            # Core: contracts, scheduling, model bases
@@ -133,6 +142,7 @@ a source checkout builds isolated environments for ``robots/`` and
      models/         # Model services, one installable component each
      tools/          # Tools that depend only on rpent and model clients
      infra/          # Infrastructure components: a manifest and no code
+   cli/              # Zero-dependency rpent launcher package
    rpent-install.sh  # Bootstrap the installer from a fresh checkout
    tests/
      tooling/        # Repository layout and import-boundary checks

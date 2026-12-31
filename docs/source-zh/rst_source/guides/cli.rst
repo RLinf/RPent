@@ -11,13 +11,7 @@
 子命令
 ------
 
-在 ``rpent run``、``rpent check-llm``、``rpent memory``、``rpent flywheel``、``rpent tool-cases`` 或 ``rpent tool-eval`` 后紧跟 ``--venv <目录>``，即可选择虚拟环境，无需手动激活。
-
-.. code-block:: bash
-
-   rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
-   rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
-   rpent tool-eval --venv .venv-libero move_to --help
+``rpent`` 将环境管理（``install``、``list``、``check``、``doctor``）、任务运行（``run``）和常用工具（``check-llm``、``memory``、``flywheel``、``tool-cases``、``tool-eval``）统一在同一入口下。
 
 .. list-table::
    :header-rows: 1
@@ -43,6 +37,25 @@
      - 从录制的轨迹中导出工具评测用例（见 :doc:`tool_evaluation`）。
    * - ``rpent tool-eval``
      - 回放用例，评测工具表现。
+
+.. dropdown:: 环境选择与 ``--venv``
+
+   ``rpent`` 按以下优先级选择目标虚拟环境：
+
+   1. 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory``、``rpent flywheel``、``rpent tool-cases`` 或 ``rpent tool-eval`` 之后的显式 ``--venv <目录>`` 参数。
+   2. 当前已激活的虚拟环境（``VIRTUAL_ENV``）。
+   3. 仓库 ``.rpent/venvs/`` 下匹配的默认环境：``rpent run --robot <名称>`` 匹配 ``robot-<名称>``\ （或唯一包含该机器人的组合环境），``rpent flywheel`` 匹配 ``tool-flywheel``，``rpent check-llm`` 选用包含规划器依赖的环境，``rpent memory`` 选用任一已安装的默认环境。
+
+   运行 ``rpent tool-cases`` 或 ``rpent tool-eval`` 时，启动器不会自动选择默认环境。
+
+   ``rpent doctor --robot <名称>`` 始终直接检查 ``robot-<名称>`` 对应的默认环境，不受当前已激活虚拟环境影响。若多个组合默认环境同时包含同一组件，请传入 ``--venv <目录>`` 指定目标环境。
+
+   .. code-block:: bash
+
+      rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
+      rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
+      rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
+      rpent tool-eval --venv .venv-libero move_to --help
 
 常用参数
 ------------

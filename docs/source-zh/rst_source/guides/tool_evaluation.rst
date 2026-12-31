@@ -21,6 +21,8 @@ RPent 可以从轨迹中导出工具调用作为评测用例。修改工具后�
 
 导出或回放用例前，请按 :doc:`安装指南 <../get_started/installation>` 从 RPent 源码仓库创建对应的机器人环境。其他机器人如何接入工具评测，见 :ref:`add-robot-tool-evaluation`。
 
+运行下文的 LIBERO 示例前，先用 ``source .rpent/venvs/robot-libero/bin/activate`` 激活默认环境，也可在 ``rpent tool-cases`` 或 ``rpent tool-eval`` 后紧跟 ``--venv <目录>`` 指定环境。
+
 导出用例
 --------
 

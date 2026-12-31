@@ -27,6 +27,10 @@ Before exporting or replaying cases, follow :doc:`../get_started/installation`
 to set up a robot environment from an RPent source checkout. To add support
 for another robot, see :ref:`add-robot-tool-evaluation`.
 
+For the LIBERO examples below, activate the default environment with
+``source .rpent/venvs/robot-libero/bin/activate`` or pass ``--venv <dir>``
+immediately after ``rpent tool-cases`` or ``rpent tool-eval``.
+
 Export Cases
 ------------
 

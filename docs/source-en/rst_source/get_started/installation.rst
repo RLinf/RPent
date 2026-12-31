@@ -12,30 +12,36 @@ Requirements
 - Linux ``x86_64`` and `uv <https://docs.astral.sh/uv/getting-started/installation/>`_.
 - Python 3.10–3.12. ``rpent install`` picks the newest version supported by
   all requested components and installs it with ``uv``.
-- An NVIDIA GPU and driver compatible with the selected component's PyTorch build.
+- An NVIDIA GPU and driver compatible with the selected component's PyTorch
+  build (not required for CPU-only MetaWorld or infra environments).
 
 Install an Environment
 ----------------------
 
-Clone the repository, install the ``rpent`` launcher once (so ``rpent`` is
-available before any ``.venv-*`` exists), then create and activate your robot
+Clone the repository, install the ``rpent`` launcher once, and install a robot
 environment:
 
 .. code-block:: bash
 
    git clone https://github.com/RLinf/RPent rpent && cd rpent
    uv tool install ./cli
-   rpent install --robot libero --venv .venv-libero
-   source .venv-libero/bin/activate
+   rpent install --robot libero
 
-To run tasks without activating the environment, pass ``--venv``:
-``rpent run --venv .venv-libero --robot libero ...``.
+By default, ``rpent install`` creates the virtual environment under
+``.rpent/venvs/robot-<name>`` (or ``.rpent/venvs/<components joined by +>`` when
+composing multiple components). ``rpent run --robot <name>`` uses that
+environment automatically without activating it.
+
+To install to a custom path instead, pass ``--venv <dir>`` (for example,
+``rpent install --robot libero --venv .venv-libero``), then activate it
+(``source .venv-libero/bin/activate``) or pass ``--venv .venv-libero`` to
+``rpent run``.
 
 .. note::
 
-   Without the ``rpent`` launcher, run the same ``install``, ``list``, ``check``, and
-   ``doctor`` commands through ``bash requirements/install.sh`` (for example,
-   ``bash requirements/install.sh install --robot libero --venv .venv-libero``).
+   Without the ``rpent`` launcher, run the same ``install``, ``list``,
+   ``check``, and ``doctor`` commands through ``bash requirements/install.sh``
+   (for example, ``bash requirements/install.sh install --robot libero``).
 
 Common installer options:
 
@@ -58,8 +64,7 @@ Pass ``--torch-backend`` to select a PyTorch wheel index (``auto``, ``cpu``,
 
 .. code-block:: bash
 
-   rpent install --robot libero --venv .venv-libero \
-     --use-mirror --torch-backend cu126
+   rpent install --robot libero --use-mirror --torch-backend cu126
 
 To use a custom PyPI mirror, pass
 ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple`` or set
@@ -81,37 +86,37 @@ guide for extra system prerequisites or asset downloads.
      - Install command
      - Python & guide
    * - LIBERO / LIBERO-PRO
-     - ``rpent install --robot libero --venv .venv-libero``
+     - ``rpent install --robot libero``
      - 3.12 · :doc:`../simulators/libero`
    * - LIBERO-plus
      - ``rpent install --robot libero_plus --venv .venv-libero-plus``
-     - 3.12 · :doc:`../simulators/libero`
+     - 3.12 · :doc:`../simulators/libero` (run with ``--venv .venv-libero-plus --robot libero --libero-type plus``)
    * - RoboCasa365
-     - ``rpent install --robot robocasa --venv .venv-robocasa``
+     - ``rpent install --robot robocasa``
      - 3.10 · :doc:`../simulators/robocasa`
    * - RoboTwin
-     - ``rpent install --robot robotwin --venv .venv-robotwin``
+     - ``rpent install --robot robotwin``
      - 3.11 · :doc:`../simulators/robotwin`
    * - MetaWorld
-     - ``rpent install --robot metaworld --venv .venv-metaworld``
+     - ``rpent install --robot metaworld``
      - 3.12 · :doc:`../simulators/metaworld`
    * - RoboLab
-     - ``rpent install --robot robolab --venv .venv-robolab-policy``
+     - ``rpent install --robot robolab``
      - 3.11 · :doc:`../simulators/robolab`
    * - RoboDojo
-     - ``rpent install --robot robodojo --venv .venv-robodojo``
+     - ``rpent install --robot robodojo``
      - 3.11 · :doc:`../simulators/robodojo`
    * - EFE (host debug)
-     - ``rpent install --robot efe --venv .venv-efe``
+     - ``rpent install --robot efe``
      - 3.12 · :doc:`../simulators/efe` (Harbor trials use ``$EFE_ROOT/.venv``)
    * - Single-Arm Franka
-     - ``rpent install --robot franka --venv .venv-franka-real``
+     - ``rpent install --robot franka``
      - 3.12 · :doc:`../real_world_robots/franka`
    * - Dual-Arm Franka
-     - ``rpent install --robot dual_franka --venv .venv-dual-franka-real``
+     - ``rpent install --robot dual_franka``
      - 3.12 · :doc:`../real_world_robots/dual_franka`
    * - YAM (control machine)
-     - ``rpent install --robot yam --venv .venv-yam-real``
+     - ``rpent install --robot yam``
      - 3.11 · :doc:`../real_world_robots/yam`
 
 .. dropdown:: Standalone Model and Developer Environments
@@ -146,11 +151,14 @@ guide for extra system prerequisites or asset downloads.
 Verify an Environment
 ---------------------
 
-Run ``rpent doctor`` to verify that the installed environment matches its
-manifests, passes dependency checks, and imports every installed component:
+Run ``rpent doctor`` to verify that an installed virtual environment matches its
+manifests, passes dependency checks, and imports every installed component. Pass
+``--robot <name>`` for a default checkout environment (including a composed
+environment containing that robot), or ``--venv <dir>`` for a custom path:
 
 .. code-block:: bash
 
+   rpent doctor --robot libero
    rpent doctor --venv .venv-libero
 
 .. dropdown:: Diagnostic Details and ``--fingerprint``
@@ -227,7 +235,8 @@ manifests, passes dependency checks, and imports every installed component:
 .. dropdown:: Environment Reuse, Extra Packages, and Wheel Scope
 
    - **Default path:** omitting ``--venv`` installs into
-     ``.rpent/venvs/<components joined by +>`` inside the checkout.
+     ``.rpent/venvs/<components joined by +>`` inside the checkout (for a single
+     robot, ``.rpent/venvs/robot-<name>``).
    - **Reuse and extra packages:** re-running ``rpent install`` for the same set
      of components updates packages in place and preserves extra installed
      packages (such as ``modelscope``, ``pre-commit``, or editable RLinf
@@ -274,7 +283,7 @@ mode, or reinstall only the affected package from its ``uv pip freeze`` line:
 .. code-block:: bash
 
    # Option 1: recreate the environment without symlink mode
-   UV_LINK_MODE=copy rpent install --robot libero --venv .venv-libero --force
+   UV_LINK_MODE=copy rpent install --robot libero --force
 
    # Option 2: reinstall only the affected package in copy mode
    uv pip install --link-mode copy --reinstall-package <package> --no-deps "<requirement>"
@@ -295,4 +304,4 @@ Slow Installs, GitHub Clone Stalls, or Cache Lock Timeouts
   .. code-block:: bash
 
      GITHUB_PREFIX=https://<your-github-proxy>/ \
-     rpent install --robot libero --venv .venv-libero --use-mirror
+     rpent install --robot libero --use-mirror

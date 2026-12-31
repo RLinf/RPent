@@ -13,15 +13,7 @@ for an environment's full task options.
 Subcommands
 -----------
 
-To run without activating a virtual environment, pass ``--venv <dir>``
-immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``,
-``rpent flywheel``, ``rpent tool-cases``, or ``rpent tool-eval``.
-
-.. code-block:: bash
-
-   rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
-   rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
-   rpent tool-eval --venv .venv-libero move_to --help
+``rpent`` groups environment management (``install``, ``list``, ``check``, ``doctor``), task execution (``run``), and utilities (``check-llm``, ``memory``, ``flywheel``, ``tool-cases``, ``tool-eval``) under one command.
 
 .. list-table::
    :header-rows: 1
@@ -47,6 +39,25 @@ immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``,
      - Export tool evaluation cases from recorded trajectories (see :doc:`tool_evaluation`).
    * - ``rpent tool-eval``
      - Replay the cases and measure tool performance.
+
+.. dropdown:: Environment Selection and ``--venv``
+
+   ``rpent`` selects a target virtual environment in this order:
+
+   1. An explicit ``--venv <dir>`` passed immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``, ``rpent flywheel``, ``rpent tool-cases``, or ``rpent tool-eval``.
+   2. The active virtual environment (``VIRTUAL_ENV``).
+   3. A matching default environment under ``.rpent/venvs/`` in the checkout: ``rpent run --robot <name>`` matches ``robot-<name>`` (or a unique composed environment containing it), ``rpent flywheel`` matches ``tool-flywheel``, ``rpent check-llm`` picks an environment with planner dependencies, and ``rpent memory`` uses any installed checkout environment.
+
+   The launcher does not look for a default environment for ``rpent tool-cases`` or ``rpent tool-eval``.
+
+   ``rpent doctor --robot <name>`` always targets the default environment for ``robot-<name>`` directly, ignoring ``VIRTUAL_ENV``. If multiple composed default environments contain the same component, pass ``--venv <dir>`` to choose one.
+
+   .. code-block:: bash
+
+      rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
+      rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
+      rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
+      rpent tool-eval --venv .venv-libero move_to --help
 
 Common Options
 --------------
