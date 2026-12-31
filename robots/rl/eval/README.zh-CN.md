@@ -4,24 +4,16 @@
 
 ## 快速开始
 
-用 [RUA-R1](https://huggingface.co/RLinf/RUA-R1) 在 LIBERO 上试跑两个回合。试跑使用一台配有 8 张 H100（每张 80 GB）的机器，无需训练数据或 Isaac Sim。
+<a name="准备评测节点"></a>用 [RUA-R1](https://huggingface.co/RLinf/RUA-R1) 在 LIBERO 上跑两个回合，无需训练数据或 Isaac Sim。
 
-### 评测预算
-
-四项评测中，每回合模型最多回复 **100 次**，仿真器最多执行 **25,000 步**。每次调用 `execute_actions` [最多执行 4 个动作](PROTOCOL.md#sampling-and-action-limits)。
-
-### 准备评测节点
-
-> [评测脚本](scripts/run_tier1_eval.py) 会停止相关服务并清理共享内存。运行前确认节点上没有其他任务。
-
-在同一终端运行后续命令。如需更改默认目录 `$HOME/rua-r1`，先设置 `RPENT_ROOT`。
+[评测脚本](scripts/run_tier1_eval.py) 会停止相关服务并清理共享内存。在空闲节点上用同一终端运行以下命令。
 
 <details>
-<summary>从空目录安装</summary>
+<summary>首次安装与硬件配置</summary>
 
-准备 Linux、Bash、Git LFS、[uv](https://docs.astral.sh/uv/getting-started/installation/)、CUDA 13（含 NVCC）和 NVIDIA EGL，并申请 [SAM 3 访问权限](https://huggingface.co/facebook/sam3)。
+默认配置为单机 8 张 H100（每张 80 GB）。先申请 [SAM 3 访问权限](https://huggingface.co/facebook/sam3)，准备 CUDA 13（含 `nvcc`）、NVIDIA EGL、Git LFS 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。
 
-[安装脚本](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/install_rua_r1.sh) 会下载评测所需的 Qwen3.8-27B。安装系统包需要 root 或免密 sudo。已装好[系统依赖](https://rlinf.readthedocs.io/zh-cn/latest/rst_source/start/installation.html)时可在安装命令末尾加 `--no-root`。
+[安装脚本](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/install_rua_r1.sh) 会下载 Qwen3.8-27B，评测时使用它的分词器。安装系统包需要 root 或免密 sudo。已装好[系统依赖](https://rlinf.readthedocs.io/zh-cn/latest/rst_source/start/installation.html)时，可在 `install_rua_r1.sh` 后加 `--no-root`。
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -35,28 +27,28 @@ bash "$RPENT_ROOT/repos/RPent/robots/rl/deploy/install_sim.sh" libero
 
 </details>
 
-```bash
-export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
-cd "$RPENT_ROOT/repos/RPent"
-```
+> <a name="评测预算"></a>每回合模型最多回复 **100 次**，仿真器最多执行 **25,000 步**。每次调用 `execute_actions` [最多执行 4 个动作](PROTOCOL.md#sampling-and-action-limits)。
 
 ### 选择模型
 
-默认下载 Stage 2 第 200 步的权重。评测 [Stage 1 第 65 步](https://huggingface.co/RLinf/RUA-R1-Stage1)时，将首行改为 `repo=RUA-R1-Stage1`。已有本地权重时，跳过下载，在下方设置 `tag` 和 `model`。
+默认下载 Stage 2（第 200 步）。下载 [Stage 1（第 65 步）](https://huggingface.co/RLinf/RUA-R1-Stage1) 时，改用 `tag=RUA-R1-Stage1`。已有本地权重可跳过下载。
 
 ```bash
-repo=RUA-R1
-tag="$repo"
-model="$RPENT_ROOT/models/$repo"
-"$RPENT_ROOT/envs/rl27/bin/hf" download "RLinf/$repo" --local-dir "$model"
+export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
+cd "$RPENT_ROOT/repos/RPent"
+tag=RUA-R1
+model="$RPENT_ROOT/models/$tag"
+"$RPENT_ROOT/envs/rl27/bin/hf" download "RLinf/$tag" --local-dir "$model"
 ```
 
 <details>
-<summary>使用本地 checkpoint 或基座模型（跳过下载）</summary>
+<summary>使用本地 checkpoint 或基座模型</summary>
 
-只运行所选模型对应的一行，去掉行首的 `#`（如有）。第一行对应 [Stage 1](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#4-训练与评测)。
+下方示例使用 [Stage 1 训练结果](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#4-训练与评测)。切换模型时，用注释中的一行替换 `tag=stage1_step65` 所在行，去掉行首的 `#`。
 
 ```bash
+export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
+cd "$RPENT_ROOT/repos/RPent"
 tag=stage1_step65 model="$RPENT_ROOT/runs/rua-stage1/checkpoints/global_step_65/actor/hf_checkpoint"
 # tag=stage2_step200 model="$RPENT_ROOT/runs/rua-stage2/checkpoints/global_step_200/actor/hf_checkpoint"
 # tag=qwen3.8_27b_base model="$RPENT_ROOT/models/Qwen3.8-27B"
@@ -64,27 +56,27 @@ tag=stage1_step65 model="$RPENT_ROOT/runs/rua-stage1/checkpoints/global_step_65/
 
 </details>
 
-### 在 LIBERO 上试跑两个回合
+### 试跑两个回合
 
 ```bash
 bash robots/rl/eval/run_eval.sh --model-tag "${tag}-libero-check" \
   --model-path "$model" --envs libero --limit 2
 ```
 
-看到 `Sim Eval Complete` 后，检查 `$RPENT_ROOT/runs/eval/${tag}-libero-check/libero/` 下是否有两份 `episodes/*/trajectory.json`。汇总会将未运行的 198 个回合标为缺失。
+看到 `Sim Eval Complete` 后，检查 `$RPENT_ROOT/runs/eval/${tag}-libero-check/libero/` 下的两份 `episodes/*/trajectory.json`。汇总中其余 198 个回合显示为缺失。
 
 ## 四项仿真评测
 
-先[准备评测节点](#准备评测节点)并[选择模型](#选择模型)，可跳过试跑。评测种子已随仓库提供。
+[准备评测节点](#准备评测节点)并[选择模型](#选择模型)后，可跳过试跑。仓库已提供任务和种子。
 
-下载 [Isaac Sim 资源](../README.zh-CN.md#准备资源)并安装 [RoboLab 系统依赖](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robolab.html)。RoboLab 使用 CUDA 12.8，SGLang 使用 CUDA 13。
+下载 [Isaac Sim 资源](../README.zh-CN.md#准备资源)并安装 [RoboLab 系统依赖](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robolab.html)。RoboLab 使用 CUDA 12.8，SGLang 使用 CUDA 13。
 
 ```bash
 cd "$RPENT_ROOT/repos/RPent"
 bash robots/rl/deploy/install_sim.sh robolab robotwin
 ```
 
-试跑结果单独保存。四项评测中断后，沿用原 `tag` 可跳过已完成的回合。更换模型或调整[预算](#评测预算)时，使用新 `tag`。
+试跑结果单独保存。续跑四项评测时沿用原 `tag`，更换模型或调整[预算](#评测预算)时换用新 `tag`。
 
 ```bash
 bash robots/rl/eval/run_eval.sh --model-tag "$tag" --model-path "$model" \
@@ -93,12 +85,12 @@ bash robots/rl/eval/run_eval.sh --model-tag "$tag" --model-path "$model" \
 
 ### 查看结果
 
-1,469 个有效回合各有一条结果后，`$RPENT_ROOT/runs/eval/$tag/tier1_summary.md` 会显示四项平均成功率（**Four-benchmark mean**）。九项均分见[论文表 2](../../../README.zh-CN.md#论文结果)。
+在 `$RPENT_ROOT/runs/eval/$tag/tier1_summary.md` 查看结果。1,469 个有效回合各有一条结果后，汇总中会显示四项平均成功率（**Four-benchmark mean**）。
 
 <details>
 <summary>排查缺失或重复的回合</summary>
 
-在 `tier1_summary.json` 中查看 `missing_query_ids` 和 `duplicate_query_ids`，再检查对应基准的 `rollout.log` 和 `infra_errors.jsonl`。排除问题后用原模型和 `tag` 重新运行。
+在 `tier1_summary.json` 中查看 `missing_query_ids` 和 `duplicate_query_ids`，再查对应基准的 `rollout.log` 和 `infra_errors.jsonl`。排除问题后用原模型和 `tag` 重跑。
 
 </details>
 
@@ -107,7 +99,7 @@ bash robots/rl/eval/run_eval.sh --model-tag "$tag" --model-path "$model" \
 <details>
 <summary>四项基准的任务、种子和计分规则</summary>
 
-[评测清单](benchmarks/tier1/) 固定了任务、初始状态和种子。每个有效回合只计一次（Pass@1）。
+[评测清单](benchmarks/tier1/) 固定了任务、初始状态和种子。每个有效回合只计一次（Pass@1）。九项均分见[论文表 2](../../../README.zh-CN.md#论文结果)。
 
 | 基准 | 任务数 | 初始状态或种子 | 有效回合 |
 | --- | ---: | --- | ---: |

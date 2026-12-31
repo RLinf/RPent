@@ -1,20 +1,15 @@
-# 为 RUA-R1 训练准备仿真环境
+# RUA-R1 训练仿真环境
 
-[English](README.md) · [启动仿真服务](#启动仿真服务) · [Stage 2](#stage-2) · [开发文档](DEVELOPMENT.md)
+[English](README.md) · [启动仿真服务](#启动仿真服务) · [Stage 2](#stage-2)
 
-本页用于配置多机训练的仿真环境。[单机评测](eval/README.zh-CN.md#快速开始)会自动启动仿真器。
+先按 [RLinf 第 1 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#1-准备训练环境) 准备共享目录和训练环境。如只需评测，请看[单机评测指南](eval/README.zh-CN.md#快速开始)。
 
 ## 准备资源
 
-| 目标 | 需要准备什么 |
-| --- | --- |
-| [LIBERO 试跑](eval/README.zh-CN.md#快速开始) | 申请 [SAM 3 访问权限](https://huggingface.co/facebook/sam3) |
-| [四项评测](eval/README.zh-CN.md#四项仿真评测) | 另需下方的 Isaac Sim 资源、RoboLab 和 RoboTwin |
-| Stage 1 训练 | SAM 3、Isaac Sim 资源、5 个仿真器和 [RoboPaint 参考图](#生成-robopaint-参考图) |
-| Stage 2 训练 | 保留 Stage 1 环境，另备 [RoboTwin、RoboDojo 和训练种子表](#stage-2) |
+申请 [SAM 3 访问权限](https://huggingface.co/facebook/sam3)。RoboLab 还需要 Isaac Sim 5.0 资源。自定义共享路径时，先在每个终端设置 `RPENT_ROOT`。
 
 <details>
-<summary>下载 Isaac Sim 5.0 资源（约 150 GB，另需解压空间，只下载一次）</summary>
+<summary>下载 Isaac Sim 资源（约 150 GB，另需解压空间）</summary>
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -26,17 +21,22 @@ unzip -qn isaac-sim-assets-complete-5.0.0.zip
 test -d Assets/Isaac/5.0/Isaac && test -d Assets/Isaac/5.0/NVIDIA
 ```
 
-最后一条命令检查 `Isaac` 和 `NVIDIA` 两个目录。启动前请确认[仿真配置](deploy/sim_services_stage1_5env_h100.example.yaml)中的 Isaac Sim 许可和隐私设置。
+最后一条命令检查 `Isaac` 和 `NVIDIA` 目录。启动前确认[仿真配置](deploy/sim_services_stage1_5env_h100.example.yaml)中的许可和隐私设置。
 
 </details>
 
 ## 安装仿真器
 
-按 [RLinf 指南第 1 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#1-准备训练环境) 准备共享目录。所有训练机和仿真机使用同一绝对路径，默认是 `$HOME/rua-r1`。自定义路径时，在每个终端设置 `RPENT_ROOT`。
+<details>
+<summary>仿真节点依赖</summary>
 
-每台仿真机都需要 NVIDIA 驱动、EGL、Vulkan、Xorg、C++ 编译器和 [RoboLab 系统依赖](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robolab.html)。NVCC 版本要与 PyTorch 匹配，RoboLab 使用 CUDA 12.8，RLinf 训练使用 CUDA 13。检查各节点的 `/usr/local/cuda/lib64` 和 `/etc/vulkan/icd.d/nvidia_icd.json`。
+- 按 [RoboLab 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robolab.html) 安装驱动和图形库（EGL、Vulkan）。仿真服务还需要 Xorg。
+- RoboLab 使用 CUDA 12.8。确保 `nvcc` 与 PyTorch 的 CUDA 版本匹配，检查 `/usr/local/cuda/lib64` 和 `/etc/vulkan/icd.d/nvidia_icd.json`。
+- 安装时需要 C++ 编译器、Git LFS 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。生成参考图还需要 curl 和 Cairo（Ubuntu 上为 `libcairo2`）。
 
-准备好 Bash、Git LFS 和 [uv](https://docs.astral.sh/uv/getting-started/installation/) 后，在共享目录中[安装仿真器](deploy/install_sim.sh)，只需运行一次。可略去已安装的仿真器。`libero` 包含 SAM 3 和 LIBERO-PRO，ManiSkill 会下载全部资源。
+</details>
+
+在一台仿真机上运行[安装脚本](deploy/install_sim.sh)，已安装的仿真器可以略去。`libero` 包含 SAM 3 和 LIBERO-PRO。
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -47,71 +47,71 @@ bash robots/rl/deploy/install_sim.sh libero robolab metaworld maniskill robopain
 
 ### 生成 RoboPaint 参考图
 
-论文中的 **ArkPaint** 在代码里叫 RoboPaint。安装脚本会下载 [Linux 程序](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/envs/1.0.5/linux)和[任务 107](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/tasks/0100-0199/0107-RobotPainting/task-v1/env-1.0.5/linux)。
-
-安装 Cairo（Ubuntu 上为 `libcairo2`）和 curl 后，在 CPU 上生成参考图。若 `$RPENT_ROOT/assets/robopaint/robopaint-20261202-v2/` 已有完整的清单和参考图，可跳过这一步。
+在同一终端生成参考图。已有完整的 `robopaint-20261202-v2` 数据集时可跳过。
 
 ```bash
-export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
-cd "$RPENT_ROOT/repos/RPent"
 uv pip install --python "$RPENT_ROOT/envs/robopaint-reward/bin/python" cairosvg==2.8.2
 bash robots/rl/deploy/prepare_robopaint.sh
 ```
 
-检查 `build-report.json`，应有 **900 张参考图和 500 张掩码**。[生成脚本](https://github.com/RLinf/RPent/blob/f05c757eb09656842585c15624b29d829455b533/tools/rl/jobs/build_robopaint_dataset.py) 跳过了训练用不到的照片，因此 `asset_set_complete=false` 属于正常现象。清单中的校验值可验证本次生成的图像，尚未与原始训练文件逐一比对。
-
-[回到 RLinf 准备 5 份训练数据](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#2-准备训练数据)。
-
-## 启动仿真服务
-
-仿真服务和路由只在内网运行，训练时保持各自的终端开启。命令默认使用 [Stage 1 配置](deploy/sim_services_stage1_5env_h100.example.yaml)。切换到 [Stage 2](deploy/sim_services_stage2_7env_h100.example.yaml) 前，按本节末尾的说明停止原服务并释放显示设备，再将下方三处 `stage=1` 改为 `stage=2`。
-
-**每台仿真机**　确认显示编号 `:106–107`（Stage 1）或 `:105–107`（Stage 2）空闲后，启动仿真服务。
-
-```bash
-export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
-cd "$RPENT_ROOT/repos/RPent"
-stage=1
-bash robots/rl/deploy/run_services.sh pools "$stage"
-```
-
-等 8 台仿真机都输出 `Sam3Pool ready` 和 `ALL SERVICES READY`。如有报错，查看 `$RPENT_ROOT/logs/` 下对应主机的日志。
-
-### 启动路由并检查容量
-
-**0 号训练节点**　将 8 台仿真机的内网 IP 写入 `$RPENT_ROOT/sim-nodes.txt`，每行一个，然后启动路由。
-
-```bash
-export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
-cd "$RPENT_ROOT/repos/RPent"
-stage=1
-bash robots/rl/deploy/run_services.sh routers "$stage"
-```
-
-看到 `ALL SERVICES READY` 后，在 0 号训练节点另开终端，检查各路由是否连通 8 台仿真机、所有 worker 是否就绪。
-
-```bash
-export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
-cd "$RPENT_ROOT/repos/RPent"
-stage=1
-bash robots/rl/deploy/run_services.sh check "$stage"
-```
-
-| 预期输出 | 回到 RLinf |
-| --- | --- |
-| Stage 1 · 5 行，无报错 | [启动 Ray 并训练到第 65 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#启动-ray) |
-| Stage 2 · 7 行，无报错 | 保留原 Ray 集群，[从第 65 步续训](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#从第-65-步续训) |
+在 `$RPENT_ROOT/assets/robopaint/robopaint-20261202-v2/build-report.json` 中确认有 900 张参考图和 500 张掩码。
 
 <details>
-<summary>停止服务（训练结束或切换阶段时）</summary>
+<summary>数据来源和校验</summary>
 
-在路由和仿真服务终端按 `Ctrl+C` 停止服务。随后在每台仿真机运行 `bash robots/rl/deploy/start_headless_xorg.sh stop "6 7" 100` 释放显示设备。Stage 2 将 `"6 7"` 换成 `"5 6 7"`。
+RoboPaint 对应论文中的 ArkPaint。安装脚本下载 [Linux 程序](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/envs/1.0.5/linux)和[任务 107](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/tasks/0100-0199/0107-RobotPainting/task-v1/env-1.0.5/linux)。[生成脚本](https://github.com/RLinf/RPent/blob/f05c757eb09656842585c15624b29d829455b533/tools/rl/jobs/build_robopaint_dataset.py) 跳过训练用不到的照片，因此 `asset_set_complete=false` 属于正常现象。校验值仅对应本次生成的文件，尚未与原始训练文件逐一比对。
 
 </details>
 
+[回到 RLinf 生成训练数据](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#2-准备训练数据)，完成后再启动服务。
+
+## 启动仿真服务
+
+下方命令以 [Stage 1](deploy/sim_services_stage1_5env_h100.example.yaml) 为例。仅在内网运行，训练期间保持服务和路由终端开启。
+
+<details>
+<summary><a name="切换到-stage-2"></a>停止服务或切换到 Stage 2</summary>
+
+在路由和仿真服务终端按 `Ctrl+C`。在每台仿真机上运行 `bash robots/rl/deploy/start_headless_xorg.sh stop "6 7" 100` 释放显示设备。停止 Stage 2 时用 `"5 6 7"`。
+
+启动 [Stage 2](deploy/sim_services_stage2_7env_h100.example.yaml) 前，确认 `:105–107` 空闲。将下方三条 `run_services.sh` 命令末尾的 `1` 改为 `2`。
+
+</details>
+
+**仿真节点**　Stage 1 使用显示编号 `:106–107`。确认空闲后，在每台仿真机上启动服务。
+
+```bash
+export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
+cd "$RPENT_ROOT/repos/RPent"
+bash robots/rl/deploy/run_services.sh pools 1
+```
+
+等 8 台仿真机都输出 `Sam3Pool ready` 和 `ALL SERVICES READY`。
+
+**0 号训练节点**　将 8 台仿真机的内网 IP 写入 `$RPENT_ROOT/sim-nodes.txt`，每行一个，再启动路由。
+
+```bash
+export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
+cd "$RPENT_ROOT/repos/RPent"
+bash robots/rl/deploy/run_services.sh routers 1
+```
+
+看到 `ALL SERVICES READY` 后，在 0 号训练节点另开终端检查服务。
+
+```bash
+export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
+cd "$RPENT_ROOT/repos/RPent"
+bash robots/rl/deploy/run_services.sh check 1
+```
+
+每个仿真器应输出一行。若有报错，查看 `$RPENT_ROOT/logs/` 下对应主机的日志。
+
+- Stage 1（5 行）　[启动 Ray 并训练到第 65 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#启动-ray)
+- Stage 2（7 行）　保留 Ray 集群，[从第 65 步续训](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#从第-65-步续训)
+
 ## Stage 2
 
-在共享目录中安装 RoboTwin 和 RoboDojo。如果评测时已装好 RoboTwin，只保留 `robodojo`。
+保留 Stage 1 环境，另装 RoboTwin 和 RoboDojo。若已安装 RoboTwin，只保留 `robodojo`。
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -119,14 +119,21 @@ cd "$RPENT_ROOT/repos/RPent"
 bash robots/rl/deploy/install_sim.sh robotwin robodojo
 ```
 
-复现分支未附带 RoboTwin 训练种子表。请将种子表放在 `$RPENT_ROOT/assets/robotwin/train_seeds.json`。
+另备 RoboTwin 训练种子表，存到 `$RPENT_ROOT/assets/robotwin/train_seeds.json`。仓库未提供这份文件。
 
-论文表 8 涵盖 50 项 RoboTwin 任务，每项使用 40 个通过碰撞检查的种子（共 2,000 条，范围 0–1133）。文件包含 `task_config` 和按任务名组织的 `tasks`。每条记录含 `seed` 和 `task_language`，如有 `fallback_seeds` 也要保留。[评测种子](../../components/sim/robotwin/eval/demo_randomized.json) 和 RLinf 自带的 22 项任务种子表都不能替代这份文件。
+<details>
+<summary>种子表格式（50 项任务，共 2,000 条）</summary>
 
-[回到 RLinf 准备 Stage 2 训练数据](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2)，然后[切换仿真服务](#启动仿真服务)。
+论文表 8 每项任务使用 40 个通过碰撞检查的种子（范围 0–1133）。文件包含 `task_config` 和按任务名组织的 `tasks`。每条记录含 `seed` 和 `task_language`，如有 `fallback_seeds` 也要保留。[评测种子](../../components/sim/robotwin/eval/demo_randomized.json) 和 RLinf 的 22 项任务种子表均不适用。
+
+</details>
+
+[回到 RLinf 准备 Stage 2 训练数据](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2)，然后[切换仿真服务](#切换到-stage-2)。
 
 ## 评测和真机部署
 
 - [四项仿真评测](eval/README.zh-CN.md#四项仿真评测) · [八项或九项评测](eval/EXTENDED.md)
 - [Franka FR3 / Panda](real_robot/real_franka/README.md) · [标定与排错](REAL_FRANKA_GUIDE.md)
 - [ARX X5](real_robot/real_arx/README.zh-CN.md) · [标定与恢复](REAL_ARX_GUIDE.md)
+
+[开发文档](DEVELOPMENT.md)
