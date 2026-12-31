@@ -33,13 +33,13 @@ These options control the planner, memory, output directory, and Dashboard.
      - Choose ``api`` or ``codex`` for ``--planner stateless``.
    * - ``--working-memory-mode``
      - ``off``
-     - Working-memory compaction mode for ``--planner stateless``: ``off``, ``deterministic`` (sensor-backed epoch ledger only, supported on ``api`` and ``codex``), or ``hybrid`` (epoch ledger plus visual-diff summary; requires ``--stateless-backend api`` and is rejected on ``codex``). Defaults to ``RPENT_WORKING_MEMORY_MODE`` when omitted, or ``off``.
+     - Working-memory compaction mode for ``--planner stateless``: ``off``, ``deterministic`` (compact per-epoch summaries and measured counters inside ``compacted_history.working_memory``; supported on ``api`` and ``codex``), or ``hybrid`` (adds a factual before/after visual-diff summary; requires ``--stateless-backend api``).
    * - ``--working-memory-soft-cells``
      - ``18``
-     - Soft Python-cell window threshold for ``--planner stateless`` working-memory compaction when not holding an object (deferred while holding). Defaults to ``RPENT_WORKING_MEMORY_SOFT_CELLS`` when omitted.
+     - Soft Python-cell window threshold for ``--planner stateless`` working-memory compaction (deferred while holding is confirmed).
    * - ``--working-memory-hard-cells``
      - ``24``
-     - Hard Python-cell ceiling for ``--planner stateless`` working-memory compaction even while holding; values below ``--working-memory-soft-cells`` are clamped up to the soft threshold. Defaults to ``RPENT_WORKING_MEMORY_HARD_CELLS`` when omitted.
+     - Hard Python-cell ceiling for ``--planner stateless`` working-memory compaction even while holding; values below ``--working-memory-soft-cells`` are clamped up to the soft threshold.
    * - ``--model``
      - ``—``
      - Both ``--planner api`` and ``--planner stateless --stateless-backend api`` require a provider prefix. ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their backend defaults unless overridden.

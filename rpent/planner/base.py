@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     # These are contracts for the planner's own interfaces, not imports it
     # executes; keeping them here lets the CLI read this module's constants
     # without the planner packages installed.
+    from rpent.stateless.working_memory_config import WorkingMemoryProfile
     from rpent.tools.base import ToolResult
     from rpent.tools.toolkit import Toolkit
 
@@ -359,7 +360,7 @@ def build_planner(
     working_memory_mode: str | None = None,
     working_memory_soft_cells: int | None = None,
     working_memory_hard_cells: int | None = None,
-    working_memory_profile: Mapping[str, Any] | None = None,
+    working_memory_profile: WorkingMemoryProfile | Mapping[str, Any] | None = None,
 ) -> Planner:
     """Build a planner and optional subagent sharing its model and credentials."""
     from rpent.planner.subagents import validate_subagent

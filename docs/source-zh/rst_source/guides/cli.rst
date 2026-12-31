@@ -33,13 +33,13 @@
      - 为 ``--planner stateless`` 选择 ``api`` 或 ``codex``。
    * - ``--working-memory-mode``
      - ``off``
-     - ``--planner stateless`` 的工作记忆压缩模式：``off``、``deterministic``\ （仅保留基于传感器的阶段账本，支持 ``api`` 和 ``codex`` 后端）或 ``hybrid``\ （在阶段账本基础上补充前后画面差异摘要，仅支持 ``--stateless-backend api``，在 ``codex`` 后端会被拒绝）。未指定时读取环境变量 ``RPENT_WORKING_MEMORY_MODE``，默认 ``off``。
+     - ``--planner stateless`` 的工作记忆压缩模式：``off``、``deterministic``\ （在 ``compacted_history.working_memory`` 中写入精简阶段摘要与实测计数，支持 ``api`` 和 ``codex`` 后端）或 ``hybrid``\ （额外补充前后画面差异摘要，仅支持 ``--stateless-backend api``）。
    * - ``--working-memory-soft-cells``
      - ``18``
-     - ``--planner stateless`` 未持物时触发工作记忆压缩的 Python 代码段软阈值（持物时会推迟压缩）。未指定时读取环境变量 ``RPENT_WORKING_MEMORY_SOFT_CELLS``。
+     - ``--planner stateless`` 触发工作记忆压缩的 Python 代码段软阈值（确认持物时推迟压缩）。
    * - ``--working-memory-hard-cells``
      - ``24``
-     - ``--planner stateless`` 持物时也会强制触发工作记忆压缩的 Python 代码段硬上限；小于软阈值时自动抬升至软阈值。未指定时读取环境变量 ``RPENT_WORKING_MEMORY_HARD_CELLS``。
+     - ``--planner stateless`` 持物时也会强制触发工作记忆压缩的 Python 代码段硬上限；小于软阈值时自动抬升至软阈值。
    * - ``--model``
      - ``—``
      - ``--planner api`` 和 ``--planner stateless --stateless-backend api`` 都要求模型名带服务提供方前缀。``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 未显式指定时使用各自默认值。

@@ -235,8 +235,8 @@ def add_stateless_cli_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Working-memory compaction mode for --planner stateless "
-            "(off, deterministic, or hybrid). Defaults to RPENT_WORKING_MEMORY_MODE "
-            "when omitted, or off. Hybrid mode requires --stateless-backend api."
+            "(off, deterministic, or hybrid; defaults to off). "
+            "Hybrid mode requires --stateless-backend api."
         ),
     )
     parser.add_argument(
@@ -452,8 +452,6 @@ def validate_stateless_args(
             "--model is required when --planner stateless --stateless-backend api"
         )
     raw_wm_mode = getattr(args, "working_memory_mode", None)
-    if raw_wm_mode is None:
-        raw_wm_mode = os.environ.get("RPENT_WORKING_MEMORY_MODE")
     if raw_wm_mode is not None:
         resolved_wm_mode = str(raw_wm_mode).strip().lower()
         if resolved_wm_mode not in WORKING_MEMORY_MODES:
@@ -465,20 +463,6 @@ def validate_stateless_args(
             raise ValueError(
                 "--working-memory-mode hybrid requires --stateless-backend api"
             )
-    for env_name in (
-        "RPENT_WORKING_MEMORY_SOFT_CELLS",
-        "RPENT_WORKING_MEMORY_HARD_CELLS",
-        "RPENT_WORKING_MEMORY_SOFT_CHARS",
-        "RPENT_WORKING_MEMORY_HARD_CHARS",
-    ):
-        raw_val = os.environ.get(env_name)
-        if raw_val is not None:
-            try:
-                parsed = int(raw_val)
-            except ValueError as exc:
-                raise ValueError(f"{env_name} must be a positive integer") from exc
-            if parsed <= 0:
-                raise ValueError(f"{env_name} must be greater than 0")
 
     if getattr(args, "async_observer", False):
         if not getattr(args, "observer_model", None):

@@ -39,7 +39,10 @@ from rpent.dashboard.interaction import DashboardInteractionPort
 from rpent.planner.base import Planner, PlannerResult
 from rpent.planner.capabilities import InputTokenBudgetExceeded
 from rpent.planner.stop import normalize_stop_info
-from rpent.prompt.stateless_code import adapt_stateless_system_prompt
+from rpent.prompt.stateless_code import (
+    adapt_stateless_system_prompt,
+    append_working_memory_guidance,
+)
 from rpent.stateless.async_observer import (
     AsyncEnvironmentObserver,
     ObserverVerdict,
@@ -67,8 +70,8 @@ from rpent.stateless.feedback_layout import (
 from rpent.stateless.history import build_fitted_turn_context
 from rpent.stateless.working_memory import (
     WorkingMemoryManager,
-    resolve_working_memory_mode,
-    resolve_working_memory_thresholds,
+    WorkingMemoryProfile,
+    resolve_working_memory_config,
 )
 from rpent.tools.base import ToolResult
 from rpent.tools.toolkit import Toolkit
@@ -402,7 +405,7 @@ class StatelessCodeLoop(Planner):
         working_memory_mode: str | None = None,
         working_memory_soft_cells: int | None = None,
         working_memory_hard_cells: int | None = None,
-        working_memory_profile: Mapping[str, Any] | None = None,
+        working_memory_profile: WorkingMemoryProfile | Mapping[str, Any] | None = None,
     ) -> None:
         if (
             full_feedback_layout is not None
@@ -468,10 +471,14 @@ class StatelessCodeLoop(Planner):
         self.evict_on_turn_end = bool(evict_on_turn_end)
         self._standalone_evict_supported: bool | None = None
         self.robot_name = str(robot_name or "").lower()
-        self.working_memory_mode = resolve_working_memory_mode(
-            explicit_mode=working_memory_mode,
+        self.working_memory_config = resolve_working_memory_config(
+            mode=working_memory_mode,
             default_mode="off",
+            soft_cells=working_memory_soft_cells,
+            hard_cells=working_memory_hard_cells,
+            profile=working_memory_profile,
         )
+        self.working_memory_mode = self.working_memory_config.mode
         if self.working_memory_mode == "hybrid" and not isinstance(
             self.backend, VisualDiffSummarizerBackend
         ):
@@ -479,36 +486,6 @@ class StatelessCodeLoop(Planner):
                 "working_memory_mode='hybrid' requires a stateless backend that "
                 "supports summarize_visual_diff (e.g. ApiStatelessBackend)"
             )
-        profile = (
-            dict(working_memory_profile)
-            if isinstance(working_memory_profile, Mapping)
-            else {}
-        )
-        unknown_profile_keys = set(profile) - {
-            "soft_cells",
-            "hard_cells",
-            "compaction_hint",
-        }
-        if unknown_profile_keys:
-            raise ValueError(
-                f"Unknown working_memory_profile keys: {sorted(unknown_profile_keys)}"
-            )
-        self.working_memory_soft_cells = working_memory_soft_cells
-        self.working_memory_hard_cells = working_memory_hard_cells
-        self.working_memory_default_soft_cells = profile.get("soft_cells")
-        self.working_memory_default_hard_cells = profile.get("hard_cells")
-        self.working_memory_compaction_hint = (
-            str(profile["compaction_hint"]).strip()
-            if profile.get("compaction_hint")
-            else None
-        )
-        # Validate thresholds up front rather than crashing inside solve().
-        resolve_working_memory_thresholds(
-            soft_cells=self.working_memory_soft_cells,
-            hard_cells=self.working_memory_hard_cells,
-            default_soft_cells=self.working_memory_default_soft_cells,
-            default_hard_cells=self.working_memory_default_hard_cells,
-        )
         if (
             async_observer is None
             and auto_bind_observer
@@ -641,6 +618,10 @@ class StatelessCodeLoop(Planner):
             transport=self.backend.transport_name,
             model=self.backend.model_name,
         )
+        if self.working_memory_config.enabled:
+            effective_system_prompt = append_working_memory_guidance(
+                effective_system_prompt
+            )
         (self.output_dir / "system_prompt.txt").write_text(
             effective_system_prompt, encoding="utf-8"
         )
@@ -805,14 +786,9 @@ class StatelessCodeLoop(Planner):
         discovered_max_context: int | None = None
         compaction_start_idx = 0
         working_memory = WorkingMemoryManager(
+            config=self.working_memory_config,
             benchmark=self.robot_name,
             task=user_message,
-            mode=self.working_memory_mode,
-            soft_cells=self.working_memory_soft_cells,
-            hard_cells=self.working_memory_hard_cells,
-            default_soft_cells=self.working_memory_default_soft_cells,
-            default_hard_cells=self.working_memory_default_hard_cells,
-            compaction_hint=self.working_memory_compaction_hint,
             output_dir=self.output_dir,
         )
         stale_measurements_cutoff = 0
@@ -1029,8 +1005,7 @@ class StatelessCodeLoop(Planner):
                             min_omitted_cells=max(
                                 compaction_start_idx, working_memory.anchor
                             ),
-                            prior_attempts=working_memory.prior_attempts_payload(),
-                            working_memory_anchor=working_memory.anchor,
+                            working_memory_summary=working_memory.summary_payload(),
                         )
                         total_omitted = len(cell_records) - len(
                             ctx.get("session_history") or ()

@@ -38,6 +38,7 @@ from rpent.evaluation import RunFinalizer
 from rpent.robots.prompt_bundle import PromptBundle
 
 if TYPE_CHECKING:
+    from rpent.stateless.working_memory_config import WorkingMemoryProfile
     from rpent.utils.daemon import ProcessDaemon
     from rpent.utils.mcp_servers import McpServerSpec
 
@@ -116,6 +117,5 @@ class RobotSpec:
     flywheel: dict[str, Any] | None = None
     #: This backend can provide robot tools without an action model.
     supports_no_am: bool = False
-    #: Optional default stateless working-memory compaction profile
-    #: (e.g. ``{"soft_cells": 18, "hard_cells": 24, "compaction_hint": "..."}``).
-    working_memory: dict[str, Any] | None = None
+    #: Optional typed stateless working-memory compaction profile.
+    working_memory: WorkingMemoryProfile | None = None
