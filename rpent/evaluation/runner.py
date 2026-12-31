@@ -277,20 +277,21 @@ def run_tool_eval(
         case.episode_id for case in bundle.cases if case.episode_id is not None
     }
     if needs_env and replay_spec and replay_spec.unsupported_scene_flags:
+        if flag := replay_spec.unsupported_scene_flag(vars(base_args)):
+            raise ValueError(
+                f"{robot_spec.name} replay cannot run with "
+                f"--{flag.replace('_', '-')} enabled. "
+                "Omit the flag from the replay command."
+            )
         for episode_id, episode in bundle.episodes.items():
             if episode_id not in active_episodes:
                 continue
             env_config = episode.get("env_config") or {}
-            ep_args = _overlay_scene_args(base_args, env_config, scene_arg_keys)
-            if flag := replay_spec.unsupported_scene_flag(vars(ep_args)):
-                remedy = (
-                    "Re-export the cases to exclude unsupported trajectories."
-                    if env_config.get(flag) is True
-                    else "Omit the flag from the replay command."
-                )
+            if flag := replay_spec.unsupported_scene_flag(env_config):
                 raise ValueError(
                     f"{robot_spec.name} episode {episode_id!r} cannot be replayed "
-                    f"with --{flag.replace('_', '-')} enabled. {remedy}"
+                    f"with --{flag.replace('_', '-')} enabled. "
+                    "Re-export the cases to exclude unsupported trajectories."
                 )
 
     if needs_env and vars(args).get("env_endpoint") is not None:

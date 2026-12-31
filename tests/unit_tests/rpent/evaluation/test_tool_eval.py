@@ -442,17 +442,21 @@ def test_only_declared_scene_arguments_override_local_settings(
 
 
 @pytest.mark.parametrize(
-    "recorded,cli_random,remedy",
-    [({"random": True}, False, "Re-export"), ({}, True, "Omit")],
+    "recorded,cli_random,pattern",
+    [
+        ({"random": True}, False, "dynamic.*--random.*Re-export"),
+        ({}, True, "--random.*Omit"),
+        ({"random": False}, True, "--random.*Omit"),
+    ],
 )
-def test_random_scene_rejected_before_any_startup(recorded, cli_random, remedy):
+def test_random_scene_rejected_before_any_startup(recorded, cli_random, pattern):
     robot = replace(get_robot_spec("robodojo"), init_runtime=Mock())
     episodes = {
         "fixed": {"env_config": {"random": False}},
         "dynamic": {"env_config": recorded},
     }
     cases = (EvalCase("c1", {}, "fixed"), EvalCase("c2", {}, "dynamic"))
-    with pytest.raises(ValueError, match=f"robodojo.*dynamic.*--random.*{remedy}"):
+    with pytest.raises(ValueError, match=f"robodojo.*{pattern}"):
         run_tool_eval(
             _spec(("env", "sam3")),
             ReplayBundle("demo", robot.name, episodes, cases),
@@ -483,7 +487,7 @@ def test_startup_failure_rolls_back_and_only_keeps_explicit_logs(
 ):
     error = ConnectionError("startup failed")
     shared = Mock()
-    client = Mock()
+    client = SimpleNamespace(close=Mock())
     client.close.side_effect = OSError("session disconnected")
 
     def start(_args, workdir, _sink, components):
