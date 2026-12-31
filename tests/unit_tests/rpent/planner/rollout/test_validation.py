@@ -26,7 +26,7 @@ from jsonschema import Draft202012Validator
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.planner.rollout.planner import _tool_schemas
 from rpent.planner.rollout.validation import validate_tool_calls_batch
-from rpent.tools.base import ToolResult, tool
+from rpent.tools.base import ToolResult, ToolValidationError, tool
 from rpent.tools.toolkit import Toolkit
 
 
@@ -154,6 +154,20 @@ def test_validate_tool_calls_batch_rules_strict_schema_and_guard() -> None:
         strict_validators=strict_validators,
     )
     assert err == "tool_arguments" and parsed is None
+
+    def _raise_tool_validation(_args: dict[str, Any]) -> None:
+        raise ToolValidationError(
+            "measure",
+            [{"loc": ("target",), "msg": "Value error, target must be non-empty"}],
+        )
+
+    err, msg, parsed = validate_tool_calls_batch(
+        [{"name": "measure", "arguments": {"target": "cup"}}],
+        validators,
+        strict_validators={"measure": _raise_tool_validation},
+    )
+    assert err == "tool_arguments" and parsed is None
+    assert msg is not None and "target: target must be non-empty" in msg
 
     guard = _RejectTargetGuard()
     err, msg, _ = validate_tool_calls_batch(

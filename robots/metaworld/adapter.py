@@ -26,7 +26,6 @@ from pydantic import Field
 
 from robots.metaworld.geometry import geometry_observation
 from rpent.dashboard.events import DashboardEventSink
-from rpent.session import EnvState
 from rpent.tools import (
     BaseToolProvider,
     ImageDeliveryPolicy,
@@ -34,16 +33,12 @@ from rpent.tools import (
     ToolResult,
     tool,
 )
-from rpent.tools.perception import PerceptionToolProvider, Segmenter
+from rpent.tools.assembly import ToolPreset, build_robot_toolkit
+from rpent.tools.perception import Segmenter
 from rpent.tools.robot import (
     ArmSpec,
     CalibratedFrame,
-    DiskSnapshotStore,
-    InMemoryObservationStore,
-    MotionToolProvider,
-    ObservationToolProvider,
     RobotSnapshot,
-    SnapshotStore,
 )
 
 if TYPE_CHECKING:
@@ -248,53 +243,44 @@ def build_metaworld_toolkit(
     state_output_dir: Path | str | None = None,
     in_memory: bool = False,
     image_delivery: ImageDeliveryPolicy = "all",
+    preset: ToolPreset | None = None,
+    display_size: int | None = None,
 ) -> Toolkit:
-    """Explicitly assemble MetaWorld's composable :class:`Toolkit` from its providers."""
+    """Assemble MetaWorld's composable :class:`Toolkit` over orthogonal storage and preset axes."""
     env = runtime_kwargs["env_client"]
     sam3: Segmenter | None = runtime_kwargs.get("sam3_client")
     wam_client = runtime_kwargs.get("wam_client")
 
-    env_state: EnvState | None = (
-        None if in_memory or state_output_dir is None else EnvState(state_output_dir)
-    )
-    store: SnapshotStore = (
-        InMemoryObservationStore(cameras=("primary",))
-        if env_state is None
-        else DiskSnapshotStore(env_state, cameras=("primary",))
-    )
     adapter = MetaWorldAdapter(env=env)
-    observation = ObservationToolProvider(
-        store, source=adapter, solved_fn=adapter.solved
+    resolved_preset: ToolPreset = (
+        ("hybrid" if wam_client is not None else "primitive")
+        if preset is None
+        else preset
     )
+    extra_providers: list[BaseToolProvider] = []
+    if wam_client is not None and resolved_preset == "hybrid":
+        extra_providers.append(MetaWorldWamProvider(adapter, wam_client))
 
-    toolkit = Toolkit(
+    def _bind_cancel(check_cancelled: Callable[[], None]) -> None:
+        adapter.bind_cancel(check_cancelled)
+        for provider in extra_providers:
+            if isinstance(provider, MetaWorldWamProvider):
+                provider._check_cancelled = check_cancelled
+
+    return build_robot_toolkit(
+        source=adapter,
+        arm=adapter,
+        gripper=adapter,
+        cameras=("primary",),
+        preset=resolved_preset,
+        in_memory=in_memory,
+        state_output_dir=state_output_dir,
         dashboard_events=dashboard_events,
-        state=env_state,
         memory=memory,
+        sam3_client=sam3,
+        extra_providers=extra_providers,
+        solved_fn=adapter.solved,
+        display_size=display_size,
         image_delivery=image_delivery,
-        hooks=observation,
+        bind_cancel=_bind_cancel,
     )
-    try:
-        adapter.bind_cancel(toolkit.raise_if_cancelled)
-        toolkit.mount(observation)
-        toolkit.mount(
-            MotionToolProvider(
-                arm=adapter,
-                gripper=adapter,
-                check_cancelled=toolkit.raise_if_cancelled,
-            )
-        )
-        toolkit.mount(PerceptionToolProvider(store, segmenter=sam3, state=env_state))
-        if wam_client is not None:
-            toolkit.mount(
-                MetaWorldWamProvider(
-                    adapter,
-                    wam_client,
-                    check_cancelled=toolkit.raise_if_cancelled,
-                )
-            )
-        toolkit.capture_initial_state()
-        return toolkit
-    except BaseException:
-        toolkit.close()
-        raise

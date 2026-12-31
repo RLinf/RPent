@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Annotated, Any, Protocol, runtime_checkable
@@ -35,7 +35,12 @@ from pydantic import (
 
 from rpent.spatial.projection import map_box, map_pixel
 from rpent.tools.base import Tool, ToolResult, ToolValidationError, tool
-from rpent.tools.media import CameraMetadata, png_shape
+from rpent.tools.execution import ToolCancelled
+from rpent.tools.media import (
+    CameraMetadata,
+    display_shape,
+    png_shape,
+)
 from rpent.tools.protocol import BaseToolProvider
 from rpent.tools.robot.capabilities import (
     MaskStore,
@@ -47,8 +52,10 @@ from rpent.utils.image import encode_png_bytes
 
 if TYPE_CHECKING:
     from rpent.session import EnvState
+    from rpent.spatial.calibration import Coordinates
 
 __all__ = [
+    "MIN_REGION_POINTS",
     "BatchSegmenter",
     "ImageSelection",
     "Index",
@@ -63,6 +70,8 @@ __all__ = [
     "recorded_observation",
 ]
 
+MIN_REGION_POINTS = 8
+
 
 @runtime_checkable
 class _MultiResolutionProvider(ObservationProvider, Protocol):
@@ -71,13 +80,21 @@ class _MultiResolutionProvider(ObservationProvider, Protocol):
     ) -> CalibratedFrame: ...
 
 
-def _check_raster(image_shape: list[int], obs: CalibratedFrame) -> None:
+def _check_raster(
+    image_shape: list[int],
+    obs: CalibratedFrame,
+    *,
+    display_size: int | None = None,
+) -> None:
     h, w = image_shape
     nh, nw = obs.image_shape
-    if h * nw != w * nh:
-        raise ValueError(
-            "Selection must use the full calibrated image at its original aspect ratio."
-        )
+    if h * nw == w * nh:
+        return
+    if display_size is not None and (h, w) == display_shape((nh, nw), display_size):
+        return
+    raise ValueError(
+        "Selection must use the full calibrated image at its original aspect ratio."
+    )
 
 
 def recorded_observation(
@@ -86,6 +103,7 @@ def recorded_observation(
     camera: str,
     step: int,
     image_shape: list[int] | None = None,
+    display_size: int | None = None,
 ) -> CalibratedFrame:
     """Resolve one recorded view and check its identity before using any pixels."""
     if not _is_int(step) or step < -1:
@@ -104,7 +122,7 @@ def recorded_observation(
     ):
         raise ValueError("Provider returned a different camera or step.")
     if image_shape is not None:
-        _check_raster(image_shape, obs)
+        _check_raster(image_shape, obs, display_size=display_size)
     return obs
 
 
@@ -252,7 +270,10 @@ class ImageSelection(BaseModel):
         return self
 
     def native(
-        self, obs: CalibratedFrame
+        self,
+        obs: CalibratedFrame,
+        *,
+        display_size: int | None = None,
     ) -> tuple[list[tuple[int, int]], tuple[int, int, int, int] | None]:
         """Map pixel centers and half-open boxes to the measured raster."""
         if self.mask_id is not None:
@@ -261,7 +282,7 @@ class ImageSelection(BaseModel):
             )
         assert self.image_shape is not None
         nh, nw = obs.image_shape
-        _check_raster(self.image_shape, obs)
+        _check_raster(self.image_shape, obs, display_size=display_size)
         if self.points_rc is not None:
             return [
                 map_pixel(point, self.image_shape, (nh, nw)) for point in self.points_rc
@@ -291,12 +312,24 @@ def _region_summary(points: np.ndarray) -> dict[str, Any]:
 
 
 def _filter_heights(
-    points: np.ndarray, obs: CalibratedFrame, height_m: list[float | None]
+    points: np.ndarray,
+    obs: CalibratedFrame,
+    height_m: list[float | None],
+    *,
+    coordinates: Coordinates | None = None,
 ) -> tuple[np.ndarray, int]:
-    if obs.up_direction is None:
-        raise ValueError("A height interval requires the provider's up direction.")
+    if coordinates is not None:
+        up = (
+            np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            if obs.up_direction is None
+            else coordinates.rotation.T @ obs.up_direction
+        )
+    else:
+        if obs.up_direction is None:
+            raise ValueError("A height interval requires the provider's up direction.")
+        up = obs.up_direction
     low, high = height_m
-    heights = points @ obs.up_direction
+    heights = points @ up
     keep = (heights >= (-np.inf if low is None else low)) & (
         heights <= (np.inf if high is None else high)
     )
@@ -308,10 +341,16 @@ def _summarize_filtered_region(
     obs: CalibratedFrame,
     height_m: list[float | None] | None,
     result: dict[str, Any],
+    *,
+    coordinates: Coordinates | None = None,
 ) -> None:
     """Apply optional ``height_m`` filtering and populate region summary fields."""
+    if coordinates is not None and len(samples):
+        samples = coordinates.points(samples)
     if height_m is not None:
-        keep, n_filtered = _filter_heights(samples, obs, height_m)
+        keep, n_filtered = _filter_heights(
+            samples, obs, height_m, coordinates=coordinates
+        )
         result.update(height_m=height_m, n_height_filtered=n_filtered)
         samples = samples[keep]
     summary = _region_summary(samples)
@@ -329,6 +368,8 @@ def measure_selection(
     selection: ImageSelection,
     *,
     mask: np.ndarray | None = None,
+    coordinates: Coordinates | None = None,
+    display_size: int | None = None,
 ) -> dict[str, Any]:
     """Read depth samples at selected pixels, a box, or a resolved ``mask_id``."""
     if selection.mask_id is not None:
@@ -337,7 +378,7 @@ def measure_selection(
                 "Measuring a mask_id selection requires the resolved boolean mask."
             )
         if selection.image_shape is not None:
-            _check_raster(selection.image_shape, obs)
+            _check_raster(selection.image_shape, obs, display_size=display_size)
         samples = obs.sample_mask(mask)
         result: dict[str, Any] = {
             "definition": "selected_surface_only",
@@ -355,12 +396,16 @@ def measure_selection(
             "mask_id": selection.mask_id,
             "n_mask_pixels": int(np.asarray(mask, dtype=bool).sum()),
         }
-        _summarize_filtered_region(samples, obs, selection.height_m, result)
+        if coordinates is not None:
+            result["frame_version"] = coordinates.version
+        _summarize_filtered_region(
+            samples, obs, selection.height_m, result, coordinates=coordinates
+        )
         return result
 
     if mask is not None:
         raise ValueError("Pass mask only when selection.mask_id is set.")
-    points, box = selection.native(obs)
+    points, box = selection.native(obs, display_size=display_size)
     result = {
         "definition": "selected_surface_only",
         "evidence_status": "identity_unchecked",
@@ -371,16 +416,25 @@ def measure_selection(
         "camera": obs.camera,
         "units": "m",
     }
+    if coordinates is not None:
+        result["frame_version"] = coordinates.version
     if box is not None:
         samples = obs.sample_box(*box)
-        _summarize_filtered_region(samples, obs, selection.height_m, result)
+        _summarize_filtered_region(
+            samples, obs, selection.height_m, result, coordinates=coordinates
+        )
         result["box_rc"] = list(box)
         return result
 
     rows, cols = np.asarray(points).T
     samples, valid = obs.sample_pixels(rows, cols)
+    if coordinates is not None and valid.any():
+        samples = samples.copy()
+        samples[valid] = coordinates.points(samples[valid])
     if selection.height_m is not None:
-        keep, n_filtered = _filter_heights(samples[valid], obs, selection.height_m)
+        keep, n_filtered = _filter_heights(
+            samples[valid], obs, selection.height_m, coordinates=coordinates
+        )
         result.update(height_m=selection.height_m, n_height_filtered=n_filtered)
         # Preserve the positions of invalid and filtered pixels in point batches.
         within_height = np.zeros_like(valid)
@@ -402,13 +456,19 @@ def measure_selection(
     return result
 
 
-@tool(readonly=True, exclude=("observations",))
+@tool(
+    readonly=True,
+    parallel_batchable=True,
+    exclude=("observations", "coordinates", "display_size"),
+)
 def back_project(
     camera: Annotated[str, Field(min_length=1, max_length=128)],
     selection: ImageSelection,
     step: Annotated[int, Field(ge=-1)] = -1,
     *,
     observations: ObservationProvider,
+    coordinates: Callable[[], Coordinates | None] | None = None,
+    display_size: int | None = None,
 ) -> ToolResult:
     """Read metric surface coordinates at known pixels, a box, or a stored mask without model inference.
 
@@ -468,6 +528,7 @@ def back_project(
                 camera=camera,
                 step=stored.step if target_step == stored.step else step_i,
                 image_shape=fetch_shape,
+                display_size=display_size,
             )
             if observation.step != stored.step:
                 raise ValueError(
@@ -481,8 +542,16 @@ def back_project(
                 camera=camera,
                 step=step,
                 image_shape=selection.image_shape,
+                display_size=display_size,
             )
-        data = measure_selection(observation, selection, mask=resolved_mask)
+        coords = None if coordinates is None else coordinates()
+        data = measure_selection(
+            observation,
+            selection,
+            mask=resolved_mask,
+            coordinates=coords,
+            display_size=display_size,
+        )
     except (ValueError, LookupError, OSError, RuntimeError) as exc:
         return ToolResult(data={"status": "error", "error": str(exc)})
     return ToolResult(data=data)
@@ -575,8 +644,13 @@ _SEGMENT_DESCRIPTION_WITHOUT_MASKS = (
 )
 
 
-def _make_back_project_without_masks(observations: ObservationProvider) -> Tool:
-    @tool(name="back_project", readonly=True)
+def _make_back_project_without_masks(
+    observations: ObservationProvider,
+    *,
+    coordinates: Callable[[], Coordinates | None] | None = None,
+    display_size: int | None = None,
+) -> Tool:
+    @tool(name="back_project", readonly=True, parallel_batchable=True)
     def _back_project(
         camera: Annotated[str, Field(min_length=1, max_length=128)],
         selection: _PixelOrBoxSelection,
@@ -596,118 +670,37 @@ def _make_back_project_without_masks(observations: ObservationProvider) -> Tool:
         """
         return back_project(
             camera=camera,
-            selection=selection.model_dump(exclude_none=True),
+            selection=selection.model_dump(exclude_none=True)
+            if isinstance(selection, BaseModel)
+            else selection,
             step=step,
             observations=observations,
+            coordinates=coordinates,
+            display_size=display_size,
         )
 
     return _back_project
 
 
-class PerceptionToolProvider(BaseToolProvider):
-    """Unified RGB-D perception provider exposing ``back_project`` and optional ``segment``.
+class _SegmentBatchMixin:
+    """Shared concurrent text-query coalescing for segmenter-backed providers."""
 
-    Uses zero heavy imaging dependencies (pure NumPy + :mod:`rpent.utils.image`)
-    and supports batched text queries via :class:`BatchSegmenter`.
-    """
-
-    def __init__(
-        self,
-        observations: ObservationProvider,
-        *,
-        segmenter: Segmenter | None = None,
-        state: EnvState | None = None,
-        render_overlay: bool = True,
-    ) -> None:
-        super().__init__("perception")
-        self._observations = observations
-        self._state = state
-        self._namespace = uuid4().hex[:12]
-        self._segmenter = segmenter
-        self._render_overlay = render_overlay
-        self._lock = threading.Lock()
-        self._index = 0
-        self._batch_scopes: list[dict[_BatchKey, _TextBatchBucket]] = []
-
-    def tools(self) -> Sequence[Tool]:
-        """Return ``back_project``, plus ``segment`` when a segmenter is provided."""
-        from functools import partial
-
-        supports_masks = isinstance(self._observations, MaskStore)
-        back_project_tool = (
-            back_project.with_handler(
-                partial(back_project, observations=self._observations)
-            )
-            if supports_masks
-            else _make_back_project_without_masks(self._observations)
-        )
-        items: list[Tool] = [back_project_tool]
-        if self._segmenter is not None:
-            items.append(
-                self.segment
-                if supports_masks
-                else self.segment.wrap(description=_SEGMENT_DESCRIPTION_WITHOUT_MASKS)
-            )
-        return tuple(items)
-
-    def readonly_batch_scope(
-        self, calls: Sequence[tuple[str, Mapping[str, Any]]]
-    ) -> AbstractContextManager[None]:
-        """Coalesce text ``segment`` calls when invoked inside ``Toolkit.execute_readonly_batch``."""
-        return self.batch_text_queries(calls)
+    _segmenter: Segmenter | None
+    _lock: threading.Lock
+    _batch_scopes: list[dict[_BatchKey, _TextBatchBucket]]
 
     @contextmanager
-    def batch_text_queries(
-        self,
-        calls: Sequence[tuple[str, Mapping[str, Any]]],
-        *,
-        tool_name: str = "segment",
+    def _activate_text_buckets(
+        self, groups: Mapping[_BatchKey, Sequence[str]], *, max_batch: int | None = None
     ) -> Iterator[None]:
-        """Coalesce valid text ``segment`` calls targeting the same view into one RPC.
-
-        Applies across threads executing concurrently inside the context (such as
-        a ``ThreadPoolExecutor``). Calls are grouped by exact ``(camera, step,
-        min_score)`` tuple; two or more distinct prompts use ``segment_texts``
-        when supported by the segmenter, and duplicate identical prompts share
-        one call. Calls with invalid arguments are excluded before batching.
-        """
-        if self._segmenter is None:
-            yield
-            return
         can_batch = isinstance(self._segmenter, BatchSegmenter)
-        groups: dict[_BatchKey, list[str]] = {}
-        for name, args in calls:
-            if name != tool_name or not isinstance(args, Mapping):
-                continue
-            try:
-                validated = self.segment.validated_kwargs(args)
-            except ToolValidationError:
-                continue
-            prompt = str(validated.get("prompt", "")).strip()
-            if not prompt:
-                continue
-            point = validated.get("point")
-            if point is not None:
-                image_shape = validated.get("image_shape")
-                if image_shape is None:
-                    continue
-                try:
-                    ImageSelection(image_shape=image_shape, points_rc=[point])
-                except ValidationError:
-                    continue
-            camera = str(validated["camera"])
-            step = int(validated.get("step", -1))
-            min_score = float(validated.get("min_score", 0.2))
-            groups.setdefault((camera, step, min_score), []).append(prompt)
-
         buckets: dict[_BatchKey, _TextBatchBucket] = {}
         for key, prompts in groups.items():
-            if len(prompts) < 2:
+            if len(prompts) < 2 or (max_batch is not None and len(prompts) > max_batch):
                 continue
             unique = tuple(dict.fromkeys(prompts))
             if len(unique) == 1 or can_batch:
                 buckets[key] = _TextBatchBucket(prompts=unique)
-
         if not buckets:
             yield
             return
@@ -793,6 +786,119 @@ class PerceptionToolProvider(BaseToolProvider):
             min_score=min_score,
         )
 
+
+class PerceptionToolProvider(_SegmentBatchMixin, BaseToolProvider):
+    """Unified RGB-D perception provider exposing ``back_project`` and optional ``segment``.
+
+    Uses zero heavy imaging dependencies (pure NumPy + :mod:`rpent.utils.image`)
+    and supports batched text queries via :class:`BatchSegmenter`.
+    """
+
+    def __init__(
+        self,
+        observations: ObservationProvider,
+        *,
+        segmenter: Segmenter | None = None,
+        state: EnvState | None = None,
+        render_overlay: bool = True,
+        coordinates: Callable[[], Coordinates | None] | None = None,
+        display_size: int | None = None,
+    ) -> None:
+        super().__init__("perception")
+        self._observations = observations
+        self._state = state
+        self._namespace = uuid4().hex[:12]
+        self._segmenter = segmenter
+        self._render_overlay = render_overlay
+        self._coordinates = coordinates
+        self._display_size = display_size
+        self._lock = threading.Lock()
+        self._index = 0
+        self._batch_scopes: list[dict[_BatchKey, _TextBatchBucket]] = []
+        self.service_errors: list[dict[str, Any]] = []
+
+    def tools(self) -> Sequence[Tool]:
+        """Return ``back_project``, plus ``segment`` when a segmenter is provided."""
+        from functools import partial
+
+        supports_masks = isinstance(self._observations, MaskStore)
+        back_project_tool = (
+            back_project.with_handler(
+                partial(
+                    back_project,
+                    observations=self._observations,
+                    coordinates=self._coordinates,
+                    display_size=self._display_size,
+                )
+            )
+            if supports_masks
+            else _make_back_project_without_masks(
+                self._observations,
+                coordinates=self._coordinates,
+                display_size=self._display_size,
+            )
+        )
+        items: list[Tool] = [back_project_tool]
+        if self._segmenter is not None:
+            items.append(
+                self.segment
+                if supports_masks
+                else self.segment.wrap(description=_SEGMENT_DESCRIPTION_WITHOUT_MASKS)
+            )
+        return tuple(items)
+
+    def readonly_batch_scope(
+        self, calls: Sequence[tuple[str, Mapping[str, Any]]]
+    ) -> AbstractContextManager[None]:
+        """Coalesce text ``segment`` calls when invoked inside ``Toolkit.execute_readonly_batch``."""
+        return self.batch_text_queries(calls)
+
+    @contextmanager
+    def batch_text_queries(
+        self,
+        calls: Sequence[tuple[str, Mapping[str, Any]]],
+        *,
+        tool_name: str = "segment",
+    ) -> Iterator[None]:
+        """Coalesce valid text ``segment`` calls targeting the same view into one RPC.
+
+        Applies across threads executing concurrently inside the context (such as
+        a ``ThreadPoolExecutor``). Calls are grouped by exact ``(camera, step,
+        min_score)`` tuple; two or more distinct prompts use ``segment_texts``
+        when supported by the segmenter, and duplicate identical prompts share
+        one call. Calls with invalid arguments are excluded before batching.
+        """
+        if self._segmenter is None:
+            yield
+            return
+        groups: dict[_BatchKey, list[str]] = {}
+        for name, args in calls:
+            if name != tool_name or not isinstance(args, Mapping):
+                continue
+            try:
+                validated = self.segment.validated_kwargs(args)
+            except ToolValidationError:
+                continue
+            prompt = str(validated.get("prompt", "")).strip()
+            if not prompt:
+                continue
+            point = validated.get("point")
+            if point is not None:
+                image_shape = validated.get("image_shape")
+                if image_shape is None:
+                    continue
+                try:
+                    ImageSelection(image_shape=image_shape, points_rc=[point])
+                except ValidationError:
+                    continue
+            camera = str(validated["camera"])
+            step = int(validated.get("step", -1))
+            min_score = float(validated.get("min_score", 0.2))
+            groups.setdefault((camera, step, min_score), []).append(prompt)
+
+        with self._activate_text_buckets(groups):
+            yield
+
     @tool(readonly=True, parallel_batchable=True)
     def segment(
         self,
@@ -831,6 +937,7 @@ class PerceptionToolProvider(BaseToolProvider):
                 camera=camera,
                 step=resolved_step,
                 image_shape=image_shape,
+                display_size=self._display_size,
             )
             return self._segment_observation(
                 observation,
@@ -917,16 +1024,28 @@ class PerceptionToolProvider(BaseToolProvider):
                 else image_shape,
                 points_rc=[point],
             )
-            pixels, _ = selection.native(observation)
+            pixels, _ = selection.native(observation, display_size=self._display_size)
             point = list(pixels[0])
         check_text_mask = prompt is not None and point is not None
-        result = self._run_segmenter(
-            image,
-            prompt=prompt,
-            point=point,
-            min_score=min_score,
-            batch_key=batch_key,
-        )
+        try:
+            result = self._run_segmenter(
+                image,
+                prompt=prompt,
+                point=point,
+                min_score=min_score,
+                batch_key=batch_key,
+            )
+        except Exception as exc:
+            if not isinstance(exc, ToolCancelled):
+                self.service_errors.append(
+                    {
+                        "service": "sam3",
+                        "step": observation.step,
+                        "camera": observation.camera,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            raise
         mask = np.asarray(result.mask) if result.found else None
         reason = None
         if mask is not None:
@@ -976,6 +1095,11 @@ class PerceptionToolProvider(BaseToolProvider):
                     )
                 if observation.has_3d:
                     points = observation.sample_mask(mask)
+                    coords = None if self._coordinates is None else self._coordinates()
+                    if coords is not None:
+                        if len(points):
+                            points = coords.points(points)
+                        data["frame_version"] = coords.version
                     n_valid = len(points)
                     data.update(
                         box=getattr(result, "box", None),

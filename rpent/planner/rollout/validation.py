@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
@@ -56,6 +57,18 @@ def _argument_hint(name: str, schema: Mapping[str, Any]) -> str:
     if schema.get("properties") == {} and schema.get("additionalProperties") is False:
         return f"Call {name} alone with empty arguments ({{}})."
     return "Follow the declared required fields and value ranges."
+
+
+def _format_validation_error(exc: ValueError | TypeError) -> str:
+    if "rpent.tools.base" in sys.modules:
+        from rpent.tools.base import ToolValidationError
+
+        if isinstance(exc, ToolValidationError) and exc.errors:
+            first = exc.errors[0]
+            msg = str(first.get("msg") or exc).removeprefix("Value error, ")
+            loc = ".".join(str(part) for part in first.get("loc") or ())
+            return f"{loc}: {msg}" if loc else msg
+    return str(exc)
 
 
 def validate_schema(name: str, contract: Draft202012Validator, arguments: Any) -> None:
@@ -123,7 +136,8 @@ def validate_tool_calls_batch(
             )
             return (
                 "tool_arguments",
-                f"Invalid tool arguments: {exc}. {hint} No tool executed.",
+                f"Invalid tool arguments: {_format_validation_error(exc)}. {hint} "
+                "No tool executed.",
                 None,
             )
 

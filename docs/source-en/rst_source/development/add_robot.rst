@@ -936,6 +936,126 @@ Verify that RPent skips model startup and that native controls and
 observations work. See ``robots/libero/robot_spec.py``,
 ``robots/libero/toolkit.py``, and ``robots/robodojo/robot_spec.py`` for examples.
 
+.. _add-robot-rollout:
+
+Add Online Rollout Support (Optional)
+-------------------------------------
+
+Programmatic evaluation and online RL rollouts run many episodes in sequence,
+so they need in-memory observations without per-step disk writes and simulator
+reuse across episodes. Instead of writing a second simulator integration,
+implement the composable adapter protocols (``ArmDriver``, ``GripperDriver``,
+and ``ObservationSource`` in ``rpent.tools.robot``; see
+``robots/metaworld/adapter.py``) and assemble a ``Toolkit`` with
+``rpent.tools.assembly.build_robot_toolkit``. See :ref:`rollout-planner` for
+how ``RolloutPlanner`` drives these episodes.
+
+1. **Choose a preset for** ``build_robot_toolkit``: all core providers operate
+   in SI metres. Pass ``in_memory=True`` for in-memory lazy snapshots and
+   episode fault latching, or ``in_memory=False`` with ``state_output_dir`` to
+   record step artifacts on disk.
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 18 42 40
+
+      * - Preset
+        - When to use
+        - Mounted tools and providers
+      * - ``"primitive"``
+        - Single-step interactive or scripted control.
+        - ``ObservationToolProvider`` + ``MotionToolProvider`` + ``PerceptionToolProvider``.
+      * - ``"batch_primitive"``
+        - Multi-step rollouts executing 1..K actions per turn with standard RGB-D perception.
+        - ``ObservationToolProvider`` + ``BatchMotionToolProvider`` (``execute_actions``) + ``PerceptionToolProvider``.
+      * - ``"hybrid"``
+        - Single-step control paired with robot-specific action models (for example WAM or VLA via ``extra_providers``).
+        - ``"primitive"`` plus ``extra_providers``.
+      * - ``"compact_batch"``
+        - Compact online RL rollouts that omit segmentation overlay images and return structured surface geometry.
+        - ``CompactPerceptionToolProvider`` (``view_env``, ``segment``, ``back_project``) + ``BatchMotionToolProvider`` (``execute_actions``).
+
+2. **Implement** ``open_episode`` **in** ``robots/<robot>/rollout.py``:
+   validate ``task``, ``max_episode_steps`` (``check_step_limit``), and render
+   quality (``resolve_render_quality``) before touching ``SceneCache``, reset
+   the scene, and yield from ``bind_episode(...)`` (all from
+   ``rpent.components.env.scene``):
+
+   .. code-block:: python
+
+      # robots/myrobot/rollout.py
+      from contextlib import closing, contextmanager
+      from rpent.components.env.scene import (
+          SceneCache,
+          bind_episode,
+          check_step_limit,
+          resolve_render_quality,
+      )
+      from rpent.tools.assembly import build_robot_toolkit
+
+
+      @contextmanager
+      def open_episode(
+          task,
+          *,
+          cache: SceneCache | None = None,
+          max_episode_steps=10000,
+          render_quality=None,
+          preset="batch_primitive",
+          **options,
+      ):
+          check_step_limit(max_episode_steps)
+          quality = resolve_render_quality(render_quality)
+          key = (task["task_name"], quality)  # Validate task before touching cache.
+          scene_cm = cache.use(key, lambda: make_env(key)) if cache else closing(make_env(key))
+          with scene_cm as env:
+              env.reset(seed=task.get("seed"))
+              adapter = MyAdapter(env=env)
+              toolkit = build_robot_toolkit(
+                  source=adapter,
+                  arm=adapter,
+                  gripper=adapter,
+                  cameras=adapter.cameras,
+                  preset=preset,
+                  in_memory=True,
+                  solved_fn=adapter.solved,
+                  bind_cancel=adapter.bind_cancel,
+                  freeze=True,
+                  **options,
+              )
+              with bind_episode(toolkit, cache=cache) as kit:
+                  yield kit
+
+   ``SceneCache.use(...)`` keeps the simulator alive across episodes until the
+   cache key changes, the entry is discarded, or ``cache.close()`` runs (when
+   ``cache is None``, ``closing`` tears down the scene on exit).
+   ``bind_episode`` closes the toolkit on exit and discards the cached scene if
+   ``infrastructure_error`` is latched.
+
+3. **Register on** ``RobotSpec`` **and verify offline**: set
+   ``open_episode=episode_provider(__package__)`` (from
+   ``rpent.robots.robot_spec``) in ``robots/<robot>/robot_spec.py``, which
+   imports ``robots/<robot>/rollout.py:open_episode`` on demand. Add offline
+   CPU unit tests under ``tests/unit_tests/robots/<robot>/`` covering the
+   opening observation, action execution, and scene discard on fault (see
+   ``tests/unit_tests/robots/metaworld/test_contracts.py``), then run
+   ``pytest tests/unit_tests/robots/<robot> -v``.
+
+.. dropdown:: Optional robot-side extensions: base coordinates and SAM3
+
+   - **Robot-base coordinates**: construct ``rpent.spatial.calibration.Coordinates``
+     from native robot base and support-surface measurements and pass
+     ``coordinates=lambda: adapter.coordinates`` to ``build_robot_toolkit``.
+     Motion and perception then share one base frame, and mobile bases report
+     frame changes through ``frame_version``.
+   - **Batched SAM3 segmentation**: pass ``sam3_client`` to
+     ``build_robot_toolkit`` to enable ``segment``; multiple text queries in
+     one read-only batch coalesce into a single batched RPC through
+     ``BatchScopeProvider``. Omit ``sam3_client`` to run without segmentation.
+   - **Planner-side guard, prompts, and centimetre scaling**: see
+     :ref:`rollout-planner` for ``PerceptionToolGuard``, ``system_prompt``, and
+     ``CentimetersToolkit``.
+
 .. _add-robot-testing:
 
 6. Tests to Add

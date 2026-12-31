@@ -16,9 +16,18 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Protocol, TypeVar
+
+__all__ = [
+    "Scene",
+    "SceneCache",
+    "bind_episode",
+    "check_step_limit",
+    "resolve_render_quality",
+]
 
 
 def check_step_limit(max_episode_steps: int) -> None:
@@ -27,13 +36,31 @@ def check_step_limit(max_episode_steps: int) -> None:
         raise ValueError("max_episode_steps must be positive")
 
 
+def resolve_render_quality(value: str | None) -> str:
+    """Resolve the simulator renderer quality before selecting a cached scene."""
+    quality = (value or os.getenv("RPENT_RENDER_QUALITY") or "fast").strip().lower()
+    if quality not in ("fast", "high"):
+        raise ValueError("render_quality must be fast or high")
+    return quality
+
+
 class Scene(Protocol):
     """One native simulator scene. Its owner decides how to reset it."""
 
     def close(self) -> None: ...
 
 
+class _EpisodeToolkit(Protocol):
+    """Minimal toolkit lifecycle contract for :func:`bind_episode`."""
+
+    @property
+    def infrastructure_error(self) -> dict[str, Any] | None: ...
+
+    def close(self) -> None: ...
+
+
 _Scene = TypeVar("_Scene", bound=Scene)
+_ToolkitT = TypeVar("_ToolkitT", bound=_EpisodeToolkit)
 
 
 class SceneCache:
@@ -104,3 +131,18 @@ class SceneCache:
             except BaseException:
                 self.healthy = False
                 raise
+
+
+@contextmanager
+def bind_episode(
+    toolkit: _ToolkitT,
+    *,
+    cache: SceneCache | None = None,
+) -> Iterator[_ToolkitT]:
+    """Close ``toolkit`` on exit and discard ``cache`` when an infrastructure fault latched."""
+    try:
+        yield toolkit
+    finally:
+        toolkit.close()
+        if cache is not None and toolkit.infrastructure_error:
+            cache.discard()

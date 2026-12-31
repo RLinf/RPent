@@ -16,6 +16,15 @@
 
 from __future__ import annotations
 
+from rpent.tools.robot.batch_motion import (
+    DEFAULT_BATCH_CONVERGENCE,
+    ArmGripper,
+    ArmMove,
+    BatchMotionToolProvider,
+    GripperAction,
+    MoveAction,
+    PositionMoveAction,
+)
 from rpent.tools.robot.capabilities import (
     ArmDriver,
     ArmSpec,
@@ -46,22 +55,29 @@ from rpent.tools.robot.store import (
 )
 
 __all__ = [
+    "DEFAULT_BATCH_CONVERGENCE",
     "MOTION_ACTION_CONTRACT",
     "ArmDriver",
+    "ArmGripper",
+    "ArmMove",
     "ArmSpec",
     "ArmTarget",
+    "BatchMotionToolProvider",
     "BoundedMotionDriver",
     "CalibratedFrame",
     "CoordinatedArmDriver",
     "DiskSnapshotStore",
+    "GripperAction",
     "GripperDriver",
     "InMemoryObservationStore",
     "MaskStore",
     "MotionToolProvider",
+    "MoveAction",
     "ObservationProvider",
     "ObservationSource",
     "ObservationToolProvider",
     "PoseArmDriver",
+    "PositionMoveAction",
     "RobotSnapshot",
     "SnapshotStore",
     "StoredMask",

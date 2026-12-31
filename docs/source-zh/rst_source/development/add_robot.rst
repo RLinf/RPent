@@ -638,6 +638,92 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
 
 参照 :doc:`../guides/code_as_policy`\ ，用 ``--policy-mode code --no-am`` 运行任务。确认 RPent 跳过动作模型启动，原生控制和观测仍可用。参考实现见 ``robots/libero/robot_spec.py``\ 、``robots/libero/toolkit.py`` 和 ``robots/robodojo/robot_spec.py``\ 。
 
+.. _add-robot-rollout:
+
+接入在线 Rollout（可选）
+------------------------
+
+程序化评测与在线 RL 采样需要连续运行大量回合，通常不希望每步写盘，也需要跨回合复用仿真进程。接入时无需为训练单独重写一套环境封装：实现 ``rpent.tools.robot`` 中的组合式适配器协议（``ArmDriver``、``GripperDriver``、``ObservationSource``，参考 ``robots/metaworld/adapter.py``），再用 ``rpent.tools.assembly.build_robot_toolkit`` 装配内存版 ``Toolkit`` 即可。规划器如何驱动这些回合见 :ref:`rollout-planner`。
+
+1. **按场景选择** ``build_robot_toolkit`` **预设**：所有核心 Provider 内部均使用 SI 米制。传 ``in_memory=True`` 开启纯内存懒渲染和回合故障熔断；传 ``in_memory=False`` 并提供 ``state_output_dir`` 则将每步产物落盘保存。
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 18 42 40
+
+      * - 预设
+        - 适用场景
+        - 挂载的工具与 Provider
+      * - ``"primitive"``
+        - 单步交互或脚本化控制。
+        - ``ObservationToolProvider`` + ``MotionToolProvider`` + ``PerceptionToolProvider``。
+      * - ``"batch_primitive"``
+        - 每轮顺序执行 1..K 个动作，并沿用标准 RGB-D 感知工具。
+        - ``ObservationToolProvider`` + ``BatchMotionToolProvider``\ （``execute_actions``）+ ``PerceptionToolProvider``。
+      * - ``"hybrid"``
+        - 单步控制并挂载机器人专属动作模型（如通过 ``extra_providers`` 传入 WAM 或 VLA）。
+        - ``"primitive"`` 加 ``extra_providers``。
+      * - ``"compact_batch"``
+        - 紧凑在线 RL 采样，不生成分割叠加图，只返回结构化表面几何。
+        - ``CompactPerceptionToolProvider``\ （``view_env``、``segment``、``back_project``）+ ``BatchMotionToolProvider``\ （``execute_actions``）。
+
+2. **在** ``robots/<robot>/rollout.py`` **中实现** ``open_episode``：进入 ``SceneCache`` 前先校验 ``task``、``max_episode_steps``\ （``check_step_limit``）和渲染质量（``resolve_render_quality``），重置场景后再通过 ``bind_episode(...)`` 返回工具集（均从 ``rpent.components.env.scene`` 导入）：
+
+   .. code-block:: python
+
+      # robots/myrobot/rollout.py
+      from contextlib import closing, contextmanager
+      from rpent.components.env.scene import (
+          SceneCache,
+          bind_episode,
+          check_step_limit,
+          resolve_render_quality,
+      )
+      from rpent.tools.assembly import build_robot_toolkit
+
+
+      @contextmanager
+      def open_episode(
+          task,
+          *,
+          cache: SceneCache | None = None,
+          max_episode_steps=10000,
+          render_quality=None,
+          preset="batch_primitive",
+          **options,
+      ):
+          check_step_limit(max_episode_steps)
+          quality = resolve_render_quality(render_quality)
+          key = (task["task_name"], quality)  # 先校验 task，再访问缓存。
+          scene_cm = cache.use(key, lambda: make_env(key)) if cache else closing(make_env(key))
+          with scene_cm as env:
+              env.reset(seed=task.get("seed"))
+              adapter = MyAdapter(env=env)
+              toolkit = build_robot_toolkit(
+                  source=adapter,
+                  arm=adapter,
+                  gripper=adapter,
+                  cameras=adapter.cameras,
+                  preset=preset,
+                  in_memory=True,
+                  solved_fn=adapter.solved,
+                  bind_cancel=adapter.bind_cancel,
+                  freeze=True,
+                  **options,
+              )
+              with bind_episode(toolkit, cache=cache) as kit:
+                  yield kit
+
+   ``SceneCache.use(...)`` 会在多回合间复用仿真进程，仅在缓存键变化、条目被丢弃或调用 ``cache.close()`` 时关闭（``cache is None`` 时由 ``closing`` 在退出时关闭）。``bind_episode`` 在退出时关闭工具集，一旦触发 ``infrastructure_error`` 熔断会自动丢弃该缓存场景。
+
+3. **在** ``RobotSpec`` **注册并补充离线测试**：在 ``robots/<robot>/robot_spec.py`` 中注册 ``open_episode=episode_provider(__package__)``\ （从 ``rpent.robots.robot_spec`` 导入），运行时会按需加载 ``robots/<robot>/rollout.py:open_episode``。在 ``tests/unit_tests/robots/<robot>/`` 补充离线 CPU 单元测试，覆盖初始观测、动作执行与故障丢弃缓存（参考 ``tests/unit_tests/robots/metaworld/test_contracts.py``），用 ``pytest tests/unit_tests/robots/<robot> -v`` 验证。
+
+.. dropdown:: 机器人侧可选扩展：基座坐标系与 SAM3 分割
+
+   - **机器人基座坐标系**：用机器人基座和桌面或地面的实测位置构造 ``rpent.spatial.calibration.Coordinates``，通过 ``coordinates=lambda: adapter.coordinates`` 传入 ``build_robot_toolkit``。运动和感知会共用该基座坐标系，移动底盘位置变化时用 ``frame_version`` 通知规划器更新坐标。
+   - **批量 SAM3 分割**：向 ``build_robot_toolkit`` 传入 ``sam3_client`` 即可开启 ``segment``，单轮并发只读查询中的多个文本请求会经 ``BatchScopeProvider`` 自动合并为一次批量调用；不传则关闭分割工具。
+   - **规划器侧守卫、提示词与厘米换算**：``PerceptionToolGuard``、``system_prompt`` 和 ``CentimetersToolkit`` 的用法见 :ref:`rollout-planner`。
+
 .. _add-robot-testing:
 
 6. 需要补充的测试
