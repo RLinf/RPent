@@ -20,7 +20,6 @@ import argparse
 import os
 import subprocess
 import sys
-from contextlib import suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -40,7 +39,7 @@ from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
-    stop_owned_daemons,
+    startup_guard,
     try_spawn_server,
     try_wait_server,
 )
@@ -272,13 +271,7 @@ def open_session(
     state_output_dir: Path | str | None = None,
 ) -> RobotSession:
     """Open the RoboDojo session and register primitives cleanup."""
-    from robots.robodojo.toolkit import (
-        RoboDojoToolkit,
-        build_robodojo_primitives,
-        validate_robodojo_options,
-    )
-    from rpent.session import EnvState
-    from rpent.utils.logging import get_output_dir
+    from robots.robodojo.toolkit import RoboDojoToolkit
 
     memory = None
     if config.use_memory:
@@ -293,37 +286,17 @@ def open_session(
         from robots.robodojo.flash.replay import load_plan
 
         load_plan(memory.root, config.prompt_vars["task"])
-    validate_robodojo_options(
+    toolkit = RoboDojoToolkit(
         primitives_kwargs=runtime_kwargs,
+        dashboard_events=dashboard_events,
+        memory=memory,
         eval_fair=eval_fair,
         mode=mode,
+        attempts_per_session=attempts_per_session,
+        state_output_dir=state_output_dir,
     )
-    if mode == "exploration":
-        runtime_kwargs["env"].reset()
-    env_state = EnvState(Path(state_output_dir or get_output_dir()))
-    env_state.reset()
-    primitives = build_robodojo_primitives(
-        primitives_kwargs=runtime_kwargs,
-        state=env_state,
-        mode=mode,
-    )
-    try:
-        toolkit = RoboDojoToolkit(
-            primitives_kwargs=runtime_kwargs,
-            dashboard_events=dashboard_events,
-            memory=memory,
-            primitives=primitives,
-            state=env_state,
-            eval_fair=eval_fair,
-            mode=mode,
-            attempts_per_session=attempts_per_session,
-            state_output_dir=state_output_dir,
-        )
-    except BaseException:
-        primitives.close()
-        raise
     session = RobotSession(toolkit, name="robodojo")
-    session.on_close("robodojo.primitives", primitives.close)
+    session.on_close("robodojo.primitives", toolkit.close_primitives)
     return session
 
 
@@ -683,9 +656,9 @@ def _init_runtime(
         connectors["vla"] = lambda rpc: {"vla_client": VLAClient(rpc)}
 
     pending: dict[str, tuple[ProcessDaemon | None, RpcClient]] = {}
-    connected: dict[str, tuple[ProcessDaemon | None, RpcClient]] = {}
     owned_daemons: dict[str, ProcessDaemon] = {}
-    try:
+    primitives_kwargs: dict[str, Any] = {}
+    with startup_guard(owned_daemons, dashboard_events) as clients:
         for component in ("env", "vla", "sam3"):
             if component in selected:
                 pending[component] = try_spawn_server(
@@ -693,12 +666,12 @@ def _init_runtime(
                     dashboard_events,
                     component,
                     starters[component],
+                    clients=clients,
                 )
 
-        primitives_kwargs: dict[str, Any] = {}
         for component in (name for name in wait_order if name in pending):
-            daemon, rpc = pending.pop(component)
-            component_kwargs = try_wait_server(
+            daemon, rpc = pending[component]
+            primitives_kwargs |= try_wait_server(
                 owned_daemons,
                 dashboard_events,
                 component,
@@ -706,15 +679,8 @@ def _init_runtime(
                 daemon,
                 timeouts[component],
                 post_fn=partial(connectors[component], rpc),
+                clients=clients,
             )
-            connected[component] = (daemon, rpc)
-            primitives_kwargs.update(component_kwargs)
-    except BaseException:
-        for _, rpc in (*connected.values(), *pending.values()):
-            with suppress(Exception):
-                rpc.close()
-        stop_owned_daemons(owned_daemons, dashboard_events)
-        raise
 
     primitives_kwargs["task"] = args.task
     primitives_kwargs["vla_backend"] = am.backend if am else None

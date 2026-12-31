@@ -17,14 +17,17 @@
 from rpent.robots.base import enumerate_robots, get_robot_spec, open_robot_session
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.runtime import RobotRuntime, open_robot_runtime
 from rpent.robots.session import RobotSession
 
 __all__ = [
+    "PromptBundle",
+    "RobotRuntime",
     "RobotSession",
     "RobotSpec",
-    "PromptBundle",
     "RunConfig",
     "enumerate_robots",
     "get_robot_spec",
+    "open_robot_runtime",
     "open_robot_session",
 ]

@@ -12,12 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Dashboard lifecycle invariants: bind_session, teardown, no cycle, and SIGTERM."""
+"""Dashboard lifecycle invariants: bind_session, teardown, no cycle, and server stop."""
 
 from __future__ import annotations
 
 import argparse
-import signal
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -37,10 +36,9 @@ from rpent.evaluation.result import RunFinalizationContext
 from rpent.planner.base import PlannerResult
 from rpent.robots import PromptBundle, RobotSpec, RunConfig
 from rpent.robots.robot_spec import RunFinalizer
-from rpent.robots.runtime import Owned, RobotRuntime, ServiceSpec, start_services
+from rpent.robots.runtime import RobotRuntime
 from rpent.tools import Toolkit
 from rpent.utils.daemon import ProcessDaemon
-from rpent.utils.teardown import CleanupError, GracefulTermination
 
 _DASHBOARD_SPEC = {
     "task": {
@@ -65,10 +63,6 @@ def _raise_planner_boom(**_kwargs: object) -> NoReturn:
 
 def _raise_toolkit_boom(*_args: object, **_kwargs: object) -> NoReturn:
     raise RuntimeError("toolkit boom")
-
-
-def _raise_sigterm(**_kwargs: object) -> NoReturn:
-    raise GracefulTermination(signal.SIGTERM)
 
 
 def _make_robot_spec(
@@ -151,24 +145,25 @@ class _FakeSession:
         self.toolkit = toolkit
         self._events = events
         self._fail_close = fail_close
-        self._errors: tuple[CleanupError, ...] = ()
+        self._errors: tuple[tuple[str, Exception], ...] = ()
         self.closed = False
 
     @property
-    def errors(self) -> tuple[CleanupError, ...]:
+    def errors(self) -> tuple[tuple[str, Exception], ...]:
         return self._errors
 
     def on_close(self, name: str, fn: Callable[[], None]) -> None:
         del name, fn
 
-    def close(self) -> list[CleanupError]:
+    def close(self) -> None:
         if self.closed:
-            return list(self._errors)
+            return
         self.closed = True
         self._events.append("session.close")
         if self._fail_close:
-            self._errors = (CleanupError("toolkit", RuntimeError("close boom")),)
-        return list(self._errors)
+            err = RuntimeError("close boom")
+            self._errors = (("toolkit", err),)
+            raise err
 
     def __exit__(
         self,
@@ -243,12 +238,6 @@ def test_dashboard_does_not_import_cli_main() -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr + proc.stdout
-
-
-def test_state_operator_is_readonly(tmp_path: Path) -> None:
-    state = _make_state(tmp_path)
-    with pytest.raises(AttributeError):
-        state.operator = None  # type: ignore[misc]
 
 
 @pytest.mark.parametrize(
@@ -371,7 +360,9 @@ def test_dashboard_policy_cleanup_error_preserves_primary_error(
             effective_system_prompt=lambda p, toolkit=None: p,
         )
 
-    monkeypatch.setattr(dashboard_cli, "planner_policy", failing_policy)
+    import rpent.cli.runner as runner_cli
+
+    monkeypatch.setattr(runner_cli, "planner_policy", failing_policy)
     monkeypatch.setattr(dashboard_cli, "open_robot_session", _fake_open_session)
     monkeypatch.setattr(dashboard_cli, "build_planner", _fake_build_planner)
 
@@ -446,29 +437,24 @@ def test_dashboard_controller_closes_shared_runtime_lifo(tmp_path: Path) -> None
         },
     )
 
+    class _FakeDaemon:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def stop(self) -> None:
+            events.append(f"{self.name}.stop")
+
+    class _FakeClosable:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def close(self) -> None:
+            events.append(f"{self.name}.close")
+
     def start_shared() -> RobotRuntime:
-        return start_services(
-            [
-                ServiceSpec(
-                    name="svc1",
-                    attach=lambda: {
-                        "c1": Owned(
-                            object(),
-                            close=lambda _: events.append("svc1.close"),
-                        )
-                    },
-                ),
-                ServiceSpec(
-                    name="svc2",
-                    attach=lambda: {
-                        "c2": Owned(
-                            object(),
-                            close=lambda _: events.append("svc2.close"),
-                        )
-                    },
-                ),
-            ],
-            dashboard_events=state,
+        return RobotRuntime(
+            [_FakeDaemon("d1"), _FakeDaemon("d2")],
+            {"c1": _FakeClosable("c1"), "c2": _FakeClosable("c2")},
         )
 
     def run_task(_claimed: ClaimedTask, _shared: dict[str, object]) -> None:
@@ -482,7 +468,7 @@ def test_dashboard_controller_closes_shared_runtime_lifo(tmp_path: Path) -> None
         start_shared=start_shared,
         run_task=run_task,
     ).run()
-    assert events == ["run_task", "svc2.close", "svc1.close"]
+    assert events == ["run_task", "c2.close", "c1.close", "d2.stop", "d1.stop"]
 
 
 def test_dashboard_server_cm_stops_on_exception(
@@ -494,170 +480,6 @@ def test_dashboard_server_cm_stops_on_exception(
     with pytest.raises(RuntimeError, match="boom"):
         with server:
             raise RuntimeError("boom")
-    assert stopped == ["stop"]
-
-
-def test_dashboard_session_sigterm_returns_143(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    stopped: list[str] = []
-    spec = _make_robot_spec(tmp_path)
-    args = _make_args(tmp_path, spec)
-
-    monkeypatch.setattr(DashboardServer, "start", lambda self: "http://127.0.0.1:12345")
-    monkeypatch.setattr(
-        DashboardServer, "stop", lambda self, timeout=5.0: stopped.append("stop")
-    )
-
-    def raise_sigterm(self: DashboardSessionController) -> None:
-        raise GracefulTermination(signal.SIGTERM)
-
-    monkeypatch.setattr(DashboardSessionController, "run", raise_sigterm)
-
-    rc = dashboard_cli.run_dashboard_session(
-        args, spec, parser=argparse.ArgumentParser()
-    )
-    assert rc == 128 + signal.SIGTERM
-    assert stopped == ["stop"]
-
-
-def test_dashboard_task_sigterm_not_mislabeled_as_operator(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    finalized: list[RunFinalizationContext] = []
-    state = _make_state(tmp_path)
-    state.shared_services_ready()
-    state.request_task({"task_id": 1})
-    claimed = state.wait_for_task(0)
-    assert claimed is not None
-
-    spec = _make_robot_spec(
-        tmp_path,
-        finalize_run=lambda ctx: finalized.append(ctx),
-    )
-    args = _make_args(tmp_path, spec)
-    events: list[str] = []
-
-    def _fake_open_session(*_args: object, **_kwargs: object) -> _FakeSession:
-        return _FakeSession(_FakeToolkit(events), events)
-
-    def _fake_build_planner(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        return SimpleNamespace(
-            solve=_raise_sigterm,
-            effective_system_prompt=lambda p, toolkit=None: p,
-        )
-
-    monkeypatch.setattr(dashboard_cli, "open_robot_session", _fake_open_session)
-    monkeypatch.setattr(dashboard_cli, "build_planner", _fake_build_planner)
-
-    error = dashboard_cli._run_dashboard_task(
-        args=args,
-        robot_spec=spec,
-        state=state,
-        claimed=claimed,
-        shared_runtime_kwargs={},
-        unique_components=set(),
-        session_root=tmp_path,
-    )
-    assert error is None
-    assert finalized[0].stop_reason == "SIGTERM"
-    assert finalized[0].cancelled_reason == "SIGTERM"
-    assert finalized[0].cancelled_reason != "operator"
-
-
-@pytest.mark.parametrize("fail_target", ["policy", "close"])
-def test_dashboard_task_sigterm_not_masked_by_cleanup_exception(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_target: str
-) -> None:
-    events: list[str] = []
-    finalized: list[RunFinalizationContext] = []
-    state = _make_state(tmp_path)
-    state.shared_services_ready()
-    state.request_task({"task_id": 1})
-    claimed = state.wait_for_task(0)
-    assert claimed is not None
-
-    @contextmanager
-    def maybe_failing_policy(
-        toolkit: Toolkit, *_args: object, **_kwargs: object
-    ) -> Iterator[tuple[Toolkit, dict[str, object]]]:
-        try:
-            yield toolkit, {}
-        finally:
-            events.append("policy.close")
-            if fail_target == "policy":
-                raise RuntimeError("policy cleanup boom")
-
-    spec = _make_robot_spec(
-        tmp_path,
-        finalize_run=lambda ctx: finalized.append(ctx),
-    )
-    args = _make_args(tmp_path, spec)
-
-    def _fake_open_session(*_args: object, **_kwargs: object) -> _FakeSession:
-        return _FakeSession(
-            _FakeToolkit(events), events, fail_close=(fail_target == "close")
-        )
-
-    def _fake_build_planner(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        return SimpleNamespace(
-            solve=_raise_sigterm,
-            effective_system_prompt=lambda p, toolkit=None: p,
-        )
-
-    monkeypatch.setattr(dashboard_cli, "planner_policy", maybe_failing_policy)
-    monkeypatch.setattr(dashboard_cli, "open_robot_session", _fake_open_session)
-    monkeypatch.setattr(dashboard_cli, "build_planner", _fake_build_planner)
-
-    shutdown_calls: list[bool] = []
-    orig_request_shutdown = state.request_shutdown
-    monkeypatch.setattr(
-        state,
-        "request_shutdown",
-        lambda: shutdown_calls.append(True) or orig_request_shutdown(),
-    )
-
-    error = dashboard_cli._run_dashboard_task(
-        args=args,
-        robot_spec=spec,
-        state=state,
-        claimed=claimed,
-        shared_runtime_kwargs={},
-        unique_components=set(),
-        session_root=tmp_path,
-    )
-    assert shutdown_calls == [True]
-    assert state.wait_for_task(0) is None
-    assert len(finalized) == 1
-    assert finalized[0].stop_reason == "SIGTERM"
-    assert finalized[0].cancelled_reason == "SIGTERM"
-    assert finalized[0].stop_info["cleanup_complete"] is False
-    expected_msg = "policy cleanup boom" if fail_target == "policy" else "close boom"
-    assert error is not None
-    assert expected_msg in error
-
-
-def test_dashboard_session_sigterm_during_server_stop_returns_143(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    stopped: list[str] = []
-    spec = _make_robot_spec(tmp_path)
-    args = _make_args(tmp_path, spec)
-
-    monkeypatch.setattr(DashboardServer, "start", lambda self: "http://127.0.0.1:12345")
-
-    def stop_raises_sigterm(self: DashboardServer, timeout: float = 5.0) -> None:
-        del self, timeout
-        stopped.append("stop")
-        raise GracefulTermination(signal.SIGTERM)
-
-    monkeypatch.setattr(DashboardServer, "stop", stop_raises_sigterm)
-    monkeypatch.setattr(DashboardSessionController, "run", lambda self: None)
-
-    rc = dashboard_cli.run_dashboard_session(
-        args, spec, parser=argparse.ArgumentParser()
-    )
-    assert rc == 128 + signal.SIGTERM
     assert stopped == ["stop"]
 
 
@@ -737,32 +559,53 @@ def test_dashboard_server_stop_shuts_down_server_when_request_shutdown_raises(
     assert not thread.is_alive()
 
 
-def test_dashboard_server_ensure_not_stopping_and_abort_start(tmp_path: Path) -> None:
-    """Verify _ensure_not_stopping() and _abort_start() enforce stopped state directly."""
+def test_dashboard_server_start_refused_after_stop_and_aborts_on_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify start() refuses after stop() and aborts uvicorn on interrupt."""
     import threading
+    import time
+
+    import uvicorn
 
     server = DashboardServer(state=_make_state(tmp_path))
-    server._ensure_not_stopping()
+    server.stop()
+    with pytest.raises(RuntimeError, match="stopped before start"):
+        server.start()
 
-    fake_uvicorn = SimpleNamespace(should_exit=False)
+    server2 = DashboardServer(state=_make_state(tmp_path))
+    fake_uvicorn = SimpleNamespace(started=False, should_exit=False)
     entered = threading.Event()
+    started_threads: list[threading.Thread] = []
 
     def _run() -> None:
         entered.set()
         while not fake_uvicorn.should_exit:
             threading.Event().wait(timeout=0.02)
 
-    thread = threading.Thread(target=_run, daemon=True)
-    thread.start()
-    assert entered.wait(timeout=2.0)
+    fake_uvicorn.run = _run
+    monkeypatch.setattr(uvicorn, "Server", lambda _cfg: fake_uvicorn)
+    orig_thread = threading.Thread
 
-    server._abort_start(fake_uvicorn, thread)  # type: ignore[arg-type]
-    assert server._stopping.is_set()
+    def _track_thread(*args: object, **kwargs: object) -> threading.Thread:
+        t = orig_thread(*args, **kwargs)  # type: ignore[arg-type]
+        started_threads.append(t)
+        return t
+
+    def _interrupt(_seconds: float) -> None:
+        assert entered.wait(timeout=2.0)
+        raise KeyboardInterrupt("abort start")
+
+    monkeypatch.setattr(threading, "Thread", _track_thread)
+    monkeypatch.setattr(time, "sleep", _interrupt)
+
+    with pytest.raises(KeyboardInterrupt, match="abort start"):
+        server2.start()
+
+    assert server2._stopping.is_set()
     assert fake_uvicorn.should_exit is True
-    assert not thread.is_alive()
-
-    with pytest.raises(RuntimeError, match="stopped before start"):
-        server._ensure_not_stopping()
+    assert len(started_threads) == 1
+    assert not started_threads[0].is_alive()
 
 
 def test_dashboard_closes_session_and_operator_when_handoff_fails(
@@ -783,9 +626,8 @@ def test_dashboard_closes_session_and_operator_when_handoff_fails(
         def toolkit(self) -> NoReturn:
             raise RuntimeError("toolkit attr boom")
 
-        def close(self) -> list[CleanupError]:
+        def close(self) -> None:
             events.append("session.close")
-            return []
 
         def __exit__(
             self,
@@ -880,9 +722,8 @@ def test_dashboard_pre_handoff_operator_close_failure_does_not_mask_primary(
         def toolkit(self) -> NoReturn:
             raise RuntimeError("toolkit attr boom")
 
-        def close(self) -> list[CleanupError]:
+        def close(self) -> None:
             events.append("session.close")
-            return []
 
         def __exit__(
             self,

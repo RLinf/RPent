@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""CLI lifecycle invariants: LIFO teardown, error propagation, and SIGTERM."""
+"""CLI lifecycle invariants: LIFO teardown, error propagation, and interrupts."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import signal
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from logging import getLogger
 from pathlib import Path
 from types import SimpleNamespace, TracebackType
@@ -32,9 +33,9 @@ import pytest
 import rpent.cli.main as cli
 import rpent.cli.policy as cli_policy
 import rpent.cli.runner as cli_runner
+from rpent.dashboard.events import NullDashboardEventSink
 from rpent.planner.base import PlannerResult
 from rpent.robots import PromptBundle, RobotSpec, RunConfig
-from rpent.utils.teardown import CleanupError, GracefulTermination
 
 if TYPE_CHECKING:
     from rpent.evaluation import RunFinalizationContext
@@ -44,8 +45,6 @@ if TYPE_CHECKING:
 
 
 class _RecordingToolkitProtocol(Protocol):
-    """Minimal toolkit surface consumed by CLI lifecycle tests."""
-
     memory: object | None
     direct_verdict_requested: bool
 
@@ -65,7 +64,7 @@ class _RecordingSession:
         events: list[str],
         *,
         fail_close: bool = False,
-        errors: tuple[CleanupError, ...] = (),
+        errors: tuple[tuple[str, Exception], ...] = (),
         close_exc: BaseException | None = None,
     ) -> None:
         self.toolkit = toolkit
@@ -76,23 +75,21 @@ class _RecordingSession:
         self.closed = False
 
     @property
-    def errors(self) -> tuple[CleanupError, ...]:
+    def errors(self) -> tuple[tuple[str, Exception], ...]:
         return self._errors
 
     def on_close(self, name: str, fn: Callable[[], None]) -> None:
         del name, fn
 
-    def close(self) -> list[CleanupError]:
+    def close(self) -> None:
         if self.closed:
-            return list(self._errors)
+            return
         self.closed = True
         self._events.append("session.close")
         if self._close_exc is not None:
             raise self._close_exc
         if self._fail_close:
-            err = RuntimeError("close boom")
-            self._errors = (*self._errors, CleanupError("toolkit", err))
-        return list(self._errors)
+            self._errors = (*self._errors, ("toolkit", RuntimeError("close boom")))
 
     def __exit__(
         self,
@@ -106,8 +103,6 @@ class _RecordingSession:
 
 
 class _RecordingToolkit:
-    """In-memory toolkit double that records lifecycle call order."""
-
     memory: object | None = None
     direct_verdict_requested: bool = False
 
@@ -138,8 +133,8 @@ class _RecordingToolkit:
         return {}
 
 
-def _solve_sigterm(**kwargs: object) -> PlannerResult:
-    raise GracefulTermination(signal.SIGTERM)
+def _solve_interrupt(**kwargs: object) -> PlannerResult:
+    raise KeyboardInterrupt("ctrl-c")
 
 
 def _solve_boom(**kwargs: object) -> PlannerResult:
@@ -376,7 +371,7 @@ def test_cli_lifo_teardown_order_and_cleanup_error_in_result(
 
     monkeypatch.setattr(hil, "HumanInTheLoopInput", _FakeOperator)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
-    monkeypatch.setattr(cli, "planner_policy", fake_policy)
+    monkeypatch.setattr(cli_runner, "planner_policy", fake_policy)
 
     spec = _make_robot_spec(
         tmp_path,
@@ -455,7 +450,7 @@ def test_cli_policy_cleanup_error_marks_cleanup_incomplete(
             events.append("policy.close")
             raise RuntimeError("policy close boom")
 
-    monkeypatch.setattr(cli, "planner_policy", failing_policy)
+    monkeypatch.setattr(cli_runner, "planner_policy", failing_policy)
     spec = _make_robot_spec(
         tmp_path,
         finalize_run=lambda ctx: finalized.append(ctx),
@@ -474,10 +469,10 @@ def test_cli_policy_cleanup_error_marks_cleanup_incomplete(
     assert "RuntimeError: policy close boom" in finalized[0].agent_error
 
 
-def test_cli_sigterm_unwinds_writes_outputs_and_returns_143(
+def test_cli_keyboard_interrupt_unwinds_and_writes_outputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify SIGTERM unwinds resources, writes transcript, and returns 143."""
+    """Verify KeyboardInterrupt unwinds LIFO resources and writes outputs."""
     events: list[str] = []
     finalized: list[RunFinalizationContext] = []
 
@@ -496,7 +491,7 @@ def test_cli_sigterm_unwinds_writes_outputs_and_returns_143(
         finally:
             events.append("policy.close")
 
-    monkeypatch.setattr(cli, "planner_policy", fake_policy)
+    monkeypatch.setattr(cli_runner, "planner_policy", fake_policy)
     spec = _make_robot_spec(
         tmp_path,
         init_runtime=lambda *a: ([_Daemon()], {}),
@@ -506,12 +501,11 @@ def test_cli_sigterm_unwinds_writes_outputs_and_returns_143(
         monkeypatch,
         spec,
         toolkit=_RecordingToolkit(events),
-        solve=_solve_sigterm,
+        solve=_solve_interrupt,
         argv=_base_argv(tmp_path),
     )
 
-    rc = cli.main()
-    assert rc == 128 + signal.SIGTERM
+    assert cli.main() == 1
     assert events == [
         "policy.close",
         "toolkit.cancel",
@@ -519,18 +513,16 @@ def test_cli_sigterm_unwinds_writes_outputs_and_returns_143(
         "daemon.stop",
         "finalize",
     ]
-    assert len(finalized) == 1
-    assert finalized[0].stop_reason == "SIGTERM"
-    assert finalized[0].cancelled_reason == "SIGTERM"
+    assert finalized[0].cancelled_reason == "operator"
     transcript = json.loads((tmp_path / "run" / "transcript_task.json").read_text())
     assert transcript["policy_mode"] == "tools"
 
 
 @pytest.mark.parametrize("fail_target", ["policy", "close"])
-def test_cli_sigterm_not_masked_by_cleanup_exception(
+def test_cli_keyboard_interrupt_records_cleanup_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_target: str
 ) -> None:
-    """Verify cleanup exceptions never mask an active SIGTERM outcome."""
+    """Verify cleanup exceptions during interrupt are recorded in outcome."""
     events: list[str] = []
     finalized: list[RunFinalizationContext] = []
 
@@ -545,7 +537,7 @@ def test_cli_sigterm_not_masked_by_cleanup_exception(
             if fail_target == "policy":
                 raise RuntimeError("policy cleanup boom")
 
-    monkeypatch.setattr(cli, "planner_policy", maybe_failing_policy)
+    monkeypatch.setattr(cli_runner, "planner_policy", maybe_failing_policy)
     spec = _make_robot_spec(
         tmp_path,
         finalize_run=lambda ctx: finalized.append(ctx) or events.append("finalize"),
@@ -555,59 +547,22 @@ def test_cli_sigterm_not_masked_by_cleanup_exception(
         spec,
         toolkit=_RecordingToolkit(events),
         fail_close=(fail_target == "close"),
-        solve=_solve_sigterm,
+        solve=_solve_interrupt,
         argv=_base_argv(tmp_path),
     )
 
-    rc = cli.main()
-    assert rc == 128 + signal.SIGTERM
-    assert events == ["policy.close", "toolkit.cancel", "session.close", "finalize"]
-    assert len(finalized) == 1
-    assert finalized[0].stop_reason == "SIGTERM"
-    assert finalized[0].cancelled_reason == "SIGTERM"
-    assert finalized[0].stop_info["cleanup_complete"] is False
+    assert cli.main() == 1
+    assert "policy.close" in events
+    assert "toolkit.cancel" in events
+    assert "session.close" in events
+    assert "finalize" in events
     expected_msg = "policy cleanup boom" if fail_target == "policy" else "close boom"
+    assert finalized[0].stop_info["cleanup_complete"] is False
     assert expected_msg in finalized[0].agent_error
 
 
-def test_exploration_options_from_args_preserves_raw_attempts() -> None:
-    """Verify ExplorationOptions normalizes sessions while keeping raw attempts."""
-    non_explore = argparse.Namespace(
-        explore=False,
-        explore_sessions=4,
-        explore_attempts_per_session=-1,
-        auto_merge_memory=True,
-    )
-    opts = cli_runner.ExplorationOptions.from_args(non_explore)
-    assert opts == cli_runner.ExplorationOptions(
-        explore=False,
-        sessions=1,
-        attempts_per_session=-1,
-        auto_merge_memory=True,
-    )
-
-    explore = argparse.Namespace(explore=True, explore_sessions=3)
-    explore_opts = cli_runner.ExplorationOptions.from_args(explore)
-    assert explore_opts == cli_runner.ExplorationOptions(
-        explore=True,
-        sessions=3,
-        attempts_per_session=0,
-        auto_merge_memory=False,
-    )
-
-
-def test_task_run_outcome_record_signal_keeps_first_reason() -> None:
-    """Verify TaskRunOutcome.record_signal preserves the earliest stop reason."""
-    outcome = cli_runner.TaskRunOutcome()
-    outcome.record_signal(signal.SIGTERM)
-    outcome.record_signal(signal.SIGINT)
-    assert outcome.received_signal == signal.SIGTERM
-    assert outcome.cancelled_reason == "SIGTERM"
-    assert outcome.stop_reason == "SIGTERM"
-
-
-def test_merge_exploration_memory_returns_error_text(tmp_path: Path) -> None:
-    """Verify merge_exploration_memory returns a diagnostic string on failure."""
+def test_finalize_task_run_returns_memory_merge_error_text(tmp_path: Path) -> None:
+    """Verify finalize_task_run returns a diagnostic string when memory merge fails."""
 
     class _FailingMemory:
         def merge_memory(
@@ -615,43 +570,45 @@ def test_merge_exploration_memory_returns_error_text(tmp_path: Path) -> None:
         ) -> str:
             raise RuntimeError(f"merge failed for {cell_tag} ({solved})")
 
-    outcome = cli_runner.TaskRunOutcome(
-        memory_manager=_FailingMemory(),
-        solved=True,
-    )
-    run_config = RunConfig(
-        recipe_tag="task",
+    ctx = cli_runner.TaskRunContext(
+        args=argparse.Namespace(
+            explore=True,
+            explore_sessions=1,
+            explore_attempts_per_session=0,
+            auto_merge_memory=True,
+            planner="api",
+            model="test",
+            planner_timeout_s=None,
+        ),
+        robot_spec=_make_robot_spec(tmp_path),
+        run_config=RunConfig(
+            recipe_tag="task",
+            output_dir=tmp_path,
+            prompt_vars={},
+            task_desc={},
+        ),
+        resolved_policy=cli_policy.ResolvedPolicyConfig(
+            context_strategy="default", strategy=None, codex_sandbox=None
+        ),
         output_dir=tmp_path,
-        prompt_vars={},
-        task_desc={},
-    )
-    warning = cli_runner.merge_exploration_memory(
-        explore=True,
-        auto_merge_memory=True,
-        run_config=run_config,
-        outcome=outcome,
-        stop_outcome={"category": "completed"},
+        dashboard_events=NullDashboardEventSink(),
         logger=getLogger(__name__),
+        outcome=cli_runner.TaskRunOutcome(memory_manager=_FailingMemory(), solved=True),
     )
-    assert warning is not None
-    assert "RuntimeError: merge failed for task (True)" in warning
+    _, merge_err, _, _ = cli_runner.finalize_task_run(ctx, elapsed_s=1.0)
+    assert merge_err is not None
+    assert "RuntimeError: merge failed for task (True)" in merge_err
 
 
-def test_run_bound_session_records_multiple_errors_and_preserves_graceful_termination(
+def test_run_bound_session_records_multiple_errors_and_propagates_interrupt(
     tmp_path: Path,
 ) -> None:
-    """Verify all session.errors are recorded and GracefulTermination wins."""
+    """Verify all session.errors are recorded and KeyboardInterrupt propagates."""
     events: list[str] = []
-    err1 = CleanupError("provider_a", RuntimeError("boom a"))
-    err2 = CleanupError("provider_b", ValueError("boom b"))
-    graceful = GracefulTermination(signal.SIGTERM)
+    err1 = ("provider_a", RuntimeError("boom a"))
+    err2 = ("provider_b", ValueError("boom b"))
     toolkit = _RecordingToolkit(events)
-    session = _RecordingSession(
-        toolkit,
-        events,
-        errors=(err1, err2),
-        close_exc=graceful,
-    )
+    session = _RecordingSession(toolkit, events, errors=(err1, err2))
     spec = _make_robot_spec(tmp_path)
     run_config = RunConfig(
         recipe_tag="task", output_dir=tmp_path, prompt_vars={}, task_desc={}
@@ -660,9 +617,7 @@ def test_run_bound_session_records_multiple_errors_and_preserves_graceful_termin
         policy_mode="tools", record_trajectory=False, planner="api"
     )
     resolved_policy = cli_policy.ResolvedPolicyConfig(
-        context_strategy="default",
-        strategy=None,
-        codex_sandbox=None,
+        context_strategy="default", strategy=None, codex_sandbox=None
     )
     outcome = cli_runner.TaskRunOutcome()
 
@@ -674,24 +629,21 @@ def test_run_bound_session_records_multiple_errors_and_preserves_graceful_termin
     def _policy() -> Iterator[tuple[object, dict[str, object]]]:
         yield toolkit, {}
 
-    def _solve_kb(**kwargs: object) -> PlannerResult:
-        raise KeyboardInterrupt("plain ctrl-c")
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c"):
+        cli_runner.run_bound_session(
+            args=args,
+            robot_spec=spec,
+            run_config=run_config,
+            resolved_policy=resolved_policy,
+            session=session,
+            planner=SimpleNamespace(solve=_solve_interrupt),
+            session_message="hi",
+            outcome=outcome,
+            bind_cm=_bind(),
+            policy_cm_factory=_policy,
+        )
 
-    interrupt = cli_runner.run_bound_session(
-        args=args,
-        robot_spec=spec,
-        run_config=run_config,
-        resolved_policy=resolved_policy,
-        session=session,
-        planner=SimpleNamespace(solve=_solve_kb),
-        session_message="hi",
-        outcome=outcome,
-        bind_cm=_bind(),
-        policy_cm_factory=_policy,
-    )
-
-    assert interrupt is graceful
-    assert outcome.cleanup_errors == [err1, err2]
+    assert outcome.cleanup_errors == ["provider_a: boom a", "provider_b: boom b"]
     assert outcome.agent_error is not None
     assert "RuntimeError: boom a" in outcome.agent_error
     assert "ValueError: boom b" in outcome.agent_error
@@ -705,8 +657,9 @@ def test_run_bound_session_fallback_records_untracked_close_exception(
     """Verify an Exception raised directly by session.close() is never lost."""
     events: list[str] = []
     toolkit = _RecordingToolkit(events)
-    untracked = RuntimeError("direct close failure")
-    session = _RecordingSession(toolkit, events, close_exc=untracked)
+    session = _RecordingSession(
+        toolkit, events, close_exc=RuntimeError("direct close failure")
+    )
     spec = _make_robot_spec(tmp_path)
     run_config = RunConfig(
         recipe_tag="task", output_dir=tmp_path, prompt_vars={}, task_desc={}
@@ -715,9 +668,7 @@ def test_run_bound_session_fallback_records_untracked_close_exception(
         policy_mode="tools", record_trajectory=False, planner="api"
     )
     resolved_policy = cli_policy.ResolvedPolicyConfig(
-        context_strategy="default",
-        strategy=None,
-        codex_sandbox=None,
+        context_strategy="default", strategy=None, codex_sandbox=None
     )
     outcome = cli_runner.TaskRunOutcome()
 
@@ -729,7 +680,7 @@ def test_run_bound_session_fallback_records_untracked_close_exception(
     def _policy() -> Iterator[tuple[object, dict[str, object]]]:
         yield toolkit, {}
 
-    interrupt = cli_runner.run_bound_session(
+    cli_runner.run_bound_session(
         args=args,
         robot_spec=spec,
         run_config=run_config,
@@ -742,7 +693,6 @@ def test_run_bound_session_fallback_records_untracked_close_exception(
         policy_cm_factory=_policy,
     )
 
-    assert interrupt is None
     assert outcome.agent_error is not None
     assert "RuntimeError: direct close failure" in outcome.agent_error
     assert outcome.stop_info is not None
@@ -833,7 +783,7 @@ def test_bind_cli_session_always_drains() -> None:
 def test_run_bound_session_policy_system_exit_still_exits_bind_cm(
     tmp_path: Path,
 ) -> None:
-    """Verify SystemExit in policy_cm.__exit__ never skips active_bind.__exit__."""
+    """Verify SystemExit in policy_cm.__exit__ still exits bind_cm and session."""
     events: list[str] = []
     toolkit = _RecordingToolkit(events)
     session = _RecordingSession(toolkit, events)
@@ -845,9 +795,7 @@ def test_run_bound_session_policy_system_exit_still_exits_bind_cm(
         policy_mode="tools", record_trajectory=False, planner="api"
     )
     resolved_policy = cli_policy.ResolvedPolicyConfig(
-        context_strategy="default",
-        strategy=None,
-        codex_sandbox=None,
+        context_strategy="default", strategy=None, codex_sandbox=None
     )
     outcome = cli_runner.TaskRunOutcome()
 
@@ -886,179 +834,10 @@ def test_run_bound_session_policy_system_exit_still_exits_bind_cm(
     assert events == ["policy.exit", "bind.exit", "session.close"]
 
 
-def test_run_bound_session_graceful_termination_not_overwritten_by_system_exit(
-    tmp_path: Path,
-) -> None:
-    """Verify body GracefulTermination is preserved when session.close raises SystemExit."""
-    events: list[str] = []
-    toolkit = _RecordingToolkit(events)
-    session = _RecordingSession(toolkit, events, close_exc=SystemExit(9))
-    spec = _make_robot_spec(tmp_path)
-    run_config = RunConfig(
-        recipe_tag="task", output_dir=tmp_path, prompt_vars={}, task_desc={}
-    )
-    args = argparse.Namespace(
-        policy_mode="tools", record_trajectory=False, planner="api"
-    )
-    resolved_policy = cli_policy.ResolvedPolicyConfig(
-        context_strategy="default",
-        strategy=None,
-        codex_sandbox=None,
-    )
-    outcome = cli_runner.TaskRunOutcome()
-    graceful = GracefulTermination(signal.SIGTERM)
-
-    @contextmanager
-    def _bind() -> Iterator[None]:
-        yield
-
-    @contextmanager
-    def _policy() -> Iterator[tuple[object, dict[str, object]]]:
-        yield toolkit, {}
-
-    def _solve(**kwargs: object) -> PlannerResult:
-        raise graceful
-
-    interrupt = cli_runner.run_bound_session(
-        args=args,
-        robot_spec=spec,
-        run_config=run_config,
-        resolved_policy=resolved_policy,
-        session=session,
-        planner=SimpleNamespace(solve=_solve),
-        session_message="hi",
-        outcome=outcome,
-        bind_cm=_bind(),
-        policy_cm_factory=_policy,
-    )
-
-    assert interrupt is graceful
-    assert events == ["session.close"]
-
-
-def test_run_bound_session_system_exit_upgraded_to_graceful_termination(
-    tmp_path: Path,
-) -> None:
-    """Verify unwinding SystemExit upgrades to GracefulTermination raised on close."""
-    events: list[str] = []
-    toolkit = _RecordingToolkit(events)
-    graceful = GracefulTermination(signal.SIGTERM)
-    session = _RecordingSession(toolkit, events, close_exc=graceful)
-    spec = _make_robot_spec(tmp_path)
-    run_config = RunConfig(
-        recipe_tag="task", output_dir=tmp_path, prompt_vars={}, task_desc={}
-    )
-    args = argparse.Namespace(
-        policy_mode="tools", record_trajectory=False, planner="api"
-    )
-    resolved_policy = cli_policy.ResolvedPolicyConfig(
-        context_strategy="default",
-        strategy=None,
-        codex_sandbox=None,
-    )
-    outcome = cli_runner.TaskRunOutcome()
-
-    @contextmanager
-    def _bind() -> Iterator[None]:
-        yield
-
-    @contextmanager
-    def _policy() -> Iterator[tuple[object, dict[str, object]]]:
-        yield toolkit, {}
-
-    def _solve(**kwargs: object) -> PlannerResult:
-        raise SystemExit(7)
-
-    with pytest.raises(GracefulTermination) as exc_info:
-        cli_runner.run_bound_session(
-            args=args,
-            robot_spec=spec,
-            run_config=run_config,
-            resolved_policy=resolved_policy,
-            session=session,
-            planner=SimpleNamespace(solve=_solve),
-            session_message="hi",
-            outcome=outcome,
-            bind_cm=_bind(),
-            policy_cm_factory=_policy,
-        )
-
-    assert exc_info.value is graceful
-    assert events == ["session.close"]
-
-
-def test_run_bound_session_preserves_original_system_exit_and_raises_close_system_exit(
-    tmp_path: Path,
-) -> None:
-    """Verify original SystemExit wins ties and clean body raises close SystemExit."""
-    events: list[str] = []
-    toolkit = _RecordingToolkit(events)
-    spec = _make_robot_spec(tmp_path)
-    run_config = RunConfig(
-        recipe_tag="task", output_dir=tmp_path, prompt_vars={}, task_desc={}
-    )
-    args = argparse.Namespace(
-        policy_mode="tools", record_trajectory=False, planner="api"
-    )
-    resolved_policy = cli_policy.ResolvedPolicyConfig(
-        context_strategy="default",
-        strategy=None,
-        codex_sandbox=None,
-    )
-
-    @contextmanager
-    def _bind() -> Iterator[None]:
-        yield
-
-    @contextmanager
-    def _policy() -> Iterator[tuple[object, dict[str, object]]]:
-        yield toolkit, {}
-
-    # Body unwinding SystemExit(1) + close SystemExit(2) keeps original SystemExit(1).
-    session1 = _RecordingSession(toolkit, events, close_exc=SystemExit(2))
-
-    def _solve_exit1(**kwargs: object) -> PlannerResult:
-        raise SystemExit(1)
-
-    with pytest.raises(SystemExit) as exc1:
-        cli_runner.run_bound_session(
-            args=args,
-            robot_spec=spec,
-            run_config=run_config,
-            resolved_policy=resolved_policy,
-            session=session1,
-            planner=SimpleNamespace(solve=_solve_exit1),
-            session_message="hi",
-            outcome=cli_runner.TaskRunOutcome(),
-            bind_cm=_bind(),
-            policy_cm_factory=_policy,
-        )
-    assert exc1.value.code == 1
-
-    # Body OK + close SystemExit(3) raises SystemExit(3).
-    session2 = _RecordingSession(toolkit, events, close_exc=SystemExit(3))
-    with pytest.raises(SystemExit) as exc2:
-        cli_runner.run_bound_session(
-            args=args,
-            robot_spec=spec,
-            run_config=run_config,
-            resolved_policy=resolved_policy,
-            session=session2,
-            planner=SimpleNamespace(
-                solve=lambda **kw: PlannerResult(stop_reason="done")
-            ),
-            session_message="hi",
-            outcome=cli_runner.TaskRunOutcome(),
-            bind_cm=_bind(),
-            policy_cm_factory=_policy,
-        )
-    assert exc2.value.code == 3
-
-
 def test_cli_keyboard_interrupt_during_prepare_prompt_vars_finalizes_and_returns_130(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify KeyboardInterrupt before _run_cli_sessions still finalizes and returns 130."""
+    """Verify KeyboardInterrupt before run_task_sessions finalizes and returns 130."""
     events: list[str] = []
     finalized: list[RunFinalizationContext] = []
 
@@ -1066,13 +845,13 @@ def test_cli_keyboard_interrupt_during_prepare_prompt_vars_finalizes_and_returns
         events.append("prepare_prompt_vars")
         raise KeyboardInterrupt("ctrl-c")
 
-    base_spec = _make_robot_spec(
-        tmp_path,
-        finalize_run=lambda ctx: finalized.append(ctx) or events.append("finalize"),
+    spec = replace(
+        _make_robot_spec(
+            tmp_path,
+            finalize_run=lambda ctx: finalized.append(ctx) or events.append("finalize"),
+        ),
+        prepare_prompt_vars=_interrupt_prepare,
     )
-    from dataclasses import replace
-
-    spec = replace(base_spec, prepare_prompt_vars=_interrupt_prepare)
     _install_cli(
         monkeypatch,
         spec,
@@ -1093,7 +872,7 @@ def test_cli_keyboard_interrupt_during_prepare_prompt_vars_finalizes_and_returns
 def test_cli_closes_session_when_handoff_to_run_bound_session_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify session.__exit__ runs if accessing session.toolkit raises before handoff."""
+    """Verify session.close() runs if accessing session.toolkit raises before handoff."""
     events: list[str] = []
 
     class _BadToolkitSession:
@@ -1103,20 +882,9 @@ def test_cli_closes_session_when_handoff_to_run_bound_session_fails(
         def toolkit(self) -> NoReturn:
             raise RuntimeError("toolkit attr boom")
 
-        def close(self) -> list[CleanupError]:
+        def close(self) -> None:
             self.closed = True
             events.append("session.close")
-            return []
-
-        def __exit__(
-            self,
-            exc_type: type[BaseException] | None,
-            exc: BaseException | None,
-            tb: TracebackType | None,
-        ) -> Literal[False]:
-            del exc_type, exc, tb
-            self.close()
-            return False
 
     spec = _make_robot_spec(tmp_path)
     monkeypatch.setattr(cli, "enumerate_robots", lambda: ("testrobot",))

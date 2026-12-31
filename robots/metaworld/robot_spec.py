@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -29,13 +30,13 @@ from robots.metaworld.prompt_bundle import (
     system_prompt,
     user_prompt,
 )
-from rpent.dashboard.events import DashboardEventSink
+from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import write_json_atomic
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
-from rpent.robots.runtime import Owned, RobotRuntime, ServiceSpec, start_services
+from rpent.robots.runtime import startup_guard, try_spawn_server, try_wait_server
 from rpent.robots.session import RobotSession
 from rpent.utils.config import (
     add_cuda_device_arg,
@@ -44,10 +45,7 @@ from rpent.utils.config import (
     resolve_cuda_device,
 )
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
-from rpent.utils.logging import get_logger
-from rpent.utils.rpc import RpcClient, make_rpc_client, wait_for_ready
-
-logger = get_logger(__name__)
+from rpent.utils.rpc import make_rpc_client
 
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool = False) -> None:
@@ -147,26 +145,15 @@ def _spawn(args, output_dir):
     )
     daemon.start()
     try:
-        rpc = make_rpc_client(f"http://{host}:{port}")
+        return daemon, make_rpc_client(f"http://{host}:{port}")
     except BaseException:
-        try:
+        with suppress(Exception):
             daemon.stop()
-        except Exception:
-            logger.warning(
-                "Failed to stop MetaWorld env daemon after RPC client init error",
-                exc_info=True,
-            )
         raise
-    return daemon, rpc
 
 
-def _open_runtime(
-    args: argparse.Namespace,
-    output_dir: Path,
-    dashboard_events: DashboardEventSink,
-    components: set[str] | None = None,
-) -> RobotRuntime:
-    """Bind the optional external WAM before starting or borrowing the environment."""
+def _init_runtime(args, output_dir, dashboard_events, components=None):
+    """Bind the external WAM before starting or borrowing the environment."""
     from components.sim.metaworld.wam_client import MetaWorldWAMClient
     from robots.metaworld.env_client import MetaWorldEnvClient
 
@@ -177,43 +164,76 @@ def _open_runtime(
             f"expected MetaWorld runtime components in {sorted(available)}, "
             f"got {sorted(unknown)}"
         )
+    daemons: dict[str, ProcessDaemon] = {}
+    runtime_kwargs: dict[str, Any] = {}
+    try:
+        with startup_guard(daemons, dashboard_events) as clients:
+            if "wam" in selected:
+                _, probe = try_spawn_server(
+                    daemons,
+                    dashboard_events,
+                    "wam",
+                    lambda: (None, make_rpc_client(args.am_endpoint)),
+                    clients=clients,
+                )
 
-    specs: list[ServiceSpec] = []
-    if "wam" in selected:
-        specs.append(
-            ServiceSpec(
-                name="wam",
-                attach=lambda: {
-                    "wam_client": Owned(MetaWorldWAMClient.connect(args.am_endpoint))
-                },
-            )
-        )
-    if "env" in selected:
-        expected = {
-            "task": args.task,
-            "seed": args.seed,
-            "max_episode_steps": args.max_episode_steps,
-            "camera": args.camera,
-        }
+                def connect_wam() -> MetaWorldWAMClient:
+                    client = MetaWorldWAMClient.connect(args.am_endpoint)
+                    clients.append(client)
+                    return client
 
-        def _connect_env(
-            rpc: RpcClient, daemon: ProcessDaemon | None
-        ) -> dict[str, Any]:
-            wait_for_ready(rpc, daemon=daemon, timeout_s=120)
-            client = MetaWorldEnvClient(rpc, expected_meta=expected)
-            write_json_atomic(
-                output_dir / "environment.json", client.get_runtime_info()
-            )
-            return {"env_client": client}
+                wam = try_wait_server(
+                    daemons,
+                    dashboard_events,
+                    "wam",
+                    probe,
+                    None,
+                    30,
+                    post_fn=connect_wam,
+                    clients=clients,
+                )
+                clients.remove(probe)
+                with suppress(Exception):
+                    probe.close()
+                runtime_kwargs["wam_client"] = wam
+            if "env" in selected:
+                expected = {
+                    "task": args.task,
+                    "seed": args.seed,
+                    "max_episode_steps": args.max_episode_steps,
+                    "camera": args.camera,
+                }
+                daemon, rpc = try_spawn_server(
+                    daemons,
+                    dashboard_events,
+                    "env",
+                    lambda: _spawn(args, output_dir),
+                    clients=clients,
+                )
 
-        specs.append(
-            ServiceSpec(
-                name="env",
-                start=lambda: _spawn(args, output_dir),
-                connect=_connect_env,
-            )
-        )
-    return start_services(specs, dashboard_events=dashboard_events)
+                def connect() -> MetaWorldEnvClient:
+                    client = MetaWorldEnvClient(rpc, expected_meta=expected)
+                    write_json_atomic(
+                        output_dir / "environment.json", client.get_runtime_info()
+                    )
+                    return client
+
+                runtime_kwargs["env_client"] = try_wait_server(
+                    daemons,
+                    dashboard_events,
+                    "env",
+                    rpc,
+                    daemon,
+                    120,
+                    post_fn=connect,
+                    clients=clients,
+                )
+    except BaseException:
+        if "wam_client" in runtime_kwargs:
+            with suppress(Exception):
+                dashboard_events.emit(RuntimeStatusEvent("wam", "pending"))
+        raise
+    return list(daemons.values()), runtime_kwargs
 
 
 def _finalize(context) -> Path:
@@ -274,7 +294,7 @@ def get_robot_spec() -> RobotSpec:
         ),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
-        open_runtime=_open_runtime,
+        init_runtime=_init_runtime,
         validate_args=_validate,
         prepare_memory=_prepare_memory,
         finalize_run=_finalize,

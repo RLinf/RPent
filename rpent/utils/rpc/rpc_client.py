@@ -26,10 +26,6 @@ import threading
 import uuid
 from typing import Any
 
-from rpent.utils.logging import get_logger
-
-logger = get_logger(__name__)
-
 
 class RpcError(RuntimeError):
     """Raised when a remote method call returns an error."""
@@ -54,8 +50,7 @@ class RpcClient:
         )
         self._closed = False
         self._closing = False
-        self._closing_thread_id: int | None = None
-        self._close_cond = threading.Condition(threading.Lock())
+        self._close_lock = threading.RLock()
         if self._session_id is not None:
             atexit.register(self.close)
 
@@ -64,48 +59,28 @@ class RpcClient:
 
         Called automatically at exit via atexit. Failures are swallowed
         (the process is exiting anyway; the server's sweep thread is the
-        fallback for crashed clients). Idempotent: ``_closed`` and ``_closing``
-        guarded by ``_close_cond`` prevent double-close when atexit fires after
-        a manual ``close()``, serialize concurrent callers until teardown
-        finishes, and return immediately on same-thread re-entry.
+        fallback for crashed clients). Idempotent and thread-safe via
+        ``_close_lock`` (``RLock``): concurrent callers block until teardown
+        finishes, and same-thread re-entry returns immediately.
         """
-        with self._close_cond:
-            if self._closed:
-                return
-            if self._closing:
-                if self._closing_thread_id == threading.get_ident():
-                    return
-                while not self._closed:
-                    self._close_cond.wait()
+        with self._close_lock:
+            if self._closed or self._closing:
                 return
             self._closing = True
-            self._closing_thread_id = threading.get_ident()
-        try:
-            if self._session_id is not None:
-                atexit.unregister(self.close)
-                try:
-                    self.call("healthz", timeout_s=0.5)
-                except Exception:
-                    # Best-effort teardown: skip session.close on an unreachable server.
-                    logger.debug(
-                        "RPC healthz probe failed during close",
-                        exc_info=True,
-                    )
-                    return
-                try:
-                    self.call("session.close", timeout_s=1.0)
-                except Exception:
-                    # Best-effort teardown: server sweep handles unreachable sessions.
-                    logger.debug(
-                        "RPC session.close failed during close",
-                        exc_info=True,
-                    )
-        finally:
-            with self._close_cond:
+            try:
+                if self._session_id is not None:
+                    atexit.unregister(self.close)
+                    try:
+                        self.call("healthz", timeout_s=0.5)
+                    except Exception:
+                        return
+                    try:
+                        self.call("session.close", timeout_s=1.0)
+                    except Exception:
+                        pass
+            finally:
                 self._closing = False
                 self._closed = True
-                self._closing_thread_id = None
-                self._close_cond.notify_all()
 
     def __enter__(self) -> RpcClient:
         return self

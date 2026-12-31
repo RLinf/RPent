@@ -198,7 +198,7 @@ def test_no_am_runtime_starts_only_environment_and_sam3(tmp_path, monkeypatch, b
 
     started = []
 
-    def spawn(daemons, events, component, starter):
+    def spawn(daemons, events, component, starter, *, clients=None):
         started.append(component)
         return None, object()
 

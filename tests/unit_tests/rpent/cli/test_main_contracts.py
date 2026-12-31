@@ -1696,7 +1696,6 @@ def test_cli_loads_mcp_config_and_merges_with_robot_servers(
             add_cli_args=add_cli_args,
             parse_config=parse_config,
             init_runtime=lambda *args: ([], {}),
-            open_runtime=None,
             prepare_memory=None,
             prepare_prompt_vars=None,
             prompts=SimpleNamespace(render=lambda *args, **kwargs: "prompt"),
@@ -1906,7 +1905,6 @@ def test_main_forwards_resolved_policy_to_build_planner(
             prepare_prompt_vars=None,
             prepare_memory=None,
             init_runtime=lambda *a, **kw: ([], {}),
-            open_runtime=None,
             finalize_run=None,
         ),
     )
@@ -2007,7 +2005,6 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
             prepare_prompt_vars=None,
             prepare_memory=None,
             init_runtime=lambda *a, **kw: ([], {}),
-            open_runtime=None,
             finalize_run=None,
         ),
     )
@@ -2037,7 +2034,9 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
             close=lambda: [],
         ),
     )
-    monkeypatch.setattr(cli, "planner_policy", _planner_policy)
+    import rpent.cli.runner as cli_runner
+
+    monkeypatch.setattr(cli_runner, "planner_policy", _planner_policy)
     monkeypatch.setattr(
         "rpent.session.planner_capture.start_planner_task", _start_planner_task
     )

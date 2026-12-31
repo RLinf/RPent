@@ -102,7 +102,6 @@ def test_shared_runtime_gets_memory_before_startup(
             "primitives": (),
         },
         init_runtime=init_runtime,
-        open_runtime=None,
     )
     args = _build_argparser().parse_args(
         [
@@ -218,7 +217,6 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         finalize_run=lambda ctx: captured_finalize.append(ctx),
         parse_config=_parse_config,
         init_runtime=lambda *args, **kwargs: ([], {}),
-        open_runtime=None,
     )
     state = SimpleNamespace(
         task_replacement_requested=False,
@@ -231,6 +229,7 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         unbind_toolkit=lambda tk: None,
         bind_session=lambda tk, *, operator=None: nullcontext(operator),
         report_task_warning=lambda warning: None,
+        request_shutdown=lambda: None,
     )
 
     # 1) Native session with task overrides keeps base args and passes task_args to RunFinalizationContext.

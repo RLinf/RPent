@@ -12,15 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Composable agent tool registry and call concurrency controller.
+"""Composable agent tool bus with provider mounting, freezing, and lock-group scheduling.
 
 ``Toolkit`` is the agent-facing tool container. Composed robots mount
 :class:`ToolProvider` instances via :meth:`Toolkit.mount` (and legacy subclasses
 can register bound methods via :meth:`Toolkit.add_tool`); planners discover
 declarations through :meth:`Toolkit.list_tools` and dispatch through
 :meth:`Toolkit.execute_tool` or :meth:`Toolkit.execute_readonly_batch`.
-Resource lifecycle ownership belongs to ``RobotSession`` in
-``rpent.robots.session``, not to ``Toolkit``.
 """
 
 from __future__ import annotations
@@ -105,15 +103,13 @@ def _validate_name_filter(names: Collection[str], *, param: str) -> frozenset[st
 
 
 class Toolkit:
-    """Composable agent tool registry and call concurrency controller.
+    """Composable agent tool bus supporting providers and backward-compatible subclasses.
 
     Callers can compose toolkits via :meth:`mount` (:class:`ToolProvider`), or
     subclass ``Toolkit`` and register tools with :meth:`add_tool`. Top-level
     session entrypoints (such as :func:`rpent.robots.base.open_robot_session` after
     attaching external MCP servers) call :meth:`freeze` to lock the tool
     manifest before rendering prompts or wrapping in :class:`CodePolicyTools`.
-    Resource lifecycle (opening/closing clients and backends) belongs to
-    ``RobotSession``, not to ``Toolkit``.
     """
 
     _capture_observations = True
@@ -229,16 +225,66 @@ class Toolkit:
         if not isinstance(sep, str):
             raise TypeError(f"sep must be a string, got {type(sep).__name__}")
         cleaned_prefix = prefix.strip() if prefix is not None else None
+        if include is not None and exclude is not None:
+            raise ValueError("Pass either include or exclude to mount(), not both")
+        include_set = (
+            _validate_name_filter(include, param="include")
+            if include is not None
+            else None
+        )
+        exclude_set = (
+            _validate_name_filter(exclude, param="exclude")
+            if exclude is not None
+            else None
+        )
 
         with self._scheduler.condition:
             self._ensure_mutable_locked()
 
-        selected = self._resolve_mount_selection(
-            provider, include=include, exclude=exclude
-        )
-        candidates = self._prepare_mount_candidates(
-            provider_name, selected, prefix=cleaned_prefix, sep=sep
-        )
+        # Run discovery outside the scheduler lock so remote I/O never stalls calls.
+        declarations = tuple(provider.tools())
+        available = {decl.name for decl in declarations}
+        if include_set is not None:
+            unknown = sorted(include_set - available)
+            if unknown:
+                raise ValueError(
+                    f"Provider {provider_name!r} does not expose requested tool(s): "
+                    f"{unknown}; available: {sorted(available)}"
+                )
+            selected = [decl for decl in declarations if decl.name in include_set]
+        elif exclude_set is not None:
+            unknown = sorted(exclude_set - available)
+            if unknown:
+                raise ValueError(
+                    f"Provider {provider_name!r} does not expose excluded tool(s): "
+                    f"{unknown}; available: {sorted(available)}"
+                )
+            selected = [decl for decl in declarations if decl.name not in exclude_set]
+        else:
+            selected = list(declarations)
+
+        candidates: list[tuple[Tool, str]] = []
+        seen_fold: set[str] = set()
+        for declaration in selected:
+            if declaration._unbound_method:
+                raise TypeError(
+                    "Register an instance's tool method, not an unbound method"
+                )
+            if declaration.requires_action_model and not self._action_model_available:
+                continue
+            original_name = declaration.name
+            if cleaned_prefix is not None:
+                declaration = declaration.wrap(
+                    name=f"{cleaned_prefix}{sep}{declaration.name}"
+                )
+            folded = declaration.name.casefold()
+            if folded in seen_fold:
+                raise ValueError(
+                    f"Provider {provider_name!r} produced duplicate tool name: "
+                    f"{declaration.name!r}"
+                )
+            seen_fold.add(folded)
+            candidates.append((declaration, original_name))
 
         with self._scheduler.condition:
             self._ensure_mutable_locked()
@@ -259,76 +305,6 @@ class Toolkit:
             if not any(existing is provider for existing in self._providers):
                 self._providers.append(provider)
         return tuple(declaration.name for declaration, _ in candidates)
-
-    def _resolve_mount_selection(
-        self,
-        provider: ToolProvider,
-        *,
-        include: Collection[str] | None,
-        exclude: Collection[str] | None,
-    ) -> list[Tool]:
-        if include is not None and exclude is not None:
-            raise ValueError("Pass either include or exclude to mount(), not both")
-        include_set = (
-            _validate_name_filter(include, param="include")
-            if include is not None
-            else None
-        )
-        exclude_set = (
-            _validate_name_filter(exclude, param="exclude")
-            if exclude is not None
-            else None
-        )
-        # Run discovery outside the scheduler lock so remote I/O never stalls calls.
-        declarations = tuple(provider.tools())
-        available = {decl.name for decl in declarations}
-        if include_set is not None:
-            unknown = sorted(include_set - available)
-            if unknown:
-                raise ValueError(
-                    f"Provider {provider.name!r} does not expose requested tool(s): "
-                    f"{unknown}; available: {sorted(available)}"
-                )
-            return [decl for decl in declarations if decl.name in include_set]
-        if exclude_set is not None:
-            unknown = sorted(exclude_set - available)
-            if unknown:
-                raise ValueError(
-                    f"Provider {provider.name!r} does not expose excluded tool(s): "
-                    f"{unknown}; available: {sorted(available)}"
-                )
-            return [decl for decl in declarations if decl.name not in exclude_set]
-        return list(declarations)
-
-    def _prepare_mount_candidates(
-        self,
-        provider_name: str,
-        selected: Sequence[Tool],
-        *,
-        prefix: str | None,
-        sep: str,
-    ) -> list[tuple[Tool, str]]:
-        candidates: list[tuple[Tool, str]] = []
-        seen_fold: set[str] = set()
-        for declaration in selected:
-            if declaration._unbound_method:
-                raise TypeError(
-                    "Register an instance's tool method, not an unbound method"
-                )
-            if declaration.requires_action_model and not self._action_model_available:
-                continue
-            original_name = declaration.name
-            if prefix is not None:
-                declaration = declaration.wrap(name=f"{prefix}{sep}{declaration.name}")
-            folded = declaration.name.casefold()
-            if folded in seen_fold:
-                raise ValueError(
-                    f"Provider {provider_name!r} produced duplicate tool name: "
-                    f"{declaration.name!r}"
-                )
-            seen_fold.add(folded)
-            candidates.append((declaration, original_name))
-        return candidates
 
     def add_tool(self, tool: Tool, *, replace: bool = False) -> None:
         """Register a bound declaration, explicitly opting into replacement.
@@ -1328,14 +1304,10 @@ class Toolkit:
 
     def resume_calls(self) -> None:
         """Reopen admission after interrupted calls and their workers have drained."""
-        self._scheduler.resume()
-        with self._scheduler.condition:
-            closed = self._scheduler.closed
-        if not closed:
-            self._on_calls_resumed()
+        self._scheduler.resume(before_resume_locked=self._on_calls_resumed)
 
     def _on_calls_resumed(self) -> None:
-        """Hook called after resuming calls (skipped when permanently closed)."""
+        """Hook called under scheduler lock before reopening admission (skipped when closed)."""
 
     def raise_if_cancelled(self) -> None:
         """Raise at an environment-defined safe cancellation boundary."""

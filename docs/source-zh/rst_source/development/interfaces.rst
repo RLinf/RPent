@@ -39,16 +39,12 @@
    * - ``parse_config``
      - 校验参数并返回 ``RunConfig``；``recipe_tag``、``output_dir``、``prompt_vars``
        三项需由你正确填写（供 prompt 模板插值）。
-   * - ``open_runtime``
-     - 推荐的上下文管理运行时入口，返回 :class:`~rpent.robots.runtime.RobotRuntime`\ ；通常通过 :func:`~rpent.robots.runtime.start_services` 组合 :class:`~rpent.robots.runtime.ServiceSpec` 与 :class:`~rpent.robots.runtime.Owned` 资源包装器构造。
    * - ``init_runtime``
-     - 兼容钩子：未定义 ``open_runtime`` 的机器人使用它返回 ``(daemons, runtime_kwargs)``\ 。runner 统一经由 :func:`~rpent.robots.runtime.open_robot_runtime` 启动：优先调用 ``open_runtime``，否则通过 ``RobotRuntime.from_init_runtime`` 适配 ``init_runtime``\ 。
+     - 启动或连接全部 runtime components（或指定子集；普通 CLI 传 ``None``，Dashboard 传入 shared / unique 子集），通过 ``DashboardEventSink`` 上报状态并返回 ``(daemons, runtime_kwargs)``\ ；``open_robot_runtime`` 将其封装为 ``RobotRuntime``\ 。
    * - ``open_episode``
      - 可选的程序化回合入口，返回标准 ``Toolkit`` 上下文管理器，通常通过 ``episode_provider(__package__)`` 延迟接入，并可配合 ``rpent/components/env/scene.py`` 中的 ``SceneCache`` 在连续回合间复用仿真场景。
 
-``open_runtime`` 和 ``init_runtime`` 都接受可选的组件子集（普通 CLI 传 ``None``；Dashboard 传入由 spec 推导的 shared / unique 子集），并通过 ``DashboardEventSink`` 上报状态。
-
-各机器人的 ``open_session`` 一般把 ``runtime_kwargs`` 传给未冻结的机器人工具集子类，构造 ``session = RobotSession(toolkit, name=...)``，通过 ``session.on_close(name, fn)`` 注册会话级清理回调，最后返回 ``session``\ ；``dashboard_events`` 和 ``config`` 由当前 runner 传入。常规机器人运行会构造一个 :class:`~rpent.memory.MemoryManager`\ （root 取自 ``config.prompt_vars["memory_dir"]``，未设置时回退到 ``get_memory_dir(robot_name)``）并传给 toolkit，记忆访问权限也在 ``MemoryManager`` 上配置。如果机器人还需要额外参数，可以继续声明 keyword-only 参数；例如 LIBERO 还使用 ``mode``、``attempts_per_session`` 和 ``state_output_dir``。
+各机器人的 ``open_session`` 把 ``runtime_kwargs`` 传给未冻结的工具集子类，封装为 ``RobotSession(toolkit, name=...)``，通过 ``session.on_close(name, fn)`` 注册会话级清理回调并返回 ``session``\ ；``dashboard_events`` 和 ``config`` 由当前 runner 传入。常规机器人运行会构造一个 :class:`~rpent.memory.MemoryManager`\ （root 取自 ``config.prompt_vars["memory_dir"]``，未设置时回退到 ``get_memory_dir(robot_name)``）并传给 toolkit，记忆访问权限也在 ``MemoryManager`` 上配置。如果机器人还需要额外参数，可以继续声明 keyword-only 参数；例如 LIBERO 还使用 ``mode``、``attempts_per_session`` 和 ``state_output_dir``。
 
 参考实现：``robots/libero/robot_spec.py``。
 
@@ -119,7 +115,7 @@ RPent 将无状态工具契约（``ToolSpec``）、绑定处理函数的 ``Tool`
 
 用 ``@tool`` 声明函数或方法后，参数类型注解、Pydantic ``Field`` 约束和 Google 风格 docstring 会自动生成工具 schema 与说明。每个 ``Tool`` 都通过 ``Tool.spec`` 暴露无状态 ``ToolSpec``\ （支持 ``validate()`` 参数校验与 ``bind(handler)`` 绑定执行实现）。注册前可用 ``with_handler()`` 替换处理函数，或用 ``wrap()`` 调整工具说明、schema 与入参，不修改原对象。处理函数返回 ``ToolResult(data=..., images=...)``：``data`` 保存 JSON 数据（按需包含 ``error`` 或 ``_finish``），``images`` 保存 PNG 字节。
 
-可以通过 ``ToolProvider`` 配合 ``Toolkit.mount()`` 组合工具集，也可以继续在 ``robots/<robot>/toolkit.py`` 中继承 ``Toolkit``，并用 ``add_tool``、``add_tools``、``replace_tool`` 或 ``remove_tool`` 注册与定制工具。顶层装配入口（例如 :func:`~rpent.robots.base.open_robot_session` 在挂载外部 MCP 服务之后）会调用 ``freeze()`` 冻结工具清单，再渲染 Prompt 或包裹 ``CodePolicyTools``；各机器人自身的 ``open_session()`` 应将未冻结的 toolkit 封装为 ``RobotSession`` 并返回该 ``session``，以便外层继续挂载外部 MCP 工具：
+可以通过 ``ToolProvider`` 配合 ``Toolkit.mount()`` 组合工具集，也可以继续在 ``robots/<robot>/toolkit.py`` 中继承 ``Toolkit``，并用 ``add_tool``、``add_tools``、``replace_tool`` 或 ``remove_tool`` 注册与定制工具。顶层装配入口（如 ``open_robot_session`` 在挂载外部 MCP 服务后）会调用 ``freeze()`` 冻结工具清单，再渲染 Prompt 或包裹 ``CodePolicyTools``；各机器人的 ``open_session()`` 应返回封装未冻结 toolkit 的 ``RobotSession``：
 
 .. code-block:: python
 
@@ -130,19 +126,13 @@ RPent 将无状态工具契约（``ToolSpec``）、绑定处理函数的 ``Tool`
 
 调用 ``super().__init__()`` 时须显式传入 ``memory``\ （``MemoryManager`` 或 ``None``）。``dashboard_events``、``state``、``image_delivery``\ （``"all"``、``"primary_only"``、``"tool_only"`` 或 ``"none"``）与 ``hooks``\ （如 ``ObservationToolProvider`` 实现的 ``EpisodeHooks`` 协议）均为可选；传入 ``include_common_tools=False`` 可跳过 ``finish`` 和记忆文件工具。组合式机器人应显式挂载各自所需的 Provider（例如 ``robots/metaworld/adapter.py`` 中依次挂载 ``ObservationToolProvider``、``MotionToolProvider``、``PerceptionToolProvider`` 与机器人专属动作模型 Provider），并调用 ``capture_initial_state()`` 记录第 0 步初始状态。
 
-资源所有权分为三层：
-
-- :class:`~rpent.robots.runtime.RobotRuntime` 持有运行时级服务、:class:`~rpent.robots.runtime.Owned` 资源、RPC 传输与守护进程，在 ``RobotRuntime.close()`` 中按 LIFO 逆序释放（``init_runtime`` 兼容入口通过 ``RobotRuntime.from_init_runtime`` 在停止守护进程前调用 ``close_runtime_clients`` 统一关闭客户端）。
-- :class:`~rpent.robots.session.RobotSession` 持有会话级清理。在 ``session.close()`` 中，它始终先调用 ``toolkit.stop_calls()`` 排空在途调用，再按 LIFO 逆序执行 ``session.on_close(name, fn)`` 注册的回调，并将失败汇总到 ``session.errors``。
-- ``Toolkit`` 本身不持有任何资源生命周期（仅负责调度、取消和观测钩子，不含 ``close()`` 或上下文管理器方法）。Provider 对外部注入的 RPC 客户端只做借用，如需会话级清理可通过 ``session.on_close(...)`` 注册。
-
-:func:`~rpent.robots.base.open_robot_session` 会校验 ``open_session(...)`` 的返回值必须是 ``RobotSession``，随后挂载外部 MCP 服务并调用 ``session.toolkit.freeze()``。若 ``add_mcp_servers()`` 或 ``freeze()`` 在 ``open_session()`` 返回 *之后* 抛错，``open_robot_session()`` 会通过 ``session.__exit__()`` 执行回滚。若 ``open_session()`` 自身在构造会话级资源中途（返回 ``RobotSession`` 之前）抛错，``open_session()`` 须自行清理已创建的部分资源（例如通过 ``try / except BaseException``）。
+资源所有权分为三层：``open_robot_runtime`` 返回的 ``RobotRuntime`` 持有 ``init_runtime`` 的守护进程与客户端；``RobotSession.close()`` 先调用 ``toolkit.stop_calls()``，再按 LIFO 逆序执行 ``on_close`` 回调；``Toolkit`` 无 ``close()`` 或上下文管理器（Provider 只借用外部客户端）。``open_robot_session`` 挂载外部 MCP 并调用 ``toolkit.freeze()``，若返回后失败则通过 ``session.__exit__()`` 回滚；若 ``open_session`` 在返回前抛错，须自行清理已创建资源。
 
 调度与观测采集由 ``ToolSpec`` 上三个正交字段控制：``readonly``\ （是否不修改外部状态）、``lock_group`` + ``exclusive``\ （按组加锁，如 ``"robot"``、``"workspace"``，MCP 等外部工具设为 ``None`` 可无锁并发；``exclusive=True`` 要求非空 ``lock_group``）以及 ``observation_mode``\ （``"none"``、``"auto"`` 或 ``"full"``，非 ``"none"`` 要求 ``exclusive=True`` 且 ``lock_group="robot"``）。同一锁组内，等待中的独占调用优先于新的共享读调用，独占范围涵盖动作后的 ``get_env_state`` 观测采集及 Dashboard 事件发布。默认仅 ``lock_group="robot"`` 的非只读调用失败才标记 ``execution_uncertain=True``\ （工作区以及 MCP 等无锁外部工具的错误不会误判机器人状态未知，除非显式设置 ``uncertain_on_error=True``）。只读工具若更新共享缓存，应自行加锁同步。``EnvState.save`` 会串行写入产物文件。工具示例与 ``refresh_observation()`` 见 :doc:`add_primitive`。
 
 需要单轮批量执行的纯只读工具可标记 ``parallel_batchable=True``，统一汇总在 ``Toolkit.parallel_readonly_tools`` 中。``execute_readonly_batch()`` 按调用顺序执行，并将相邻且属于同一 ``lock_group`` 的调用合并到一次共享租约下；子类如需自定义批量执行逻辑，可调用 ``readonly_batch_operation()`` 获取锁组租约。程序化 rollout 工具集还可按需覆写 ``initial_observation()``、``episode_status()`` 和 ``argument_hints``。
 
-``cancel_active_and_wait()`` 暂停接收新调用，向排队中和运行中的调用发送取消信号（触发 ``_cancel_and_wait`` 钩子），并等待清理完成。``stop_calls()`` 永久停止接收新调用、触发 ``_on_calls_cancelled`` 钩子并排空在途调用，不负责关闭外部资源。长时间运行的处理函数应在安全边界检查 ``raise_if_cancelled()``。规划器清空旧请求后，调用 ``resume_calls()`` 恢复接收调用。会话级录像保存与资源清理回调在 ``RobotSession.close()`` 中执行：先执行 ``toolkit.stop_calls()``，再按 LIFO 逆序执行 ``on_close`` 回调。
+``cancel_active_and_wait()`` 和 ``stop_calls()`` 均委托 ``_cancel_and_wait(...)`` 并调用 ``_on_calls_cancelled(had_active=...)``\ ：``cancel_active_and_wait()``\ （``permanent=False``\ ）暂停接收新调用、取消排队和在途调用并等待清理；``stop_calls()``\ （``permanent=True``\ ）永久停止接收新调用并排空在途调用。长时间运行的处理函数应在安全边界检查 ``raise_if_cancelled()``。规划器清空旧请求后，调用 ``resume_calls()`` 恢复接收。会话级录像保存与资源清理通过 ``session.on_close(...)`` 注册。
 
 进程间通信
 ----------

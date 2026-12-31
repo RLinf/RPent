@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from contextlib import suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -51,7 +50,7 @@ from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
-    stop_owned_daemons,
+    startup_guard,
     try_spawn_server,
     try_wait_server,
 )
@@ -554,22 +553,17 @@ def _init_runtime(
         )
 
     pending: dict[str, tuple[ProcessDaemon | None, RpcClient]] = {}
-    connected: dict[str, tuple[ProcessDaemon | None, RpcClient]] = {}
     owned_daemons: dict[str, ProcessDaemon] = {}
     runtime_kwargs: dict[str, Any] = {}
-    try:
+    with startup_guard(owned_daemons, dashboard_events) as clients:
         for component, starter in starters.items():
             if component in selected:
                 pending[component] = try_spawn_server(
-                    owned_daemons,
-                    dashboard_events,
-                    component,
-                    starter,
+                    owned_daemons, dashboard_events, component, starter, clients=clients
                 )
 
-        for component in list(pending):
-            daemon, rpc = pending.pop(component)
-            component_kwargs = try_wait_server(
+        for component, (daemon, rpc) in pending.items():
+            runtime_kwargs |= try_wait_server(
                 owned_daemons,
                 dashboard_events,
                 component,
@@ -577,14 +571,7 @@ def _init_runtime(
                 daemon,
                 timeouts[component],
                 post_fn=partial(connectors[component], rpc),
+                clients=clients,
             )
-            connected[component] = (daemon, rpc)
-            runtime_kwargs.update(component_kwargs)
-    except BaseException:
-        for _, rpc in (*connected.values(), *pending.values()):
-            with suppress(Exception):
-                rpc.close()
-        stop_owned_daemons(owned_daemons, dashboard_events)
-        raise
 
     return list(owned_daemons.values()), runtime_kwargs

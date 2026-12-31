@@ -41,7 +41,6 @@ from rpent.evaluation import RunFinalizer
 from rpent.robots.prompt_bundle import PromptBundle
 
 if TYPE_CHECKING:
-    from rpent.robots.runtime import RobotRuntime
     from rpent.tools.toolkit import Toolkit
     from rpent.utils.daemon import ProcessDaemon
     from rpent.utils.mcp_servers import McpServerSpec
@@ -82,24 +81,11 @@ class RobotSpec:
     prompts: PromptBundle
     add_cli_args: Callable[[argparse.ArgumentParser, bool], None]
     parse_config: Callable[[argparse.Namespace], RunConfig]
-    init_runtime: (
-        Callable[
-            [argparse.Namespace, Path, DashboardEventSink, set[str] | None],
-            tuple[list["ProcessDaemon"], dict[str, Any]],
-        ]
-        | None
-    ) = None
-    #: Declarative context-managed runtime opener returning a :class:`RobotRuntime`.
-    #: Hosts call :func:`open_robot_runtime`, which wraps ``init_runtime`` when
-    #: this field is unset.
-    open_runtime: (
-        Callable[
-            [argparse.Namespace, Path, DashboardEventSink, set[str] | None],
-            "RobotRuntime",
-        ]
-        | None
-    ) = None
-    #: Refine prompt variables after runtime startup when the prompt depends on
+    init_runtime: Callable[
+        [argparse.Namespace, Path, DashboardEventSink, set[str] | None],
+        tuple[list["ProcessDaemon"], dict[str, Any]],
+    ]
+    #: Refine prompt variables after ``init_runtime`` when the prompt depends on
     #: the connected runtime, such as the tools the task actually registers.
     #: The returned values are merged over ``RunConfig.prompt_vars`` for both
     #: the user- and system-prompt renders; the interactive CLI keeps its
@@ -145,9 +131,3 @@ class RobotSpec:
     supports_no_am: bool = False
     #: Optional tool-driven simulator episode yielding a standard ``Toolkit``.
     open_episode: Callable[..., AbstractContextManager["Toolkit"]] | None = None
-
-    def __post_init__(self) -> None:
-        if self.open_runtime is None and self.init_runtime is None:
-            raise ValueError(
-                f"RobotSpec {self.name!r} must define open_runtime or init_runtime"
-            )

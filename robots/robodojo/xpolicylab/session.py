@@ -17,23 +17,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 from robots.robodojo.env_client import RoboDojoEnvClient
 from robots.robodojo.robot_spec import DEFAULT_ENV_CFG, get_robot_spec
-from robots.robodojo.toolkit import build_robodojo_primitives
 from robots.robodojo.xpolicylab.toolkit import PolicyToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.planner.base import PlannerCancellation, PlannerResult, build_planner
 from rpent.robots.session import RobotSession
-from rpent.session import EnvState
 from rpent.utils.config import get_repo_root
-from rpent.utils.logging import get_logger
 from rpent.utils.rpc import make_rpc_client
-
-logger = get_logger(__name__)
 
 
 def build_xpolicylab_session(
@@ -72,52 +68,26 @@ def build_xpolicylab_session(
     (output / "user_prompt.txt").write_text(user)
 
     events = NullDashboardEventSink()
-    cleanup_callbacks: list[tuple[str, Callable[[], None]]] = []
-    try:
+    with ExitStack() as stack:
         vla_rpc = make_rpc_client(config["am_endpoint"])
-        cleanup_callbacks.append(("robodojo.vla_rpc", vla_rpc.close))
-        runtime: dict[str, Any] = {
-            "env": env,
-            "vla_client": VPP2Client(vla_rpc),
-        }
+        stack.callback(vla_rpc.close)
+        runtime: dict[str, Any] = {"env": env, "vla_client": VPP2Client(vla_rpc)}
         if endpoint := config.get("sam3_endpoint"):
             from components.models.sam3.client import Sam3Client
 
             sam3_rpc = make_rpc_client(endpoint)
-            cleanup_callbacks.append(("robodojo.sam3_rpc", sam3_rpc.close))
+            stack.callback(sam3_rpc.close)
             runtime["sam3_client"] = Sam3Client(sam3_rpc)
-        env_state = EnvState(output)
-        env_state.reset()
-        primitives = build_robodojo_primitives(
-            primitives_kwargs=runtime,
-            state=env_state,
-            mode="evaluation",
-        )
-        cleanup_callbacks.append(("robodojo.primitives", primitives.close))
         toolkit = PolicyToolkit(
             primitives_kwargs=runtime,
             dashboard_events=events,
             memory=MemoryManager(memory, memory_access="read_only"),
-            primitives=primitives,
-            state=env_state,
             state_output_dir=output,
         )
+        stack.callback(toolkit.close_primitives)
         toolkit.freeze()
-    except BaseException:
-        for name, close_fn in reversed(cleanup_callbacks):
-            try:
-                close_fn()
-            except Exception:
-                logger.warning(
-                    "Failed to close %s after session startup error",
-                    name,
-                    exc_info=True,
-                )
-        raise
-
-    session = RobotSession(toolkit, name="robodojo.xpolicylab")
-    for name, close_fn in cleanup_callbacks:
-        session.on_close(name, close_fn)
+        session = RobotSession(toolkit, name="robodojo.xpolicylab")
+        session.on_close("robodojo.resources", stack.pop_all().close)
 
     def solve() -> PlannerResult:
         planner = build_planner(

@@ -298,7 +298,7 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
             )
 
         DashboardSessionController(
-            state=state, start_shared=RobotRuntime.empty, run_task=run_task
+            state=state, start_shared=lambda: RobotRuntime((), {}), run_task=run_task
         ).run()
         snapshot = state.snapshot()
         assert snapshot["error"] == expected_error
@@ -452,11 +452,9 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
             del name, fn
 
         def close(self):
-            from rpent.utils.teardown import CleanupError
-
             self.toolkit.closed = True
             if event in ("close", "legacy_close", "planner_and_close"):
-                self.errors = (CleanupError("toolkit", RuntimeError("close failed")),)
+                self.errors = (("toolkit", RuntimeError("close failed")),)
             return list(self.errors)
 
     toolkit = Toolkit()
@@ -610,7 +608,7 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
 
         monkeypatch.setattr(state, "wait_for_task", wait_for_task)
         DashboardSessionController(
-            state=state, start_shared=RobotRuntime.empty, run_task=run_task
+            state=state, start_shared=lambda: RobotRuntime((), {}), run_task=run_task
         ).run()
         snapshot = state.snapshot()
         error = snapshot["error"]

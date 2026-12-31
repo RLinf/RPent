@@ -84,5 +84,5 @@ class DashboardSessionController:
             if shared_runtime.cleanup_errors:
                 logger.warning(
                     "shared runtime cleanup failed: %s",
-                    "; ".join(str(err.error) for err in shared_runtime.cleanup_errors),
+                    "; ".join(str(err) for err in shared_runtime.cleanup_errors),
                 )

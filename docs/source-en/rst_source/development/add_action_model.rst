@@ -165,10 +165,9 @@ primitive requires a few additional components:
    same pattern as for a scripted primitive.
 
 5. **Wire the components together in ``robot_spec.py``.** The
-   robot's ``open_session`` builds the toolkit with
-   ``runtime_kwargs``, wraps it in :class:`~rpent.robots.session.RobotSession`,
-   registers any session-scoped cleanup via ``session.on_close(...)``, and
-   returns that ``session``:
+   robot's ``open_session`` builds the toolkit with ``runtime_kwargs``,
+   wraps it in ``RobotSession`` (registering cleanup via
+   ``session.on_close(...)``), and returns that ``session``:
 
    .. code-block:: python
 
@@ -184,9 +183,8 @@ primitive requires a few additional components:
           )
           return RobotSession(toolkit, name="myrobot")
 
-   The robot package's ``open_runtime`` (or legacy ``init_runtime`` hook
-   wrapped by :func:`~rpent.robots.runtime.open_robot_runtime`) builds
-   ``runtime_kwargs``, for example
+   The robot package's ``init_runtime`` (wrapped by
+   ``open_robot_runtime``) builds ``runtime_kwargs``, for example
    ``{"env": MyRobotEnvClient(...), "model": MyModelClient(...)}``.
    The toolkit constructor then forwards it to the primitives.
 

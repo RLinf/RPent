@@ -237,14 +237,12 @@ spec as in the example above. Physical environment checks and Dashboard startup
 both call ``resolve_dashboard(args)``.
 
 ``prepare_prompt_vars`` is an optional hook that refines prompt variables after
-``open_runtime`` (or the legacy ``init_runtime`` fallback) has connected to the
-task via :func:`~rpent.robots.runtime.open_robot_runtime`, for example to list
-the tools the connected service actually registers. The returned mapping is
-merged over ``RunConfig.prompt_vars`` for both the user- and system-prompt
-renders; the interactive CLI keeps its earlier user render as the editable
-default of the first prompt. If ``open_session`` reads one of these values,
-derive it from the same runtime source so the prompt and the toolkit describe
-one tool set.
+``init_runtime`` has connected to the task, for example to list the tools the
+connected service actually registers. The returned mapping is merged over
+``RunConfig.prompt_vars`` for both the user- and system-prompt renders; the
+interactive CLI keeps its earlier user render as the editable default of the
+first prompt. If ``open_session`` reads one of these values, derive it from the
+same runtime source so the prompt and the toolkit describe one tool set.
 
 That's the entire registration step — ``_resolve_robot(name)`` does an
 ``importlib.import_module(f"robots.{name}")``, so dropping the package under
@@ -528,10 +526,9 @@ filenames rather than maintaining a parallel observation index.
 - register bound tools with ``self.add_tools(iter_tools(self._primitives))``
   or ``self.add_tool(definition)``. Use ``definition.with_handler(...)`` to
   bind internal resources or execution guards; Toolkit captures post-action state,
-- register session-scoped cleanup (such as saving remaining agent-side
-  artifacts via ``EnvState``, e.g. ``state.save("episode.mp4", frames, step=None)``)
-  with ``session.on_close(name, fn)`` inside ``open_session`` instead of
-  overriding a ``close()`` method on ``Toolkit``.
+- register session cleanup (such as saving agent-side artifacts via
+  ``EnvState``, e.g. ``state.save("episode.mp4", frames, step=None)``) with
+  ``session.on_close(name, fn)`` in ``open_session`` (no ``Toolkit.close()``).
 
 ``runtime_kwargs`` (forwarded from ``robot_spec.py:open_session``) is the dict
 the toolkit passes verbatim to your primitives' ``__init__`` — typically
@@ -719,8 +716,7 @@ By default, RPent registers every server from ``--mcp-config`` (a YAML file
 path) and ``RunConfig.mcp_servers`` automatically after ``open_session`` returns,
 so most robots need no extra code (see :ref:`external-mcp-servers`). To
 restrict a server to specific tools or force ``sync_with_robot=True``, call
-``Toolkit.add_mcp_tools`` before wrapping the toolkit in ``RobotSession`` and
-returning it from ``open_session``:
+``Toolkit.add_mcp_tools`` before returning ``RobotSession`` from ``open_session``:
 
 .. code-block:: python
 
@@ -825,14 +821,8 @@ validates those fields and returns a
 5. Runtime Initialization Hook
 ------------------------------
 
-Prefer ``open_runtime`` returning a
-:class:`~rpent.robots.runtime.RobotRuntime` built via
-:func:`~rpent.robots.runtime.start_services` for new robots. Runners invoke
-:func:`~rpent.robots.runtime.open_robot_runtime`, which prefers
-``open_runtime`` and wraps the legacy ``init_runtime`` hook via
-``RobotRuntime.from_init_runtime`` when ``open_runtime`` is not defined.
-
-The legacy ``init_runtime`` returns ``(owned_daemons, runtime_kwargs)``:
+``init_runtime`` returns ``(owned_daemons, runtime_kwargs)`` (opened by
+runners via ``open_robot_runtime`` as a ``RobotRuntime``):
 
 - ``owned_daemons: list[ProcessDaemon]`` contains only subprocesses started
   by this process. The active runner stops them during cleanup. A client for an
@@ -860,9 +850,10 @@ used by the reference implementation.
 Endpoint parsing (``--env-endpoint``, ``--am-endpoint``, and LIBERO's
 ``--sam3-endpoint``) and robot-specific server commands belong in the
 hook that owns the corresponding service. Wrap those spawners with
-``rpent.robots.runtime.try_spawn_server`` and ``try_wait_server`` so status
-events, readiness failures, and owned-daemon cleanup stay consistent across
-robots. The runners do not handle these environment details. See
+``rpent.robots.runtime.startup_guard``, ``try_spawn_server``,
+``try_wait_server``, and ``stop_owned_daemons`` so status events, readiness
+failures, and owned-daemon cleanup stay consistent across robots. The runners
+do not handle these environment details. See
 ``robots/libero/robot_spec.py`` and ``robots/robocasa/robot_spec.py`` for the
 reference pattern.
 

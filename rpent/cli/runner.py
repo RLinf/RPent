@@ -19,21 +19,20 @@ from __future__ import annotations
 import argparse
 import json
 import queue
-import signal
-from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from logging import Logger
 from pathlib import Path
-from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
+from rpent.cli.policy import planner_policy
+from rpent.dashboard.events import RunStartedEvent
 from rpent.evaluation import RunFinalizationContext
-from rpent.planner.base import PlannerResult
+from rpent.planner.base import PlannerResult, exploration_handoff
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, get_robot_spec
 from rpent.utils.mcp_servers import McpServerSpec, merge_mcp_servers
-from rpent.utils.teardown import CleanupError, merge_interrupt
 
 if TYPE_CHECKING:
     from rpent.cli.policy import ResolvedPolicyConfig
@@ -42,75 +41,26 @@ if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
     from rpent.planner.base import Planner
     from rpent.robots.robot_spec import RobotSpec
-    from rpent.robots.runtime import RobotRuntime
     from rpent.robots.session import RobotSession
     from rpent.session.base import EnvState
     from rpent.tools.human_in_the_loop import HumanInTheLoopInput
     from rpent.tools.toolkit import Toolkit
 
-ExcInfo = tuple[type[BaseException] | None, BaseException | None, TracebackType | None]
-
-
-@dataclass(frozen=True)
-class ExplorationOptions:
-    """Normalized exploration flags extracted at the CLI/Dashboard boundary."""
-
-    explore: bool
-    sessions: int
-    attempts_per_session: int
-    auto_merge_memory: bool
-
-    @classmethod
-    def from_args(cls, args: argparse.Namespace) -> ExplorationOptions:
-        """Build options from parsed CLI/dashboard ``args``.
-
-        ``explore_sessions``, ``explore_attempts_per_session``, and
-        ``auto_merge_memory`` are registered only by robot-specific
-        ``add_cli_args`` hooks, so they are read via ``getattr`` here.
-        ``attempts_per_session`` retains the raw integer even when
-        ``explore`` is ``False`` so CLI validation still rejects negative
-        values outside explore mode.
-        """
-        explore = bool(args.explore)
-        raw_sessions = int(getattr(args, "explore_sessions", 1) or 1)
-        attempts_per_session = int(
-            getattr(args, "explore_attempts_per_session", 0) or 0
-        )
-        auto_merge_memory = bool(getattr(args, "auto_merge_memory", False))
-        return cls(
-            explore=explore,
-            sessions=max(1, raw_sessions) if explore else 1,
-            attempts_per_session=attempts_per_session,
-            auto_merge_memory=auto_merge_memory,
-        )
-
 
 def _strip_images(value: Any) -> Any:
-    """Return a copy of ``value`` with inline image payloads omitted.
-
-    SDK objects are left untouched; ``json.dump(..., default=str)`` handles
-    them at write time. Only the bulky base64 image blocks are replaced.
-    """
     if isinstance(value, list):
         return [_strip_images(v) for v in value]
     if isinstance(value, dict):
-        if value.get("type") == "image":
-            return {"type": "image", "source": {"_omitted_for_transcript": True}}
-        if value.get("type") == "image_url":
-            return {"type": "image_url", "image_url": {"_omitted_for_transcript": True}}
+        if value.get("type") in ("image", "image_url"):
+            key = "source" if value["type"] == "image" else "image_url"
+            return {"type": value["type"], key: {"_omitted_for_transcript": True}}
         return {k: _strip_images(v) for k, v in value.items()}
     return value
 
 
 def serialize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Strip inline image payloads from messages before writing the transcript."""
-    return [
-        {
-            **{k: v for k, v in m.items() if k != "content"},
-            "content": _strip_images(m.get("content")),
-        }
-        for m in messages
-    ]
+    return [{**m, "content": _strip_images(m.get("content"))} for m in messages]
 
 
 def handoff_message(
@@ -152,14 +102,9 @@ def handoff_message(
 
 
 def with_shared_mcp_servers(
-    run_config: RunConfig,
-    shared_servers: tuple[McpServerSpec, ...],
+    run_config: RunConfig, shared_servers: tuple[McpServerSpec, ...]
 ) -> RunConfig:
-    """Merge shared MCP servers into a robot's run config.
-
-    Duplicate names are rejected so a robot cannot silently shadow a server
-    from the shared config.
-    """
+    """Merge shared MCP servers into ``run_config``."""
     if not shared_servers:
         return run_config
     return replace(
@@ -187,27 +132,19 @@ class TaskRunOutcome:
     result: PlannerResult | None = None
     task_exception: BaseException | None = None
     cancelled_reason: str | None = None
-    received_signal: int | None = None
-    cleanup_errors: list[CleanupError] = field(default_factory=list)
+    cleanup_errors: list[str] = field(default_factory=list)
 
-    def record_signal(self, signum: int) -> None:
-        """Record a terminating signal without overwriting an earlier reason."""
-        name = signal.Signals(signum).name
-        if self.received_signal is None:
-            self.received_signal = signum
-        if self.cancelled_reason is None:
-            self.cancelled_reason = name
-        if self.stop_reason is None:
-            self.stop_reason = name
-
-    def record_failure(self, exc: Exception, *, cleanup: bool = False) -> None:
+    def record_failure(self, exc: Exception | str, *, cleanup: bool = False) -> None:
         """Append ``exc`` to diagnostics and mark the stop boundary as error."""
-        diagnostic = f"{type(exc).__name__}: {exc}"
+        msg = exc if isinstance(exc, str) else f"{type(exc).__name__}: {exc}"
         if not self.agent_error:
-            self.agent_error = diagnostic
-        elif diagnostic not in self.agent_error:
-            self.agent_error += f"; {diagnostic}"
-        self.task_exception = self.task_exception or exc
+            self.agent_error = msg
+        elif msg not in self.agent_error:
+            self.agent_error += f"; {msg}"
+        if self.task_exception is None:
+            self.task_exception = (
+                exc if isinstance(exc, Exception) else RuntimeError(exc)
+            )
         boundary = (
             self.stop_info
             if self.stop_info is not None
@@ -216,26 +153,17 @@ class TaskRunOutcome:
         self.stop_info = {
             **(boundary if isinstance(boundary, Mapping) else {}),
             "category": "error",
+            **({"cleanup_complete": False} if cleanup else {}),
         }
-        if cleanup:
-            self.stop_info["cleanup_complete"] = False
 
-    def record_cleanup_error(self, cleanup_err: CleanupError) -> None:
-        """Record a :class:`CleanupError` without losing primary failure data."""
-        self.cleanup_errors.append(cleanup_err)
-        err = cleanup_err.error
-        if isinstance(err, Exception):
+    def record_cleanup_errors(self, errors: list[str]) -> None:
+        """Record teardown error strings captured by ``RobotRuntime``."""
+        for err in errors:
+            self.cleanup_errors.append(err)
             self.record_failure(err, cleanup=True)
-        else:
-            self.record_failure(RuntimeError(str(cleanup_err)), cleanup=True)
-
-    def record_runtime_errors(self, runtime: RobotRuntime) -> None:
-        """Record any teardown failures captured when closing ``runtime``."""
-        for cleanup_err in runtime.cleanup_errors:
-            self.record_cleanup_error(cleanup_err)
 
     def reset_for_session(self) -> None:
-        """Close the previous session's trajectory capture and reset per-session fields."""
+        """Close the prior session's capture and reset per-session fields."""
         from rpent.session.planner_capture import end_planner_task
 
         end_planner_task(
@@ -245,26 +173,20 @@ class TaskRunOutcome:
             environment_success=self.environment_success,
             exception=None,
         )
-        self.task_state = None
-        self.result = None
-        self.finish_result = None
-        self.agent_error = None
+        self.task_state = self.result = self.finish_result = None
+        self.agent_error = self.stop_info = self.stop_reason = None
         self.environment_success = None
         self.environment_metrics = {}
-        self.stop_info = None
-        self.stop_reason = None
         self.solved = False
         self.stats = {
-            key: value
-            for key, value in self.stats.items()
-            if key not in ("stop_info", "stop_reason")
+            k: v for k, v in self.stats.items() if k not in ("stop_info", "stop_reason")
         }
 
     def end_capture(self) -> None:
         """Finalize planner trajectory capture for the terminal run boundary."""
         from rpent.session.planner_capture import end_planner_task
 
-        capture_result = (
+        capture = (
             PlannerResult(
                 error=self.agent_error,
                 stop_info=self.stop_info,
@@ -276,7 +198,7 @@ class TaskRunOutcome:
         )
         end_planner_task(
             self.task_state,
-            capture_result,
+            capture,
             finish_result=self.finish_result,
             environment_success=self.environment_success,
             exception=self.task_exception,
@@ -284,94 +206,67 @@ class TaskRunOutcome:
         )
 
 
-def build_robot_session(
+@dataclass
+class TaskRunContext:
+    """Shared parameters for one CLI or Dashboard TaskRun."""
+
+    args: argparse.Namespace
+    robot_spec: RobotSpec
+    run_config: RunConfig
+    resolved_policy: ResolvedPolicyConfig
+    output_dir: Path
+    dashboard_events: DashboardEventSink
+    logger: Logger
+    outcome: TaskRunOutcome = field(default_factory=TaskRunOutcome)
+    explore: bool = False
+    explore_sessions: int = 1
+    attempts_per_session: int = 0
+    auto_merge_memory: bool = False
+
+    def __post_init__(self) -> None:
+        self.output_dir = Path(self.output_dir)
+        self.explore = bool(self.args.explore)
+        raw_args = vars(self.args)
+        raw_sessions = int(raw_args.get("explore_sessions") or 1)
+        self.explore_sessions = max(1, raw_sessions) if self.explore else 1
+        self.attempts_per_session = int(
+            raw_args.get("explore_attempts_per_session") or 0
+        )
+        self.auto_merge_memory = bool(raw_args.get("auto_merge_memory", False))
+
+
+def build_session_planner(
+    build_planner_fn: Callable[..., Planner],
+    ctx: TaskRunContext,
     *,
-    open_robot_session_fn: Callable[..., RobotSession],
-    robot_name: str,
-    robot_spec: RobotSpec,
-    runtime_kwargs: Mapping[str, Any],
-    dashboard_events: DashboardEventSink,
-    run_config: RunConfig,
-    state_output_dir: Path,
-    explore: bool,
-    attempts_per_session: int,
-    operator: HumanInTheLoopInput | None,
-) -> RobotSession:
-    """Open the per-session :class:`RobotSession` for either CLI or Dashboard runs."""
-    kwargs: dict[str, Any] = {
-        "runtime_kwargs": runtime_kwargs,
-        "dashboard_events": dashboard_events,
-        "config": run_config,
+    memory_dir: Any,
+    use_memory: bool,
+    interactive: bool | None = None,
+) -> Planner:
+    """Build a planner instance from ``ctx``."""
+    args, policy = ctx.args, ctx.resolved_policy
+    kw: dict[str, Any] = {
+        "output_dir": ctx.output_dir,
+        "recipe_tag": ctx.run_config.recipe_tag,
+        "robot_name": ctx.robot_spec.name,
+        "base_url": args.base_url,
+        "model": args.model,
+        "memory_dir": memory_dir,
+        "use_memory": use_memory,
+        "max_tokens": args.max_tokens,
+        "context_window": args.context_window,
+        "planner_timeout_s": args.planner_timeout_s,
+        "reasoning_effort": policy.reasoning_effort,
+        "codex_sandbox": policy.codex_sandbox,
+        "claude_code_max_budget_usd": args.claude_code_max_budget_usd,
+        "dashboard_events": ctx.dashboard_events,
+        "no_images": args.no_images,
+        "context_strategy": policy.context_strategy,
+        "strategy": policy.strategy,
     }
-    if robot_spec.supports_exploration:
-        kwargs["mode"] = "exploration" if explore else "evaluation"
-        kwargs["attempts_per_session"] = attempts_per_session
-        kwargs["state_output_dir"] = state_output_dir
-        if operator is not None:
-            kwargs["operator_input"] = operator
-    return open_robot_session_fn(robot_name, **kwargs)
-
-
-def exit_cm_safely(
-    cm: AbstractContextManager[object],
-    exc_info: ExcInfo,
-    outcome: TaskRunOutcome,
-    interrupt: BaseException | None,
-) -> tuple[BaseException | None, bool]:
-    """Exit ``cm`` without letting cleanup exceptions mask interrupts or failures.
-
-    Returns ``(interrupt, exited_cleanly)``.
-    """
-    try:
-        cm.__exit__(*exc_info)
-    except KeyboardInterrupt as exc:
-        return merge_interrupt(interrupt, exc), False
-    except Exception as exc:
-        # Cleanup exceptions are recorded via record_failure(..., cleanup=True)
-        # so they never mask an active interrupt or task failure.
-        outcome.record_failure(exc, cleanup=True)
-        return interrupt, False
-    except BaseException as exc:
-        return merge_interrupt(interrupt, exc), False
-    return interrupt, True
-
-
-def start_trajectory_capture(
-    *,
-    args: argparse.Namespace,
-    run_config: RunConfig,
-    resolved_policy: ResolvedPolicyConfig,
-    toolkit: Toolkit,
-    planner: Planner,
-    planner_tools: Toolkit,
-    system_prompt: str,
-    session_message: str,
-) -> EnvState:
-    """Start planner trajectory recording for the active session."""
-    from rpent.session.planner_capture import start_planner_task, task_config_snapshot
-
-    recorded_system_prompt = planner.effective_system_prompt(system_prompt)
-    return start_planner_task(
-        toolkit.state,
-        instruction=session_message,
-        system_prompt=recorded_system_prompt,
-        config=task_config_snapshot(
-            {**vars(args), **resolved_policy.snapshot_overrides()},
-            run_config,
-        ),
-        tools=planner_tools.list_tools(),
-    )
-
-
-def apply_planner_result(outcome: TaskRunOutcome, result: PlannerResult) -> None:
-    """Copy a session's :class:`PlannerResult` into ``outcome``."""
-    outcome.result = result
-    outcome.finish_result = result.finish_result
-    outcome.messages += result.messages
-    outcome.stats = result.stats
-    outcome.stop_info = result.stop_info
-    outcome.stop_reason = result.stop_reason
-    outcome.agent_error = result.error
+    if interactive is not None:
+        kw["interactive"] = interactive
+    return build_planner_fn(args.planner, **kw)
 
 
 def collect_toolkit_outcome(
@@ -383,12 +278,7 @@ def collect_toolkit_outcome(
     recipe_tag: str,
     on_direct_verdict_error: Callable[[str], None] | None = None,
 ) -> None:
-    """Read verdict, solved status, recipe, and metrics from a quiescent toolkit.
-
-    Call only after session bindings have exited cleanly so no tool or operator
-    callback is active against ``toolkit``. Independent post-session steps are
-    isolated so one failure is recorded without skipping the others.
-    """
+    """Read verdict, solved status, recipe, and metrics from a quiescent toolkit."""
     if (
         robot_spec.supports_human_interactive_exploration
         and toolkit.direct_verdict_requested
@@ -401,21 +291,20 @@ def collect_toolkit_outcome(
                     on_direct_verdict_error(outcome.agent_error)
                 outcome.stats["planner_error_at_operator_verdict"] = outcome.agent_error
         except Exception as exc:
-            outcome.record_failure(exc, cleanup=False)
+            outcome.record_failure(exc)
 
-    cached_solved: bool | None = None
+    solved: bool | None = None
     if robot_spec.supports_exploration or robot_spec.finalize_run is not None:
         try:
-            cached_solved = bool(toolkit.solved())
-            outcome.solved = cached_solved
-            outcome.environment_success = cached_solved
+            solved = bool(toolkit.solved())
+            outcome.solved = outcome.environment_success = solved
         except Exception as exc:
-            outcome.record_failure(exc, cleanup=False)
+            outcome.record_failure(exc)
 
     if (
         robot_spec.supports_exploration
         and policy_mode == "tools"
-        and cached_solved
+        and solved
         and outcome.task_exception is None
     ):
         try:
@@ -423,15 +312,13 @@ def collect_toolkit_outcome(
                 toolkit.write_recipe(recipe_tag) or outcome.recipe_path
             )
         except Exception as exc:
-            outcome.record_failure(exc, cleanup=False)
+            outcome.record_failure(exc)
 
-    if robot_spec.finalize_run is not None and cached_solved is not None:
+    if robot_spec.finalize_run is not None and solved is not None:
         try:
-            outcome.environment_metrics = toolkit.evaluation_metrics(
-                success=cached_solved
-            )
+            outcome.environment_metrics = toolkit.evaluation_metrics(success=solved)
         except Exception as exc:
-            outcome.record_failure(exc, cleanup=False)
+            outcome.record_failure(exc)
 
 
 def run_bound_session(
@@ -451,284 +338,345 @@ def run_bound_session(
     input_queue: queue.Queue[str | None] | None = None,
     dashboard_interaction: DashboardState | None = None,
     on_direct_verdict_error: Callable[[str], None] | None = None,
-) -> KeyboardInterrupt | None:
-    """Run one planner session with strict LIFO binding, policy, and session teardown."""
+) -> None:
+    """Run one planner session with native LIFO context-manager teardown."""
     toolkit = session.toolkit
-    interrupt: KeyboardInterrupt | None = None
-    unwinding_base_exc: BaseException | None = None
-    pending_base_exc: BaseException | None = None
-    bind_clean = False
-    active_bind: AbstractContextManager[object] | None = bind_cm
-    bind_exc: ExcInfo = (None, None, None)
-    policy_cm: AbstractContextManager[tuple[Toolkit, dict[str, Any]]] | None = None
-    policy_exc: ExcInfo = (None, None, None)
+    body_entered = False
     try:
-        try:
-            bind_cm.__enter__()
-        except KeyboardInterrupt as exc:
-            interrupt = exc
-            active_bind = None
-        except Exception as exc:
-            outcome.record_failure(exc, cleanup=False)
-            active_bind = None
-        except BaseException as exc:
-            unwinding_base_exc = exc
-            active_bind = None
-            raise
-
-        if active_bind is not None:
-            policy_entered = False
-            try:
-                policy_cm = policy_cm_factory()
-                planner_tools, policy_prompt_vars = policy_cm.__enter__()
-                policy_entered = True
-                system_prompt = robot_spec.prompts.render(
-                    "system", variables=policy_prompt_vars
+        with bind_cm, policy_cm_factory() as (planner_tools, policy_vars):
+            body_entered = True
+            system_prompt = robot_spec.prompts.render("system", variables=policy_vars)
+            if args.record_trajectory and args.planner != "flash":
+                from rpent.session.planner_capture import (
+                    start_planner_task,
+                    task_config_snapshot,
                 )
-                if args.record_trajectory and args.planner != "flash":
-                    outcome.task_state = start_trajectory_capture(
-                        args=args,
-                        run_config=run_config,
-                        resolved_policy=resolved_policy,
-                        toolkit=toolkit,
-                        planner=planner,
-                        planner_tools=planner_tools,
-                        system_prompt=system_prompt,
-                        session_message=session_message,
-                    )
-                solve_kwargs: dict[str, Any] = {}
-                if input_queue is not None:
-                    solve_kwargs["input_queue"] = input_queue
-                if dashboard_interaction is not None:
-                    solve_kwargs["dashboard_interaction"] = dashboard_interaction
-                result = planner.solve(
+
+                outcome.task_state = start_planner_task(
+                    toolkit.state,
+                    instruction=session_message,
+                    system_prompt=planner.effective_system_prompt(system_prompt),
+                    config=task_config_snapshot(
+                        {**vars(args), **resolved_policy.snapshot_overrides()},
+                        run_config,
+                    ),
+                    tools=planner_tools.list_tools(),
+                )
+            solve_kw: dict[str, Any] = {}
+            if input_queue is not None:
+                solve_kw["input_queue"] = input_queue
+            if dashboard_interaction is not None:
+                solve_kw["dashboard_interaction"] = dashboard_interaction
+            try:
+                res = planner.solve(
                     system_prompt=system_prompt,
                     user_message=session_message,
                     toolkit=planner_tools,
                     max_turns=resolved_policy.max_turns,
-                    **solve_kwargs,
+                    **solve_kw,
                 )
-                apply_planner_result(outcome, result)
-            except KeyboardInterrupt as exc:
-                interrupt = exc
-                bind_exc = policy_exc = (type(exc), exc, exc.__traceback__)
+                outcome.result = res
+                outcome.finish_result = res.finish_result
+                outcome.messages += res.messages
+                outcome.stats = res.stats
+                outcome.stop_info = res.stop_info
+                outcome.stop_reason = res.stop_reason
+                outcome.agent_error = res.error
             except Exception as exc:
-                outcome.record_failure(exc, cleanup=False)
-                bind_exc = policy_exc = (type(exc), exc, exc.__traceback__)
-            except BaseException as exc:
-                unwinding_base_exc = exc
-                bind_exc = policy_exc = (type(exc), exc, exc.__traceback__)
-                raise
-            finally:
-
-                def _absorb_exit(
-                    cm: AbstractContextManager[object],
-                    exc_info: ExcInfo,
-                ) -> bool:
-                    nonlocal interrupt, pending_base_exc
-                    merged, clean = exit_cm_safely(
-                        cm,
-                        exc_info,
-                        outcome,
-                        merge_interrupt(
-                            interrupt,
-                            merge_interrupt(unwinding_base_exc, pending_base_exc),
-                        ),
-                    )
-                    if isinstance(merged, KeyboardInterrupt):
-                        interrupt = merged
-                    elif merged is not None and merged is not unwinding_base_exc:
-                        pending_base_exc = merge_interrupt(pending_base_exc, merged)
-                    return clean
-
-                try:
-                    if policy_entered and policy_cm is not None:
-                        _absorb_exit(policy_cm, policy_exc)
-                finally:
-                    bind_clean = _absorb_exit(active_bind, bind_exc)
-
-        if bind_clean and interrupt is None and pending_base_exc is None:
-            try:
-                collect_toolkit_outcome(
-                    toolkit,
-                    outcome,
-                    robot_spec=robot_spec,
-                    policy_mode=args.policy_mode,
-                    recipe_tag=run_config.recipe_tag,
-                    on_direct_verdict_error=on_direct_verdict_error,
-                )
-            except KeyboardInterrupt as exc:
-                interrupt = exc
-            except BaseException as exc:
-                unwinding_base_exc = exc
-                raise
+                outcome.record_failure(exc)
+        collect_toolkit_outcome(
+            toolkit,
+            outcome,
+            robot_spec=robot_spec,
+            policy_mode=args.policy_mode,
+            recipe_tag=run_config.recipe_tag,
+            on_direct_verdict_error=on_direct_verdict_error,
+        )
+    except Exception as exc:
+        outcome.record_failure(exc, cleanup=body_entered)
     finally:
-        close_exc: BaseException | None = None
         try:
             session.close()
-        except BaseException as exc:
-            close_exc = exc
-        for cleanup_err in session.errors:
-            outcome.record_cleanup_error(cleanup_err)
-        base_close_exc: BaseException | None = None
-        if close_exc is not None:
-            if isinstance(close_exc, Exception):
-                if all(ce.error is not close_exc for ce in session.errors):
-                    outcome.record_failure(close_exc, cleanup=True)
-            else:
-                base_close_exc = close_exc
+        except Exception as close_exc:
+            if all(err is not close_exc for _, err in session.errors):
+                outcome.cleanup_errors.append(f"session.close: {close_exc}")
+                outcome.record_failure(close_exc, cleanup=True)
+        finally:
+            for name, err in session.errors:
+                outcome.cleanup_errors.append(f"{name}: {err}")
+                outcome.record_failure(err, cleanup=True)
 
-        active_base = merge_interrupt(unwinding_base_exc, pending_base_exc)
-        active = merge_interrupt(interrupt, active_base)
-        preferred = merge_interrupt(active, base_close_exc)
 
-        if isinstance(preferred, KeyboardInterrupt):
-            if unwinding_base_exc is not None:
-                raise preferred
-            interrupt = preferred
-        elif preferred is not None:
-            if unwinding_base_exc is not None:
-                if preferred is not unwinding_base_exc:
-                    raise preferred
-            else:
-                raise preferred
-    return interrupt
+@contextmanager
+def _guard_operator(op: HumanInTheLoopInput, log: Logger) -> Iterator[None]:
+    """Close ``op`` on exit without masking an active primary exception."""
+    try:
+        yield
+    except BaseException:
+        try:
+            op.close()
+        except Exception:
+            log.warning("operator close failed during cleanup", exc_info=True)
+        raise
+    op.close()
+
+
+def run_task_sessions(
+    ctx: TaskRunContext,
+    *,
+    runtime_kwargs: Mapping[str, Any],
+    prompt_vars: Mapping[str, Any],
+    initial_message: str,
+    open_robot_session_fn: Callable[..., RobotSession],
+    build_planner_fn: Callable[..., Planner],
+    bind_cm_factory: Callable[
+        [Toolkit, HumanInTheLoopInput | None, bool], AbstractContextManager[object]
+    ],
+    get_robot_spec_fn: Callable[[str], RobotSpec] | None = None,
+    initial_planner: Planner | None = None,
+    interactive: bool | None = None,
+    operator: HumanInTheLoopInput | None = None,
+    operator_factory: Callable[[], HumanInTheLoopInput] | None = None,
+    input_queue: queue.Queue[str | None] | None = None,
+    dashboard_interaction: DashboardState | None = None,
+    on_session_start: Callable[[Path], None] | None = None,
+    on_direct_verdict_error: Callable[[str], None] | None = None,
+    on_interrupt: Callable[[], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    stop_on_operator_abort: bool = False,
+) -> None:
+    """Execute sequential planner sessions with shared LIFO teardown."""
+    if should_stop is not None and should_stop():
+        return
+    outcome, spec, msg = ctx.outcome, ctx.robot_spec, initial_message
+    try:
+        ctx.dashboard_events.emit(RunStartedEvent())
+        for num in range(1, ctx.explore_sessions + 1):
+            if should_stop is not None and should_stop():
+                break
+            outcome.reset_for_session()
+            if num > 1:
+                ctx.logger.info(
+                    "=== handing off to agent %d/%d ===", num, ctx.explore_sessions
+                )
+                msg = handoff_message(
+                    ctx.output_dir,
+                    num,
+                    ctx.explore_sessions,
+                    robot_name=spec.name,
+                    get_robot_spec_fn=get_robot_spec_fn,
+                )
+                if prompt_vars.get("initial_user_message"):
+                    msg += "\n\nOriginal operator task instruction:\n" + str(
+                        prompt_vars["initial_user_message"]
+                    )
+            planner = (
+                initial_planner
+                if num == 1 and initial_planner is not None
+                else build_session_planner(
+                    build_planner_fn,
+                    ctx,
+                    memory_dir=prompt_vars.get("memory_dir"),
+                    use_memory=ctx.run_config.use_memory
+                    if initial_planner is None
+                    else ctx.args.policy_mode == "tools",
+                    interactive=interactive,
+                )
+            )
+            sess_vars = (
+                {
+                    **prompt_vars,
+                    "session_number": num,
+                    "session_max": ctx.explore_sessions,
+                }
+                if (num > 1 or ctx.explore)
+                else dict(prompt_vars)
+            )
+            state_dir = (
+                ctx.output_dir / "sessions" / f"session_{num:03d}"
+                if ctx.explore
+                else ctx.output_dir
+            )
+            if ctx.explore and on_session_start is not None:
+                on_session_start(state_dir)
+
+            with ExitStack() as stack:
+                op = operator
+                if operator_factory is not None:
+                    op = operator_factory()
+                    stack.enter_context(_guard_operator(op, ctx.logger))
+                sess_kw: dict[str, Any] = {
+                    "runtime_kwargs": runtime_kwargs,
+                    "dashboard_events": ctx.dashboard_events,
+                    "config": ctx.run_config,
+                }
+                if spec.supports_exploration:
+                    sess_kw["mode"] = "exploration" if ctx.explore else "evaluation"
+                    sess_kw["attempts_per_session"] = ctx.attempts_per_session
+                    sess_kw["state_output_dir"] = state_dir
+                    if op is not None:
+                        sess_kw["operator_input"] = op
+                session = open_robot_session_fn(spec.name, **sess_kw)
+                # Guards pre-handoff/interrupted teardown; no-op after run_bound_session closes it.
+                stack.callback(session.close)
+                tk = session.toolkit
+                outcome.memory_manager = tk.memory
+                run_bound_session(
+                    args=ctx.args,
+                    robot_spec=spec,
+                    run_config=ctx.run_config,
+                    resolved_policy=ctx.resolved_policy,
+                    session=session,
+                    planner=planner,
+                    session_message=msg,
+                    outcome=outcome,
+                    bind_cm=bind_cm_factory(
+                        tk, op, bool(ctx.explore and op is not None)
+                    ),
+                    policy_cm_factory=lambda: planner_policy(
+                        tk,
+                        ctx.args,
+                        Path(state_dir),
+                        sess_vars,
+                        policy=ctx.resolved_policy,
+                    ),
+                    input_queue=input_queue,
+                    dashboard_interaction=dashboard_interaction,
+                    on_direct_verdict_error=on_direct_verdict_error,
+                )
+
+            if outcome.task_exception is not None or outcome.solved:
+                break
+            if should_stop is not None and should_stop():
+                break
+            if outcome.finish_result is not None and (
+                outcome.finish_result.get("operator_finished")
+                or (
+                    stop_on_operator_abort
+                    and outcome.finish_result.get("operator_aborted")
+                )
+            ):
+                break
+            handoff = exploration_handoff(outcome.result)
+            if handoff == "stop":
+                break
+            if handoff == "recover" and num < ctx.explore_sessions:
+                ctx.logger.warning(
+                    "session %d/%d ended with %s; continuing with a fresh handoff",
+                    num,
+                    ctx.explore_sessions,
+                    outcome.agent_error
+                    or (outcome.stop_info or {}).get("reason")
+                    or outcome.stop_reason
+                    or "unknown",
+                )
+    except KeyboardInterrupt:
+        outcome.cancelled_reason = "operator"
+        if on_interrupt is not None:
+            on_interrupt()
+        ctx.logger.info("Interrupted by operator.")
+    except Exception as exc:
+        outcome.record_failure(exc)
+        ctx.logger.error("EXCEPTION in agent loop: %s", outcome.agent_error)
 
 
 def write_transcript(
-    *,
-    output_dir: Path,
-    run_config: RunConfig,
-    args: argparse.Namespace,
-    resolved_policy: ResolvedPolicyConfig,
-    elapsed_s: float,
-    outcome: TaskRunOutcome,
-    logger: Logger,
-    include_error: bool = False,
+    ctx: TaskRunContext, *, elapsed_s: float, include_error: bool = False
 ) -> Path:
     """Append the run transcript JSON record and return its path."""
-    transcript_path = output_dir / f"transcript_{run_config.recipe_tag}.json"
+    o, policy = ctx.outcome, ctx.resolved_policy
+    path = ctx.output_dir / f"transcript_{ctx.run_config.recipe_tag}.json"
     record: dict[str, Any] = {
-        **run_config.task_desc,
-        "model": args.model,
-        "policy_mode": args.policy_mode,
-        "code_timeout_s": resolved_policy.code_timeout_s,
-        "code_max_calls": resolved_policy.code_max_calls,
+        **ctx.run_config.task_desc,
+        "model": ctx.args.model,
+        "policy_mode": ctx.args.policy_mode,
+        "code_timeout_s": policy.code_timeout_s,
+        "code_max_calls": policy.code_max_calls,
         "elapsed_s": round(elapsed_s, 1),
-        "finish": outcome.finish_result,
+        "finish": o.finish_result,
+        **({"error": o.agent_error} if include_error else {}),
+        "environment_success": o.environment_success,
+        "stats": o.stats,
+        "messages": serialize_messages(o.messages),
     }
-    if include_error:
-        record["error"] = outcome.agent_error
-    record["environment_success"] = outcome.environment_success
-    record["stats"] = outcome.stats
-    record["messages"] = serialize_messages(outcome.messages)
     try:
-        with open(transcript_path, "a") as transcript_file:
-            json.dump(record, transcript_file, indent=2, default=str)
+        with open(path, "a") as f:
+            json.dump(record, f, indent=2, default=str)
     except Exception as exc:
-        logger.warning("Failed to write transcript %s: %s", transcript_path, exc)
-    return transcript_path
+        ctx.logger.warning("Failed to write transcript %s: %s", path, exc)
+    return path
 
 
-def finalize_run_result(
-    *,
-    robot_spec: RobotSpec,
-    output_dir: Path,
-    run_config: RunConfig,
-    args: argparse.Namespace,
-    resolved_policy: ResolvedPolicyConfig,
-    elapsed_s: float,
-    outcome: TaskRunOutcome,
-    logger: Logger,
-) -> tuple[str | None, bool]:
-    """Call ``robot_spec.finalize_run`` if configured.
-
-    Returns ``(result_path, failed)``; on error, appends the diagnostic to
-    ``outcome.agent_error``.
-    """
-    if robot_spec.finalize_run is None:
-        return None, False
-    try:
-        result_path = robot_spec.finalize_run(
-            RunFinalizationContext(
-                output_dir=Path(output_dir),
-                robot_name=robot_spec.name,
-                task_desc=dict(run_config.task_desc),
-                environment_success=outcome.environment_success,
-                environment_metrics=outcome.environment_metrics,
-                agent_error=outcome.agent_error,
-                elapsed_s=elapsed_s,
-                planner=args.planner,
-                model=args.model,
-                reasoning_effort=resolved_policy.reasoning_effort,
-                max_turns=resolved_policy.max_turns,
-                planner_timeout_s=args.planner_timeout_s,
-                finish_result=(
-                    dict(outcome.finish_result)
-                    if outcome.finish_result is not None
-                    else None
-                ),
-                stats=dict(outcome.stats),
-                stop_info=outcome.stop_info,
-                stop_reason=outcome.stop_reason,
-                cancelled_reason=outcome.cancelled_reason,
-            )
-        )
-        return (str(result_path) if result_path else None), False
-    except Exception as exc:
-        finalization_error = f"result finalization failed: {type(exc).__name__}: {exc}"
-        outcome.agent_error = (
-            f"{outcome.agent_error}; {finalization_error}"
-            if outcome.agent_error
-            else finalization_error
-        )
-        logger.warning("%s", finalization_error)
-        return None, True
-
-
-def merge_exploration_memory(
-    *,
-    explore: bool,
-    auto_merge_memory: bool,
-    run_config: RunConfig,
-    outcome: TaskRunOutcome,
-    stop_outcome: Mapping[str, Any],
-    logger: Logger,
-    cancelled: bool = False,
-) -> str | None:
-    """Merge exploration memory if eligible; return error text on failure."""
-    category = stop_outcome["category"]
-    if not (
-        explore
-        and auto_merge_memory
-        and not outcome.agent_error
-        and category not in ("error", "cancelled")
-        and not cancelled
-        and outcome.memory_manager is not None
-    ):
-        return None
-    try:
-        merge_result = outcome.memory_manager.merge_memory(
-            cell_tag=run_config.recipe_tag,
-            run_state_dir=run_config.output_dir,
-            solved=outcome.solved,
-        )
-        if merge_result:
-            logger.info("memory merged: %s", merge_result)
-        return None
-    except Exception as exc:
-        warning = f"memory finalization failed: {type(exc).__name__}: {exc}"
-        logger.error("%s", warning)
-        return warning
-
-
-def resolve_task_outcome(outcome: TaskRunOutcome) -> dict[str, Any]:
-    """Compute the normalized stop classification for ``outcome``."""
-    return resolve_stop_info(
-        outcome.stop_info,
-        reason=outcome.stop_reason,
-        stats=outcome.stats,
-        error=outcome.agent_error,
-        finish_result=outcome.finish_result,
-        cancelled_reason=outcome.cancelled_reason,
+def finalize_task_run(
+    ctx: TaskRunContext, *, elapsed_s: float, cancelled: bool = False
+) -> tuple[dict[str, Any], str | None, str | None, bool]:
+    """Close capture, classify stop info, merge memory, and finalize run result."""
+    o, spec, cfg, args, policy = (
+        ctx.outcome,
+        ctx.robot_spec,
+        ctx.run_config,
+        ctx.args,
+        ctx.resolved_policy,
     )
+    o.end_capture()
+    stop = resolve_stop_info(
+        o.stop_info,
+        reason=o.stop_reason,
+        stats=o.stats,
+        error=o.agent_error,
+        finish_result=o.finish_result,
+        cancelled_reason=o.cancelled_reason,
+    )
+    merge_err: str | None = None
+    if (
+        ctx.explore
+        and ctx.auto_merge_memory
+        and not o.agent_error
+        and stop["category"] not in ("error", "cancelled")
+        and not cancelled
+        and o.memory_manager is not None
+    ):
+        try:
+            merged = o.memory_manager.merge_memory(
+                cell_tag=cfg.recipe_tag, run_state_dir=cfg.output_dir, solved=o.solved
+            )
+            if merged:
+                ctx.logger.info("memory merged: %s", merged)
+        except Exception as exc:
+            merge_err = f"memory finalization failed: {type(exc).__name__}: {exc}"
+            ctx.logger.error("%s", merge_err)
+
+    result_path: str | None = None
+    failed = False
+    if spec.finalize_run is not None:
+        try:
+            res = spec.finalize_run(
+                RunFinalizationContext(
+                    output_dir=ctx.output_dir,
+                    robot_name=spec.name,
+                    task_desc=dict(cfg.task_desc),
+                    environment_success=o.environment_success,
+                    environment_metrics=o.environment_metrics,
+                    agent_error=o.agent_error,
+                    elapsed_s=elapsed_s,
+                    planner=args.planner,
+                    model=args.model,
+                    reasoning_effort=policy.reasoning_effort,
+                    max_turns=policy.max_turns,
+                    planner_timeout_s=args.planner_timeout_s,
+                    finish_result=dict(o.finish_result)
+                    if o.finish_result is not None
+                    else None,
+                    stats=dict(o.stats),
+                    stop_info=o.stop_info,
+                    stop_reason=o.stop_reason,
+                    cancelled_reason=o.cancelled_reason,
+                )
+            )
+            result_path = str(res) if res else None
+        except Exception as exc:
+            msg = f"result finalization failed: {type(exc).__name__}: {exc}"
+            o.agent_error = f"{o.agent_error}; {msg}" if o.agent_error else msg
+            ctx.logger.warning("%s", msg)
+            failed = True
+    return stop, merge_err, result_path, failed

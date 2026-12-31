@@ -298,7 +298,9 @@ def test_runtime_connects_selected_backend(
 
     rpc = object()
     monkeypatch.setattr(robot_spec, "_spawn_model_server", lambda *a, **kw: (None, rpc))
-    monkeypatch.setattr(robot_spec, "try_wait_server", lambda *a, post_fn: post_fn())
+    monkeypatch.setattr(
+        robot_spec, "try_wait_server", lambda *a, post_fn, **kw: post_fn()
+    )
     daemons, kwargs = robot_spec._init_runtime(
         _args(backend_flag, backend, "--am-endpoint", "socket://localhost:1234"),
         tmp_path,
@@ -1099,11 +1101,15 @@ def test_init_runtime_stops_daemons_on_exception_outside_helpers(monkeypatch, tm
     daemon = SimpleNamespace(stop=lambda: events.append("stop:env"))
     rpc = SimpleNamespace(close=lambda: events.append("close:env_rpc"))
 
-    def fake_spawn(daemons, dash, component, starter):
+    def fake_spawn(daemons, dash, component, starter, *, clients=None):
         daemons[component] = daemon
+        if clients is not None:
+            clients.append(rpc)
         return daemon, rpc
 
-    def fake_wait(daemons, dash, component, _rpc, _daemon, timeout, post_fn):
+    def fake_wait(
+        daemons, dash, component, _rpc, _daemon, timeout, post_fn, *, clients=None
+    ):
         raise RuntimeError("boom outside helper cleanup")
 
     monkeypatch.setattr(robot_spec, "try_spawn_server", fake_spawn)
@@ -1116,4 +1122,4 @@ def test_init_runtime_stops_daemons_on_exception_outside_helpers(monkeypatch, tm
             SimpleNamespace(emit=lambda event: None),
             {"env"},
         )
-    assert events == ["stop:env"]
+    assert events == ["close:env_rpc", "stop:env"]

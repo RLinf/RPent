@@ -12,12 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for ``RobotSession`` and ``open_robot_session``."""
+"""Unit tests for slim ``RobotSession`` and ``open_robot_session``."""
 
 from __future__ import annotations
 
 import logging
-import signal
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -25,7 +24,6 @@ import pytest
 
 from rpent.robots.base import open_robot_session
 from rpent.robots.session import RobotSession
-from rpent.utils.teardown import GracefulTermination
 
 
 class _FakeToolkit:
@@ -48,8 +46,7 @@ class _FakeToolkit:
 
 def test_session_lifo_order_runs_stop_calls_first_and_is_idempotent() -> None:
     log: list[str] = []
-    toolkit = _FakeToolkit(log)
-    session = RobotSession(toolkit)  # type: ignore[arg-type]
+    session = RobotSession(_FakeToolkit(log))  # type: ignore[arg-type]
     session.on_close("first", lambda: log.append("first"))
     session.on_close("second", lambda: log.append("second"))
 
@@ -63,9 +60,13 @@ def test_session_lifo_order_runs_stop_calls_first_and_is_idempotent() -> None:
     assert log == ["toolkit.stop_calls", "second", "first"]
 
 
+def test_session_default_logger_is_teardown() -> None:
+    session = RobotSession(_FakeToolkit([]))  # type: ignore[arg-type]
+    assert session._logger.name == "rpent.teardown"
+
+
 def test_session_rejects_on_close_during_and_after_close() -> None:
-    log: list[str] = []
-    session = RobotSession(_FakeToolkit(log))  # type: ignore[arg-type]
+    session = RobotSession(_FakeToolkit([]))  # type: ignore[arg-type]
 
     def _register_late() -> None:
         with pytest.raises(RuntimeError, match="closed or closing"):
@@ -98,9 +99,28 @@ def test_session_fail_loud_on_normal_exit_with_multiple_errors() -> None:
 
     assert session.closed is True
     assert log == ["toolkit.stop_calls", "fail_second", "fail_first"]
-    assert [err.name for err in session.errors] == ["second", "first"]
+    assert [name for name, _ in session.errors] == ["second", "first"]
     if hasattr(exc_info.value, "__notes__"):
         assert any("cleanup one" in note for note in exc_info.value.__notes__)
+
+
+def test_session_stop_calls_error_captured_and_callbacks_still_run(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    log: list[str] = []
+    toolkit = _FakeToolkit(log)
+    toolkit.stop_calls = Mock(side_effect=RuntimeError("stop boom"))  # type: ignore[method-assign]
+    session = RobotSession(toolkit, name="s_stop")  # type: ignore[arg-type]
+    session.on_close("cleanup", lambda: log.append("cleanup"))
+
+    with caplog.at_level(logging.WARNING, logger="rpent.teardown"):
+        with pytest.raises(RuntimeError, match="stop boom"):
+            session.close()
+
+    assert session.closed is True
+    assert log == ["cleanup"]
+    assert [name for name, _ in session.errors] == ["toolkit.stop_calls"]
+    assert "s_stop teardown toolkit.stop_calls failed" in caplog.text
 
 
 def test_session_body_exception_preserved_over_cleanup_exception(
@@ -126,121 +146,39 @@ def test_session_body_exception_preserved_over_cleanup_exception(
     assert "s_body teardown boom failed" in caplog.text
 
 
-def test_session_exit_interrupt_precedence() -> None:
-    gt = GracefulTermination(signal.SIGTERM)
-    ki = KeyboardInterrupt("plain")
-
-    # Body GracefulTermination is preserved over plain KeyboardInterrupt in cleanup.
-    session_a = RobotSession(_FakeToolkit([]))  # type: ignore[arg-type]
-    session_a.on_close("ki", lambda: (_ for _ in ()).throw(ki))
-    with pytest.raises(GracefulTermination) as exc_a:
-        with session_a:
-            raise gt
-    assert exc_a.value is gt
-
-    # Cleanup GracefulTermination upgrades plain KeyboardInterrupt from body.
-    session_b = RobotSession(_FakeToolkit([]))  # type: ignore[arg-type]
-    session_b.on_close("gt", lambda: (_ for _ in ()).throw(gt))
-    with pytest.raises(GracefulTermination) as exc_b:
-        with session_b:
-            raise ki
-    assert exc_b.value is gt
-
-    # Cleanup KeyboardInterrupt beats regular Exception from body.
-    session_c = RobotSession(_FakeToolkit([]))  # type: ignore[arg-type]
-    session_c.on_close("ki", lambda: (_ for _ in ()).throw(ki))
-    with pytest.raises(KeyboardInterrupt) as exc_c:
-        with session_c:
-            raise RuntimeError("body error")
-    assert exc_c.value is ki
-
-
-def test_session_exit_system_exit_precedence(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    gt = GracefulTermination(signal.SIGTERM)
-    ki = KeyboardInterrupt("plain")
-    se = SystemExit(3)
-    err = RuntimeError("body error")
-
-    with caplog.at_level(logging.WARNING, logger="rpent.teardown"):
-        # Body GracefulTermination preserved over cleanup SystemExit.
-        session_a = RobotSession(_FakeToolkit([]), name="s_gt_se")  # type: ignore[arg-type]
-        session_a.on_close("se", lambda: (_ for _ in ()).throw(se))
-        with pytest.raises(GracefulTermination) as exc_a:
-            with session_a:
-                raise gt
-        assert exc_a.value is gt
-
-        # Body KeyboardInterrupt preserved over cleanup SystemExit.
-        session_b = RobotSession(_FakeToolkit([]), name="s_ki_se")  # type: ignore[arg-type]
-        session_b.on_close("se", lambda: (_ for _ in ()).throw(se))
-        with pytest.raises(KeyboardInterrupt) as exc_b:
-            with session_b:
-                raise ki
-        assert exc_b.value is ki
-
-        # Body RuntimeError preserved over cleanup SystemExit.
-        session_c = RobotSession(_FakeToolkit([]), name="s_err_se")  # type: ignore[arg-type]
-        session_c.on_close("se", lambda: (_ for _ in ()).throw(se))
-        with pytest.raises(RuntimeError, match="body error") as exc_c:
-            with session_c:
-                raise err
-        assert exc_c.value is err
-
-        # Cleanup GracefulTermination escalates SystemExit from body.
-        session_d = RobotSession(_FakeToolkit([]), name="s_se_gt")  # type: ignore[arg-type]
-        session_d.on_close("gt", lambda: (_ for _ in ()).throw(gt))
-        with pytest.raises(GracefulTermination) as exc_d:
-            with session_d:
-                raise se
-        assert exc_d.value is gt
-
-    assert "Suppressed SystemExit during s_gt_se teardown" in caplog.text
-    assert "Suppressed SystemExit during s_ki_se teardown" in caplog.text
-    assert "Suppressed SystemExit during s_err_se teardown" in caplog.text
-
-
-def test_session_on_close_rejected_after_partial_second_interrupt() -> None:
+def test_session_keyboard_interrupt_drains_remaining_callbacks_and_reraises() -> None:
     log: list[str] = []
-    gt = GracefulTermination(signal.SIGTERM)
-    ki = KeyboardInterrupt("second")
     session = RobotSession(_FakeToolkit(log))  # type: ignore[arg-type]
     session.on_close("remaining", lambda: log.append("remaining"))
-    session.on_close("ki2", lambda: (_ for _ in ()).throw(ki))
-    session.on_close("gt1", lambda: (_ for _ in ()).throw(gt))
+    session.on_close("ki", lambda: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")))
 
-    with pytest.raises(GracefulTermination) as exc_info:
-        session.close()
-    assert exc_info.value is gt
-    assert session.closed is False
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c"):
+        with session:
+            raise RuntimeError("body error")
+
+    assert session.closed is True
+    assert log == ["toolkit.stop_calls", "remaining"]
 
     with pytest.raises(RuntimeError, match="closed or closing"):
         session.on_close("late", lambda: log.append("late"))
 
     session.close()
-    assert session.closed is True
     assert log == ["toolkit.stop_calls", "remaining"]
 
 
-def test_session_second_interrupt_allows_retry_without_double_stop() -> None:
+def test_session_stop_calls_keyboard_interrupt_drains_callbacks_and_reraises() -> None:
     log: list[str] = []
-    gt = GracefulTermination(signal.SIGTERM)
-    ki = KeyboardInterrupt("second")
-    session = RobotSession(_FakeToolkit(log))  # type: ignore[arg-type]
-    session.on_close("remaining", lambda: log.append("remaining"))
-    session.on_close("ki2", lambda: (_ for _ in ()).throw(ki))
-    session.on_close("gt1", lambda: (_ for _ in ()).throw(gt))
+    toolkit = _FakeToolkit(log)
+    toolkit.stop_calls = Mock(side_effect=KeyboardInterrupt("stop ctrl-c"))  # type: ignore[method-assign]
+    session = RobotSession(toolkit)  # type: ignore[arg-type]
+    session.on_close("first", lambda: log.append("first"))
+    session.on_close("second", lambda: log.append("second"))
 
-    with pytest.raises(GracefulTermination) as exc_info:
+    with pytest.raises(KeyboardInterrupt, match="stop ctrl-c"):
         session.close()
-    assert exc_info.value is gt
-    assert session.closed is False
-    assert log == ["toolkit.stop_calls"]
 
-    session.close()
     assert session.closed is True
-    assert log == ["toolkit.stop_calls", "remaining"]
+    assert log == ["second", "first"]
 
 
 def test_open_robot_session_attaches_mcp_and_freezes(
@@ -298,20 +236,3 @@ def test_open_robot_session_rolls_back_on_init_failure(
 
     assert session.closed is True
     assert log[-2:] == ["toolkit.stop_calls", "cleanup"]
-
-
-def test_open_robot_session_preserves_graceful_termination_on_rollback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    gt = GracefulTermination(signal.SIGTERM)
-    toolkit = _FakeToolkit([])
-    monkeypatch.setattr(toolkit, "freeze", Mock(side_effect=gt))
-    session = RobotSession(toolkit)  # type: ignore[arg-type]
-    session.on_close("plain_ki", lambda: (_ for _ in ()).throw(KeyboardInterrupt("x")))
-    fake_robot = SimpleNamespace(open_session=Mock(return_value=session))
-    monkeypatch.setattr("rpent.robots.base._resolve_robot", lambda name: fake_robot)
-
-    with pytest.raises(GracefulTermination) as exc_info:
-        open_robot_session("demo")
-    assert exc_info.value is gt
-    assert session.closed is True

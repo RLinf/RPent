@@ -48,7 +48,9 @@ def test_uniwam_external_endpoint_needs_no_local_model_paths(monkeypatch, tmp_pa
     meta = ADAPTERS["robotwin"](checkpoint="external")
     rpc = SimpleNamespace(call=lambda *a, **kw: meta, close=lambda: None)
     monkeypatch.setattr(am_runtime, "make_rpc_client", lambda *a, **kw: rpc)
-    monkeypatch.setattr(robot_spec, "try_wait_server", lambda *args, post_fn: post_fn())
+    monkeypatch.setattr(
+        robot_spec, "try_wait_server", lambda *args, post_fn, **kw: post_fn()
+    )
     owned, runtime = robot_spec._init_runtime(
         arguments("--vla-backend", "uniwam", "--vla-endpoint", "http://localhost:1234"),
         tmp_path,
@@ -111,7 +113,7 @@ def test_vla_wait_keyboard_interrupt_stops_daemons_and_closes_env_rpc(
     monkeypatch.setattr(
         robot_spec,
         "try_wait_server",
-        lambda daemons, dash, comp, rpc, daemon, timeout, post_fn: post_fn(),
+        lambda daemons, dash, comp, rpc, daemon, timeout, post_fn, **kw: post_fn(),
     )
     monkeypatch.setattr(
         robot_spec, "_build_env_runtime_kwargs", lambda args, rpc: {"env": "ok"}
@@ -152,7 +154,7 @@ def test_vla_emit_failure_stops_daemons_and_closes_env_rpc(
     monkeypatch.setattr(
         robot_spec,
         "try_wait_server",
-        lambda daemons, dash, comp, rpc, daemon, timeout, post_fn: post_fn(),
+        lambda daemons, dash, comp, rpc, daemon, timeout, post_fn, **kw: post_fn(),
     )
     monkeypatch.setattr(
         robot_spec, "_build_env_runtime_kwargs", lambda args, rpc: {"env": "ok"}
@@ -179,3 +181,54 @@ def test_vla_emit_failure_stops_daemons_and_closes_env_rpc(
     if status == "ready":
         assert "stop:vla" in events
         assert events.index("stop:vla") < events.index("stop:env")
+
+
+@pytest.mark.parametrize("exc_cls", [RuntimeError, KeyboardInterrupt])
+def test_vla_client_closed_on_ready_emit_failure(monkeypatch, tmp_path, exc_cls):
+    events: list[str] = []
+    vla_daemon = SimpleNamespace(stop=lambda: events.append("stop:vla"))
+    vla_client = SimpleNamespace(close=lambda: events.append("close:vla"))
+    monkeypatch.setattr(
+        robot_spec, "_spawn_vla_server", lambda *a: (vla_daemon, ("127.0.0.1", 9999))
+    )
+    monkeypatch.setattr(robot_spec, "_wait_for_tcp", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        robot_spec, "_build_vla_runtime_kwargs", lambda endpoint: {"model": vla_client}
+    )
+
+    class FailingSink:
+        def emit(self, event):
+            if event.component == "vla" and event.status == "ready":
+                raise exc_cls("ready emit boom")
+
+    with pytest.raises(exc_cls, match="ready emit boom"):
+        robot_spec._init_runtime(
+            arguments("--am-backend", "lingbot"),
+            tmp_path,
+            FailingSink(),
+            {"vla"},
+        )
+    assert "close:vla" in events
+    assert "stop:vla" in events
+    assert events.index("close:vla") < events.index("stop:vla")
+
+
+def test_build_vla_runtime_kwargs_closes_model_on_contract_failure(monkeypatch):
+    from components.models.lingbot import client as lingbot_client
+
+    closed: list[str] = []
+
+    class FakeLingBotClient:
+        def __init__(self, *, host, port):
+            self.host, self.port = host, port
+
+        def validate_contract(self, contract):
+            raise ValueError("bad contract")
+
+        def close(self):
+            closed.append("model")
+
+    monkeypatch.setattr(lingbot_client, "LingBotVLAClient", FakeLingBotClient)
+    with pytest.raises(ValueError, match="bad contract"):
+        robot_spec._build_vla_runtime_kwargs(("127.0.0.1", 1234))
+    assert closed == ["model"]

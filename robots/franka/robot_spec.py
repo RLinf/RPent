@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-from contextlib import suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -38,7 +37,7 @@ from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
-    stop_owned_daemons,
+    startup_guard,
     try_spawn_server,
     try_wait_server,
 )
@@ -272,21 +271,19 @@ def _init_runtime(
 
     owned_daemons: dict[str, ProcessDaemon] = {}
     pending: dict[str, tuple[ProcessDaemon | None, RpcClient]] = {}
-    connected: dict[str, tuple[ProcessDaemon | None, RpcClient]] = {}
     runtime_kwargs: dict[str, Any] = {}
-    try:
+    with startup_guard(owned_daemons, dashboard_events) as clients:
         for component, starter in starters.items():
             if component not in selected:
                 continue
             if component == "vla" and not needs_vla:
                 continue
             pending[component] = try_spawn_server(
-                owned_daemons, dashboard_events, component, starter
+                owned_daemons, dashboard_events, component, starter, clients=clients
             )
 
-        for component in list(pending):
-            daemon, rpc = pending.pop(component)
-            component_kwargs = try_wait_server(
+        for component, (daemon, rpc) in pending.items():
+            runtime_kwargs |= try_wait_server(
                 owned_daemons,
                 dashboard_events,
                 component,
@@ -294,19 +291,12 @@ def _init_runtime(
                 daemon,
                 300.0,
                 post_fn=partial(connectors[component], rpc),
+                clients=clients,
             )
-            connected[component] = (daemon, rpc)
-            runtime_kwargs.update(component_kwargs)
 
         if "vla" in selected and not needs_vla:
             dashboard_events.emit(RuntimeStatusEvent("vla", "ready"))
             runtime_kwargs["model"] = None
-    except BaseException:
-        for _, rpc in (*connected.values(), *pending.values()):
-            with suppress(Exception):
-                rpc.close()
-        stop_owned_daemons(owned_daemons, dashboard_events)
-        raise
 
     if getattr(args, "_flash_options", None) is not None:
         runtime_kwargs["flash_options"] = args._flash_options

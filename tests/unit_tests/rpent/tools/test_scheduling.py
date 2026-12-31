@@ -449,6 +449,53 @@ def test_readonly_batch_writer_priority_cancellation_and_exception_cleanup(
         kit.stop_calls()
 
 
+def test_resume_calls_runs_hook_before_unpausing_and_skips_when_closed(tmp_path):
+    observations: list[tuple[bool, bool]] = []
+    fail_once = False
+
+    class HookedToolkit(ScheduledToolkit):
+        def _on_calls_resumed(self) -> None:
+            nonlocal fail_once
+            acquired: list[bool] = []
+
+            def probe() -> None:
+                got = self._scheduler.condition.acquire(blocking=False)
+                if got:
+                    self._scheduler.condition.release()
+                acquired.append(got)
+
+            worker = threading.Thread(target=probe)
+            worker.start()
+            worker.join(timeout=2)
+            observations.append((self._scheduler.paused, acquired[0]))
+            if fail_once:
+                fail_once = False
+                raise RuntimeError("resume failed")
+
+    toolkit = HookedToolkit(tmp_path)
+    toolkit.cancel_active_and_wait()
+    assert toolkit._scheduler.paused is True
+
+    # Failure in _on_calls_resumed keeps scheduler paused.
+    fail_once = True
+    with pytest.raises(RuntimeError, match="resume failed"):
+        toolkit.resume_calls()
+    assert observations == [(True, False)]
+    assert toolkit._scheduler.paused is True
+
+    # Successful resume runs hook while paused and under lock, then unpauses.
+    toolkit.resume_calls()
+    assert observations == [(True, False), (True, False)]
+    assert toolkit._scheduler.paused is False
+
+    # Permanent stop prevents _on_calls_resumed from running on resume_calls().
+    toolkit.stop_calls()
+    toolkit.resume_calls()
+    assert len(observations) == 2
+    assert toolkit._scheduler.closed is True
+    assert toolkit._scheduler.paused is True
+
+
 def test_cancel_guarded_guard_false_is_noop_and_callbacks_run_unlocked(tmp_path):
     kit = ScheduledToolkit(tmp_path)
     kit.release_capture.set()

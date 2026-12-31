@@ -17,32 +17,15 @@
 from __future__ import annotations
 
 from functools import cached_property
-from typing import Any, Protocol
+from typing import Any
 
 import numpy as np
 
 from rpent.components.env.action_spec import validate_action
 
 
-class _EnvTransport(Protocol):
-    """Minimal RPC transport contract required by ``BaseEnvClient``."""
-
-    def call(
-        self,
-        method: str,
-        args: tuple[Any, ...] = (),
-        kwargs: dict[str, Any] | None = None,
-        *,
-        timeout_s: float | None = None,
-    ) -> Any: ...
-
-    def close(self) -> None: ...
-
-
 class BaseEnvClient:
     """Unified env client base class."""
-
-    _client: _EnvTransport | None = None
 
     _TIMEOUT_S: dict[str, float] = {
         "default": 30.0,
@@ -51,6 +34,7 @@ class BaseEnvClient:
         "env.chunk_step": 120.0,
         "env.render_camera": 120.0,
     }
+    _client: Any = None
 
     def __init__(self, client, *, expected_meta: dict, reset_on_connect: bool = True):
         self._client = client
@@ -158,11 +142,6 @@ class BaseEnvClient:
         )
 
     def close_transport(self) -> None:
-        """Close the local RPC/HTTP transport pool and session handle.
-
-        Never sends an ``env.close`` RPC, so calling this on a client attached
-        to a borrowed ``--env-endpoint`` server releases local resources
-        without tearing down the remote environment.
-        """
+        """Close the local RPC/HTTP transport without sending ``env.close``."""
         if self._client is not None:
             self._client.close()

@@ -109,7 +109,7 @@ VLA 启动函数也使用 ``AMConfig.spawn_worker()``。平台保留各自的服
 
 4. **在 toolkit 中注册声明的工具。** 具体做法与脚本化原语相同。
 
-5. **在 ``robot_spec.py`` 中连接各组件。** 机器人的 ``open_session`` 使用 ``runtime_kwargs`` 构造 toolkit，封装为 :class:`~rpent.robots.session.RobotSession`，通过 ``session.on_close(...)`` 注册会话级清理回调，并返回该 ``session``：
+5. **在 ``robot_spec.py`` 中连接各组件。** 机器人的 ``open_session`` 使用 ``runtime_kwargs`` 构造 toolkit，封装为 ``RobotSession``\ （通过 ``session.on_close(...)`` 注册清理回调），并返回该 ``session``：
 
    .. code-block:: python
 
@@ -125,7 +125,7 @@ VLA 启动函数也使用 ``AMConfig.spawn_worker()``。平台保留各自的服
           )
           return RobotSession(toolkit, name="myrobot")
 
-   机器人包中的 ``open_runtime``\ （或经 :func:`~rpent.robots.runtime.open_robot_runtime` 适配的兼容钩子 ``init_runtime``\ ）负责构造 ``runtime_kwargs``，例如 ``{"env": MyRobotEnvClient(...), "model": MyModelClient(...)}``，再由 toolkit 构造器将其转发给 primitives。
+   机器人包中的 ``init_runtime``\ （由 ``open_robot_runtime`` 封装）负责构造 ``runtime_kwargs``，例如 ``{"env": MyRobotEnvClient(...), "model": MyModelClient(...)}``，再由 toolkit 构造器将其转发给 primitives。
 
 已有服务的部署方式与 endpoint 示例见 :doc:`../guides/advanced_deployment`。有状态模型还需要实现下面的按客户端隔离与重置逻辑。
 

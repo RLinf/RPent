@@ -28,7 +28,7 @@ import os
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -492,6 +492,10 @@ def _connect_components(
     """Start missing services through the normal runtime and stop only owned ones."""
     from robots.dual_franka.robot_spec import _init_runtime
 
+    def close_quietly(fn: Any, *a: Any) -> None:
+        with suppress(Exception):
+            fn(*a)
+
     components = set()
     if args.env_endpoint is None:
         components.add("env")
@@ -507,35 +511,30 @@ def _connect_components(
         task_description="",
         vla_instruction=args.instruction if primitive in _VLA_PRIMITIVES else None,
     )
-    extra_rpcs: list[Any] = []
-    manual_env: ManualDualFrankaEnv | None = None
-    try:
+    with ExitStack() as stack:
+        for daemon in daemons:
+            stack.callback(close_quietly, daemon.stop)
+        stack.callback(close_quietly, close_runtime_clients, runtime)
         if args.env_endpoint is None:
             env = runtime["env"]
         else:
             if not args.no_ready_check:
                 wait_rpc = make_rpc_client(args.env_endpoint)
-                try:
-                    wait_for_ready(
-                        wait_rpc,
-                        timeout_s=min(args.timeout_s, 60.0),
-                    )
-                finally:
-                    with suppress(Exception):
-                        wait_rpc.close()
-            manual_env = ManualDualFrankaEnv(args.env_endpoint)
-            env = manual_env
+                stack.callback(close_quietly, wait_rpc.close)
+                wait_for_ready(wait_rpc, timeout_s=min(args.timeout_s, 60.0))
+            env = ManualDualFrankaEnv(args.env_endpoint)
+            stack.callback(close_quietly, env.close_transport)
         model = runtime.get("model")
         if primitive in _VLA_PRIMITIVES and args.am_endpoint is not None:
             rpc = make_rpc_client(args.am_endpoint)
-            extra_rpcs.append(rpc)
+            stack.callback(close_quietly, rpc.close)
             if not args.no_ready_check:
                 wait_for_ready(rpc, timeout_s=min(args.timeout_s, 60.0))
             model = Pi05VLAClient(rpc, embodiment="dual_franka")
         sam3 = runtime.get("sam3_client")
         if primitive in _SAM3_PRIMITIVES and args.sam3_endpoint is not None:
             rpc = make_rpc_client(args.sam3_endpoint)
-            extra_rpcs.append(rpc)
+            stack.callback(close_quietly, rpc.close)
             if not args.no_ready_check:
                 wait_for_ready(rpc, timeout_s=min(args.timeout_s, 60.0))
             sam3 = Sam3Client(rpc)
@@ -563,18 +562,6 @@ def _connect_components(
             ):
                 raise RuntimeError(f"Manual startup reset not completed: {result}")
         yield env, model, sam3
-    finally:
-        for rpc in reversed(extra_rpcs):
-            with suppress(Exception):
-                rpc.close()
-        if manual_env is not None:
-            with suppress(Exception):
-                manual_env.close_transport()
-        with suppress(Exception):
-            close_runtime_clients(runtime)
-        for daemon in reversed(daemons):
-            with suppress(Exception):
-                daemon.stop()
 
 
 def main() -> int:

@@ -147,7 +147,7 @@ def test_dashboard_session_maps_task_outcomes(
 
     controller = DashboardSessionController(
         state=state,  # type: ignore[arg-type]
-        start_shared=lambda: RobotRuntime.from_init_runtime([], shared),
+        start_shared=lambda: RobotRuntime([], shared),
         run_task=run_task,
     )
 
@@ -175,14 +175,15 @@ def test_dashboard_session_stops_shared_daemons_in_reverse_after_cleanup_error(
     state = ScriptedState()
     controller = DashboardSessionController(
         state=state,  # type: ignore[arg-type]
-        start_shared=lambda: RobotRuntime.from_init_runtime(daemons, {}),
+        start_shared=lambda: RobotRuntime(daemons, {}),
         run_task=lambda claimed, shared: None,
     )
 
     controller.run()
 
     assert stopped == ["third", "second", "first"]
-    assert "shared runtime cleanup failed: stop failed" in caplog.text
+    assert "shared runtime cleanup failed:" in caplog.text
+    assert "stop failed" in caplog.text
 
 
 @pytest.mark.parametrize("collect_metrics", [False, True])
@@ -314,6 +315,9 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         def report_task_warning(self, warning: str) -> None:
             self.warnings.append(warning)
 
+        def request_shutdown(self) -> None:
+            pass
+
     class FakePlanner:
         def effective_system_prompt(self, base_prompt: str, toolkit: Any = None) -> str:
             del toolkit
@@ -354,7 +358,6 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         is_real_robot=False,
         parse_config=lambda args: run_config,
         init_runtime=lambda *args: ([], {}),
-        open_runtime=None,
         prompts=PromptBundle(
             system=lambda variables: (
                 f"System for session {variables['session_number']}"

@@ -434,18 +434,3 @@ def test_daemon_preserves_pythonpath_when_prepend_disabled(tmp_path, monkeypatch
     monkeypatch.setenv("PYTHONPATH", pythonpath)
     daemon = ProcessDaemon("env-probe", [sys.executable, "-V"], prepend_rlinf=False)
     assert daemon.subprocess_env["PYTHONPATH"] == pythonpath
-
-
-def test_daemon_context_manager_stops_on_exit(tmp_path: Path) -> None:
-    daemon, log_path = _python_daemon(
-        tmp_path,
-        "import time; print('up', flush=True); time.sleep(30)",
-    )
-    with pytest.raises(RuntimeError, match="boom"):
-        with daemon as entered:
-            assert entered is daemon
-            daemon.start()
-            _wait_until(lambda: log_path.exists() and "up" in log_path.read_text())
-            raise RuntimeError("boom")
-    assert daemon.poll() is not None
-    assert daemon._log_f is None

@@ -21,9 +21,7 @@ import select
 import socket
 import subprocess
 import threading
-from collections.abc import Callable
-from types import TracebackType
-from typing import Literal
+from typing import Callable
 
 from rpent.utils.config import get_repo_root, get_rlinf_repo_path
 from rpent.utils.logging import get_logger
@@ -170,12 +168,7 @@ class ProcessDaemon:
                         self._proc.stdin.close()
                         self._proc.wait(timeout=timeout)
                     except (BrokenPipeError, OSError, subprocess.TimeoutExpired):
-                        # Child ignored parent-watch EOF; fall through to terminate/kill.
-                        logger.debug(
-                            "%s did not exit cleanly after parent-watch EOF",
-                            self.name,
-                            exc_info=True,
-                        )
+                        pass
                 if self._proc.poll() is None:
                     self._proc.terminate()
                     try:
@@ -186,7 +179,7 @@ class ProcessDaemon:
                             self._proc.wait(timeout=5.0)
                         except subprocess.TimeoutExpired:
                             logger.warning(
-                                "%s (pid=%s) did not exit within 5.0s after SIGKILL",
+                                "%s (pid=%s) survived SIGKILL",
                                 self.name,
                                 self._proc.pid,
                             )
@@ -195,30 +188,10 @@ class ProcessDaemon:
                 try:
                     self._proc.stdin.close()
                 except (OSError, ValueError):
-                    logger.debug(
-                        "%s stdin close failed during teardown",
-                        self.name,
-                        exc_info=True,
-                    )
+                    pass
             if self._log_f is not None:
                 try:
                     self._log_f.close()
                 except OSError:
-                    logger.warning(
-                        "%s log file close failed during teardown",
-                        self.name,
-                        exc_info=True,
-                    )
+                    pass
                 self._log_f = None
-
-    def __enter__(self) -> ProcessDaemon:
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> Literal[False]:
-        self.stop()
-        return False

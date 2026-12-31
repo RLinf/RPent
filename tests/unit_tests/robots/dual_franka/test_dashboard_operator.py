@@ -51,7 +51,7 @@ def test_web_confirmation_and_task_completion(
         return getattr(fake_env, name.removeprefix("env."))()
 
     rpc = SimpleNamespace(call=rpc_call, close=lambda: None)
-    monkeypatch.setattr(robot_spec, "try_spawn_server", lambda *a: (None, rpc))
+    monkeypatch.setattr(robot_spec, "try_spawn_server", lambda *a, **kw: (None, rpc))
     monkeypatch.setattr(robot_spec, "try_wait_server", lambda *a, **kw: kw["post_fn"]())
     spec = robot_spec.get_robot_spec()
     parser = _build_argparser()

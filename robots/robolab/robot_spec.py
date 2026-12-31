@@ -20,7 +20,6 @@ import argparse
 import os
 import re
 import sys
-from contextlib import suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -37,7 +36,7 @@ from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
-    stop_owned_daemons,
+    startup_guard,
     try_spawn_server,
     try_wait_server,
 )
@@ -346,10 +345,9 @@ def _init_runtime(
         raise ValueError("Pi0.5 is disabled")
     starters = {"env": _spawn_env, "vla": _spawn_vla}
     pending: dict[str, tuple[ProcessDaemon | None, Any]] = {}
-    connected_rpcs: dict[str, tuple[ProcessDaemon | None, Any]] = {}
     owned: dict[str, ProcessDaemon] = {}
     runtime: dict[str, Any] = {"model": None}
-    try:
+    with startup_guard(owned, dashboard_events) as clients:
         for name in ("env", "vla"):
             if name in selected:
                 pending[name] = try_spawn_server(
@@ -357,23 +355,19 @@ def _init_runtime(
                     dashboard_events,
                     name,
                     lambda name=name: starters[name](args, output_dir),
+                    clients=clients,
                 )
-        for name in ("env", "vla"):
-            if name not in pending:
-                continue
-            daemon, rpc = pending.pop(name)
-            if name == "env":
-                post = partial(
+        for name, (daemon, rpc) in pending.items():
+            post = (
+                partial(
                     RoboLabEnvClient,
                     rpc,
-                    expected_meta={
-                        "task": args.task,
-                        "seed": args.seed,
-                    },
+                    expected_meta={"task": args.task, "seed": args.seed},
                 )
-            else:
-                post = partial(Pi05VLAClient, rpc, embodiment="robolab")
-            connected = try_wait_server(
+                if name == "env"
+                else partial(Pi05VLAClient, rpc, embodiment="robolab")
+            )
+            runtime["env" if name == "env" else "model"] = try_wait_server(
                 owned,
                 dashboard_events,
                 name,
@@ -381,13 +375,6 @@ def _init_runtime(
                 daemon,
                 900.0 if name == "env" else 1800.0,
                 post_fn=post,
+                clients=clients,
             )
-            connected_rpcs[name] = (daemon, rpc)
-            runtime["env" if name == "env" else "model"] = connected
-    except BaseException:
-        for _, rpc in (*connected_rpcs.values(), *pending.values()):
-            with suppress(Exception):
-                rpc.close()
-        stop_owned_daemons(owned, dashboard_events)
-        raise
     return list(owned.values()), runtime

@@ -181,7 +181,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
 
 ``resolve_dashboard(args)`` 回调接收解析后的会话参数，可根据 ``--am-backend`` 等选项选择组件。固定布局直接返回静态配置即可，如上例所示。实体环境检查和 Dashboard 启动均调用此回调。
 
-``prepare_prompt_vars`` 是可选钩子：在 ``open_runtime``\ （或兼容回退钩子 ``init_runtime``\ ）经由 :func:`~rpent.robots.runtime.open_robot_runtime` 连接任务后细化 Prompt 变量，例如列出服务实际注册的工具。返回的映射会合并到 ``RunConfig.prompt_vars``，供用户 Prompt 与系统 Prompt 渲染；交互式 CLI 的首条消息仍采用合并前的结果作为可编辑默认值。若 ``open_session`` 也需要这些运行时信息，应让它和 Prompt 根据同一份信息生成工具列表，确保 Prompt 列出的工具与 Toolkit 实际注册的工具一致。
+``prepare_prompt_vars`` 是可选钩子：在 ``init_runtime`` 连接任务后细化 Prompt 变量，例如列出服务实际注册的工具。返回的映射会合并到 ``RunConfig.prompt_vars``，供用户 Prompt 与系统 Prompt 渲染；交互式 CLI 的首条消息仍采用合并前的结果作为可编辑默认值。若 ``open_session`` 也需要这些运行时信息，应让它和 Prompt 根据同一份信息生成工具列表，确保 Prompt 列出的工具与 Toolkit 实际注册的工具一致。
 
 下文依次说明这些模块需要实现的内容。``_add_cli_args`` 和 ``_parse_config`` 见第 4 节，runtime 钩子见第 5 节。
 
@@ -377,7 +377,7 @@ toolkit 模块通常包含四部分：
 - 在 ``super().__init__(...)`` 中传入 ``memory``\ （``MemoryManager | None``）和 ``state``。仅在 ``config.use_memory`` 为真时构造 ``MemoryManager``，构造时设置 ``memory_access`` 和 ``inbox_cell_tag``。评测默认以只读方式访问记忆。
 - 在 ``__init__`` 中通过自定义的初始化辅助方法构建 primitives（LIBERO 中的方法名为 ``init_primitives``；它会调用 ``EnvState.reset()``、构造原语并 dump 第 0 步）,
 - 用 ``self.add_tools(iter_tools(self._primitives))`` 或 ``self.add_tool(definition)`` 注册绑定后的工具；通过 ``definition.with_handler(...)`` 绑定内部资源或执行检查，由 Toolkit 采集动作后的状态；
-- 在 ``open_session`` 中通过 ``session.on_close(name, fn)`` 注册会话级清理回调（例如通过 ``EnvState`` 保存 agent 侧剩余工件：``state.save("episode.mp4", frames, step=None)``），不要在 ``Toolkit`` 上重写 ``close()`` 方法。
+- 在 ``open_session`` 中通过 ``session.on_close(name, fn)`` 注册会话级清理回调（如通过 ``EnvState`` 保存 ``episode.mp4``），不在 ``Toolkit`` 上定义 ``close()``。
 
 ``runtime_kwargs`` 由 ``robot_spec.py:open_session`` 转发给 toolkit，再原样传入 primitives 的 ``__init__``。其中通常包含 ``{"env": MyEnvClient(...), "model": VLAClient(...), ...}``。
 
@@ -497,7 +497,7 @@ toolkit 模块通常包含四部分：
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~
 
-默认情况下，RPent 会在 ``open_session`` 返回后自动注册 ``--mcp-config``\ （YAML 文件路径）与 ``RunConfig.mcp_servers`` 中的全部外部 MCP 服务，大多数机器人无需编写额外代码（见 :ref:`external-mcp-servers`\ ）。如果机器人需要限定某个服务的可用工具，或要求某组工具与机器人动作互斥执行（``sync_with_robot=True``），可在将 toolkit 封装为 ``RobotSession`` 并从 ``open_session`` 返回前调用 ``Toolkit.add_mcp_tools``：
+默认情况下，RPent 会在 ``open_session`` 返回后自动注册 ``--mcp-config``\ （YAML 文件路径）与 ``RunConfig.mcp_servers`` 中的全部外部 MCP 服务，大多数机器人无需编写额外代码（见 :ref:`external-mcp-servers`\ ）。如果机器人需要限定某个服务的可用工具，或要求某组工具与机器人动作互斥执行（``sync_with_robot=True``），可在从 ``open_session`` 返回 ``RobotSession`` 前调用 ``Toolkit.add_mcp_tools``：
 
 .. code-block:: python
 
@@ -572,9 +572,7 @@ toolkit 模块通常包含四部分：
 5. Runtime 初始化钩子
 ---------------------
 
-新增机器人推荐实现 ``open_runtime``，通过 :func:`~rpent.robots.runtime.start_services` 返回 :class:`~rpent.robots.runtime.RobotRuntime`\ 。runner 统一调用 :func:`~rpent.robots.runtime.open_robot_runtime`\ ：优先使用 ``open_runtime``，未定义时再通过 ``RobotRuntime.from_init_runtime`` 适配兼容钩子 ``init_runtime``\ 。
-
-兼容钩子 ``init_runtime`` 返回 ``(owned_daemons, runtime_kwargs)``：
+``init_runtime`` 返回 ``(owned_daemons, runtime_kwargs)``\ （runner 通过 ``open_robot_runtime`` 将其封装为 ``RobotRuntime``\ ）：
 
 - ``owned_daemons: list[ProcessDaemon]`` 只包含当前进程实际启动的子进程，当前 runner 会在清理阶段停止它们。连接外部 endpoint 时，不能把外部服务加入该列表。
 - ``runtime_kwargs: dict`` 会传给 toolkit 构造器，再由后者传入 primitives 的 ``__init__``。完整参数通常包含 ``{"env": MyEnvClient(...), "model": VLAClient(...)}``，以及其他辅助 client。
@@ -583,12 +581,12 @@ toolkit 模块通常包含四部分：
 
 实现应在启动任何服务前拒绝未知 component 名称。如果多个选中的本地服务初始化较慢，应先全部启动，再依次等待 ready，让初始化过程可以重叠。参考实现见 ``robots/libero/robot_spec.py`` 中的有序 component registry。
 
-endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-endpoint``）解析和环境专用服务命令，应放在拥有对应服务的钩子中。这些 spawner 应通过 ``rpent.robots.runtime.try_spawn_server`` 和 ``try_wait_server`` 组合，使各环境的状态事件、就绪失败和 owned daemon 清理保持一致；runner 不处理这些环境细节。参考模式见 ``robots/libero/robot_spec.py`` 和 ``robots/robocasa/robot_spec.py``。
+endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-endpoint``）解析和环境专用服务命令，应放在拥有对应服务的钩子中。这些 spawner 应通过 ``rpent.robots.runtime.startup_guard``、``try_spawn_server``、``try_wait_server`` 和 ``stop_owned_daemons`` 组合，使各环境的状态事件、就绪失败和 owned daemon 清理保持一致；runner 不处理这些环境细节。参考模式见 ``robots/libero/robot_spec.py`` 和 ``robots/robocasa/robot_spec.py``。
 
 保存任务结果（可选）
 --------------------
 
-如果评测需要为每次运行保存一份结果文件，可以用 ``RobotSpec.finalize_run`` 注册回调。CLI 和 Dashboard 的 runner 会在关闭 toolkit 前读取环境的成败判定。清理结束后，runner 把环境判定和停止信息一起放进 ``RunFinalizationContext``，交给回调。
+如果评测需要为每次运行保存一份结果文件，可以用 ``RobotSpec.finalize_run`` 注册回调。CLI 和 Dashboard 的 runner 会在关闭 session 前读取环境的成败判定。清理结束后，runner 把环境判定和停止信息一起放进 ``RunFinalizationContext``，交给回调。
 
 你可以按评测需要选择写入哪些字段。环境判定读 ``context.environment_success``，规划器的停止原因读 ``context.stop_reason``。如果任务被取消，runner 记录的原因在 ``context.cancelled_reason`` 中。清理失败时，可从 ``context.agent_error`` 读取错误信息，``context.stop_info`` 中的类别会标为 ``error``。如果结果文件需要这个类别，就把它和规划器原先的停止原因分开保存。
 

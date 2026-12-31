@@ -248,7 +248,7 @@ def test_runtime_starts_vla_for_dashboard_and_exploration(
     monkeypatch.setattr(
         robot_spec,
         "try_spawn_server",
-        lambda owned, events, name, fn: started.append(name) or (None, object()),
+        lambda owned, events, name, fn, **kw: started.append(name) or (None, object()),
     )
     monkeypatch.setattr(robot_spec, "try_wait_server", lambda *args, **kwargs: {})
     args = SimpleNamespace(
@@ -313,8 +313,10 @@ def test_runtime_emit_failure_stops_daemons_and_closes_env_rpc(
     env_daemon = SimpleNamespace(stop=lambda: events.append("stop:env"))
     env_rpc = SimpleNamespace(close=lambda: events.append("close:env_rpc"))
 
-    def fake_spawn(daemons, dash, component, starter):
+    def fake_spawn(daemons, dash, component, starter, *, clients=None):
         daemons[component] = env_daemon
+        if clients is not None:
+            clients.append(env_rpc)
         return env_daemon, env_rpc
 
     monkeypatch.setattr(robot_spec, "try_spawn_server", fake_spawn)

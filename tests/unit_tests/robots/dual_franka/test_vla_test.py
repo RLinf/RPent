@@ -264,7 +264,7 @@ def test_diagnostic_runtime_ignores_configured_sam3(monkeypatch, tmp_path):
     monkeypatch.setattr(
         robot_spec,
         "try_spawn_server",
-        lambda owned, events, name, fn: started.append(name) or (None, object()),
+        lambda owned, events, name, fn, **kw: started.append(name) or (None, object()),
     )
     monkeypatch.setattr(
         robot_spec,
