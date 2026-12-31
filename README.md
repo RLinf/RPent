@@ -4,43 +4,54 @@
 
 <div align="center">
 
-**Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents**
+**Large-scale online reinforcement learning for robot manipulation**
 
-RUA-R1 is a single policy trained across heterogeneous simulators with pure online RL.<br>
-We start from Qwen3.8-27B with no robot demonstrations or task-specific SFT.
+Starting from Qwen3.8-27B, we trained a single policy on 332 tasks across 13,890 scenarios in seven simulators.<br>
+Training used online RL throughout, with no robot demonstrations or task-specific supervised fine-tuning (SFT).
 
 [Evaluate with RPent](#quick-start) &emsp; [Paper](https://arxiv.org/abs/2612.41437) &emsp; [RLinf](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/README.md) &emsp; [简体中文](README.zh-CN.md)
 
 </div>
 
-![RUA-R1 architecture and results. Training expands from five to seven simulators before zero-shot transfer to physical robots.](https://raw.githubusercontent.com/rua-r1/rua-r1.github.io/4f469670bfe6e1296e230c7e83bcd7399eca8e83/assets/figures/overview.png)
+## Training
+
+RPent runs simulators in parallel and provides a common observation and action interface for single- and dual-arm robots. RLinf collects trajectories asynchronously and uses 1,024 episodes per policy update after filtering.
+
+- **Stage 1** · We trained for 65 steps on 218 tasks across 7,650 scenarios in five simulators.
+- **Stage 2** · We resumed from the full checkpoint at step 65, added bimanual tasks from RoboTwin 2.0 and RoboDojo, and trained through step 200.
+
+<details>
+<summary>Training architecture and experiments (Figure 1)</summary>
+
+![RUA-R1 simulation training, system architecture, physical tasks and evaluation results](https://raw.githubusercontent.com/rua-r1/rua-r1.github.io/4f469670bfe6e1296e230c7e83bcd7399eca8e83/assets/figures/overview.png)
+
+[Section 5.3](https://arxiv.org/html/2612.41437v2#S5.SS3) details the training steps, tasks and sampling strategy for each run.
+
+</details>
 
 ## Paper Results
 
-Training spans 13,890 scenarios across five simulators in Stage 1 and seven in Stage 2.
-
-- **Sample efficiency** · Training across five simulators cut the effective LIBERO episodes needed to reach 85% online success from 57.3k with LIBERO alone to 24.7k, a **2.3×** gain.
-- **Generalization** · Across three shared suites, the success rate gap between LIBERO and LIBERO-PRO fell from 8.2 percentage points with LIBERO alone to 2.7 in Stage 2, a reduction of about **68%**.
-- **Real robots** · RUA-R1 succeeded in 41 of 50 zero-shot trials (**82%**) across four single- and dual-arm platforms. On three other tasks, it ran **3.0–5.6×** as fast as cloud-hosted GPT-6 Astra.
+- **Simulation** · The Stage 2 model averaged **57.3** across nine simulation benchmarks.
+- **Physical robots** · Without fine-tuning on real robots, the model succeeded in 41 of 50 trials (**82%**) across four robot platforms.
 
 ### Model Checkpoints
 
-RUA-R1 averaged **57.3** across nine simulation benchmarks, **37.6 points** above the base model with the same perception and control interface.
-
-| [Model](https://huggingface.co/collections/RLinf/rua-r1-6b2cfa2f56c128bcc099da37) | Training | LIBERO | LIBERO-PRO | RoboUniverse | 9-benchmark avg. |
+| [Model](https://huggingface.co/collections/RLinf/rua-r1-6b2cfa2f56c128bcc099da37) | Training | Simulators | LIBERO | LIBERO-PRO | 9-benchmark avg. |
 | --- | --- | ---: | ---: | ---: | ---: |
-| [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) | Base | 13.0% | 15.0% | 10.5% | 19.7 |
-| [RUA-R1](https://huggingface.co/RLinf/RUA-R1-Stage1 "RLinf/RUA-R1-Stage1") | Stage&nbsp;1 · step&nbsp;65 | 78.5% | 73.2% | 24.0% | 52.2 |
-| [**RUA-R1**](https://huggingface.co/RLinf/RUA-R1 "RLinf/RUA-R1") | Stage&nbsp;2 · step&nbsp;200 | **89.0%** | **83.8%** | **26.5%** | **57.3** |
+| [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) | Base | — | 13.0% | 15.0% | 19.7 |
+| [RUA-R1](https://huggingface.co/RLinf/RUA-R1-Stage1 "RLinf/RUA-R1-Stage1") | Stage&nbsp;1 · step&nbsp;65 | 5 | 78.5% | 73.2% | 52.2 |
+| [**RUA-R1**](https://huggingface.co/RLinf/RUA-R1 "RLinf/RUA-R1") | Stage&nbsp;2 · step&nbsp;200 | 7 | **89.0%** | **83.8%** | **57.3** |
 
 > [LIBERO / LIBERO-PRO evaluation budget](robots/rl/eval/README.md#evaluation-budget) · Up to **100 model turns** and **25,000 simulator steps** per episode.
 
-[Table 2](https://rua-r1.github.io/#results) averages eight success rates (%) and the ArkPaint image similarity score (0–100). LIBERO measures in-domain performance, LIBERO-PRO tests unseen perturbations and RoboUniverse tests transfer to an unseen simulator.
+LIBERO measures in-distribution (ID) performance and LIBERO-PRO measures out-of-distribution (OOD) generalization. [Table 2](https://rua-r1.github.io/#results) reports all nine benchmarks.
 
 <details>
 <summary>Simulation results across nine benchmarks (Table 2)</summary>
 
-| Benchmark | Qwen3.8-27B + RUA-Harness | Stage 1 | Stage 2 |
+All three models used the same perception and control interface.
+
+| Benchmark | Qwen3.8-27B | Stage 1 | Stage 2 |
 | --- | ---: | ---: | ---: |
 | LIBERO (ID) | 13.0% | 78.5% | **89.0%** |
 | RoboTwin 2.0 | 26.1% | 47.0% | **60.2%** |
@@ -57,7 +68,9 @@ RUA-R1 averaged **57.3** across nine simulation benchmarks, **37.6 points** abov
 <details>
 <summary><a name="zero-shot-transfer-to-physical-robots"></a>Physical robot success rates and completion times (Figures 9 and 10)</summary>
 
-Figure 9 measures success on five tasks across single-arm and dual-arm Franka FR3, bimanual ARX X5 and single-arm YAM. Each model had 10 trials per task. Figure 10 reports completion times for three other tasks on three platforms. Each model completed all three trials per task.
+Figure 9 measures success on five tasks across single-arm and dual-arm Franka FR3, bimanual ARX X5 and single-arm YAM. Each model ran 10 trials per task.
+
+Figure 10 reports completion times for three other tasks on three platforms. Each model completed all three trials per task.
 
 | Model | Success (Fig. 9) | Mean time (Fig. 10) |
 | --- | ---: | ---: |
@@ -71,11 +84,9 @@ Figure 9 measures success on five tasks across single-arm and dual-arm Franka FR
 
 Use `reproduce/rua-r1` for [RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) and [RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1).
 
-| Goal | Guide |
-| --- | --- |
-| Evaluation | [LIBERO trial](robots/rl/eval/README.md#quick-start "Run 2 LIBERO episodes") · [4&nbsp;benchmarks](robots/rl/eval/README.md#four-benchmark-evaluation "4 benchmarks, 1,469 valid episodes") |
-| Training | [Steps 1–65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) · [Steps 66–200](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2) |
-| Deployment | [Franka FR3](robots/rl/real_robot/real_franka/README.md) · [ARX X5](robots/rl/real_robot/real_arx/README.md) |
+- **Evaluation** · [Run two LIBERO episodes](robots/rl/eval/README.md#quick-start) · [Evaluate on four benchmarks](robots/rl/eval/README.md#four-benchmark-evaluation)
+- **Training** · [Stage 1](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) · [Continue from step 65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2)
+- **Robot deployment** · [Franka FR3](robots/rl/real_robot/real_franka/README.md) · [ARX X5](robots/rl/real_robot/real_arx/README.md)
 
 <details>
 <summary>Documentation and citations</summary>

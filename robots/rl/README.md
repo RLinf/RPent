@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Start the pools](#start-the-pools) · [Stage 2](#stage-2) · [Development](DEVELOPMENT.md)
 
-Use this guide for **multi-node training**. For [single-node evaluation](eval/README.md#quick-start), the runner starts the simulators automatically.
+Use this guide for multi-node training. For [single-node evaluation](eval/README.md#quick-start), the runner starts the simulators automatically.
 
 ## Required assets
 
@@ -47,7 +47,9 @@ bash robots/rl/deploy/install_sim.sh libero robolab metaworld maniskill robopain
 
 ### RoboPaint training images
 
-RoboPaint is called **ArkPaint** in the paper. The installer downloads the [Linux player](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/envs/1.0.5/linux) and [task 107](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/tasks/0100-0199/0107-RobotPainting/task-v1/env-1.0.5/linux). If you have the paper catalog and images under `$RPENT_ROOT/assets/robopaint/robopaint-20261202-v2/`, skip generation. Otherwise, install Cairo (`libcairo2` on Ubuntu) and curl, then run this once on CPU.
+RoboPaint is called **ArkPaint** in the paper. The installer downloads the [Linux player](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/envs/1.0.5/linux) and [task 107](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/tasks/0100-0199/0107-RobotPainting/task-v1/env-1.0.5/linux).
+
+Install Cairo (`libcairo2` on Ubuntu) and curl, then generate the reference images on CPU. Skip this step if `$RPENT_ROOT/assets/robopaint/robopaint-20261202-v2/` already contains the complete catalog and images.
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -117,7 +119,9 @@ cd "$RPENT_ROOT/repos/RPent"
 bash robots/rl/deploy/install_sim.sh robotwin robodojo
 ```
 
-The paper branches do not bundle the training split. Supply `$RPENT_ROOT/assets/robotwin/train_seeds.json` separately. Table 8 uses 40 collision-checked seeds per task across 50 tasks (2,000 cases, seeds 0–1133). The file needs `task_config` and a `tasks` map from each name to records with `seed` and `task_language`. Keep any `fallback_seeds`. Neither the [test seeds](../../components/sim/robotwin/eval/demo_randomized.json) nor RLinf’s 22-task file has this training split.
+Save the RoboTwin training seeds in `$RPENT_ROOT/assets/robotwin/train_seeds.json`. The reproduction branches do not include this file.
+
+Table 8 uses 40 collision-checked seeds per task across 50 tasks (2,000 cases, seeds 0–1133). The file needs `task_config` and a `tasks` map from each name to records with `seed` and `task_language`. Keep any `fallback_seeds`. Neither the [test seeds](../../components/sim/robotwin/eval/demo_randomized.json) nor RLinf’s 22-task file has this training split.
 
 [Return to RLinf to prepare Stage 2 data](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2), then [switch the simulator services](#start-the-pools).
 

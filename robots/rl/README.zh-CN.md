@@ -2,7 +2,7 @@
 
 [English](README.md) · [启动仿真服务](#启动仿真服务) · [Stage 2](#stage-2) · [开发文档](DEVELOPMENT.md)
 
-本页介绍**多机训练**所需的仿真环境。只做评测时，按[单机评测指南](eval/README.zh-CN.md#快速开始)运行即可，评测脚本会自动启动仿真器。
+本页用于配置多机训练的仿真环境。[单机评测](eval/README.zh-CN.md#快速开始)会自动启动仿真器。
 
 ## 准备资源
 
@@ -47,7 +47,9 @@ bash robots/rl/deploy/install_sim.sh libero robolab metaworld maniskill robopain
 
 ### 生成 RoboPaint 参考图
 
-论文中的 **ArkPaint** 在代码里叫 RoboPaint。安装脚本会下载 [Linux 程序](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/envs/1.0.5/linux)和[任务 107](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/tasks/0100-0199/0107-RobotPainting/task-v1/env-1.0.5/linux)。如果 `$RPENT_ROOT/assets/robopaint/robopaint-20261202-v2/` 已有论文使用的清单和参考图，可跳过这一步。否则，装好 Cairo（Ubuntu 上为 `libcairo2`）和 curl 后，在 CPU 上运行一次以下命令。
+论文中的 **ArkPaint** 在代码里叫 RoboPaint。安装脚本会下载 [Linux 程序](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/envs/1.0.5/linux)和[任务 107](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/tasks/0100-0199/0107-RobotPainting/task-v1/env-1.0.5/linux)。
+
+安装 Cairo（Ubuntu 上为 `libcairo2`）和 curl 后，在 CPU 上生成参考图。若 `$RPENT_ROOT/assets/robopaint/robopaint-20261202-v2/` 已有完整的清单和参考图，可跳过这一步。
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -117,7 +119,9 @@ cd "$RPENT_ROOT/repos/RPent"
 bash robots/rl/deploy/install_sim.sh robotwin robodojo
 ```
 
-复现分支未附带 RoboTwin 训练种子表。请单独准备 `$RPENT_ROOT/assets/robotwin/train_seeds.json`。表 8 的 50 项任务各用 40 个通过碰撞检查的种子，共 2,000 条，种子范围为 0–1133。文件包含 `task_config` 和按任务名组织的 `tasks`。每条记录含 `seed` 和 `task_language`，如有 `fallback_seeds` 也要保留。[评测种子](../../components/sim/robotwin/eval/demo_randomized.json) 和 RLinf 自带的 22 项任务种子表都不能替代这份文件。
+复现分支未附带 RoboTwin 训练种子表。请将种子表放在 `$RPENT_ROOT/assets/robotwin/train_seeds.json`。
+
+论文表 8 涵盖 50 项 RoboTwin 任务，每项使用 40 个通过碰撞检查的种子（共 2,000 条，范围 0–1133）。文件包含 `task_config` 和按任务名组织的 `tasks`。每条记录含 `seed` 和 `task_language`，如有 `fallback_seeds` 也要保留。[评测种子](../../components/sim/robotwin/eval/demo_randomized.json) 和 RLinf 自带的 22 项任务种子表都不能替代这份文件。
 
 [回到 RLinf 准备 Stage 2 训练数据](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2)，然后[切换仿真服务](#启动仿真服务)。
 

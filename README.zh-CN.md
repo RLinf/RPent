@@ -4,43 +4,54 @@
 
 <div align="center">
 
-**Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents**
+**面向机器人操作的大规模在线强化学习**
 
-RUA-R1 从 Qwen3.8-27B 出发，在多个异构仿真器中联合训练同一策略。<br>
-训练采用纯在线强化学习，不使用机器人示范数据，也不针对具体任务做监督微调（SFT）。
+我们从 Qwen3.8-27B 出发，在 7 个仿真器中联合训练同一个 policy，覆盖 332 项任务、13,890 个场景。<br>
+训练全程采用在线强化学习，未使用机器人示范数据，也未针对具体任务做监督微调（SFT）。
 
 [用 RPent 评测](#快速开始) &emsp; [论文](https://arxiv.org/abs/2612.41437) &emsp; [RLinf](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/README.zh-CN.md) &emsp; [English](README.md)
 
 </div>
 
-![RUA-R1 架构与实验结果。训练先后使用 5 个和 7 个仿真器，模型可直接迁移到真机。](https://raw.githubusercontent.com/rua-r1/rua-r1.github.io/4f469670bfe6e1296e230c7e83bcd7399eca8e83/assets/figures/overview.png)
+## 训练流程
+
+RPent 并行运行仿真器，为单臂和双臂机器人提供统一的观测和动作接口。RLinf 异步收集轨迹，每步用 1,024 个有效回合更新 policy。
+
+- **Stage 1**　在 5 个仿真器中训练 65 步，覆盖 218 项任务、7,650 个场景。
+- **Stage 2**　从第 65 步的完整 checkpoint 续训到第 200 步，加入 RoboTwin 2.0 和 RoboDojo 的双臂任务。
+
+<details>
+<summary>训练架构与实验概览（论文图 1）</summary>
+
+![RUA-R1 的仿真训练流程、系统架构、真机任务与评测结果](https://raw.githubusercontent.com/rua-r1/rua-r1.github.io/4f469670bfe6e1296e230c7e83bcd7399eca8e83/assets/figures/overview.png)
+
+图中各组的训练步数、任务和采样方式见[论文第 5.3 节](https://arxiv.org/html/2612.41437v2#S5.SS3)。
+
+</details>
 
 ## 论文结果
 
-Stage 1 使用 5 个仿真器，Stage 2 扩展到 7 个，共覆盖 13,890 个场景。
-
-- **样本效率**　在 LIBERO 上达到 85% 的在线成功率，单独训练需要 5.73 万个有效回合，联合 5 个仿真器训练只需 2.47 万个 LIBERO 回合，样本效率是前者的 **2.3&nbsp;倍**。
-- **跨域泛化**　在三个共有套件上，LIBERO 与 LIBERO-PRO 的成功率差距从 8.2 个百分点（只用 LIBERO 训练）降至 2.7 个百分点（Stage 2），缩小约 **68%**。
-- **真机迁移**　模型无需真机微调，在 4 个单臂和双臂平台的 50 次测试中成功 41 次（**82%**）。在另外 3 项任务上，执行速度是云端 GPT-6 Astra 的 **3.0–5.6&nbsp;倍**。
+- **仿真评测**　Stage 2 模型在九项仿真基准上的平均得分为 **57.3**。
+- **真机评测**　模型未经真机微调，在 4 个平台的 50 次测试中成功 41 次（**82%**）。
 
 ### 模型权重
 
-使用相同的感知和控制接口，RUA-R1 在九项仿真基准上的平均分为 **57.3**，比基座模型高 **37.6 分**。
-
-| [模型](https://huggingface.co/collections/RLinf/rua-r1-6b2cfa2f56c128bcc099da37) | 训练阶段 | LIBERO | LIBERO-PRO | RoboUniverse | 九项均分 |
+| [模型](https://huggingface.co/collections/RLinf/rua-r1-6b2cfa2f56c128bcc099da37) | 训练阶段 | 仿真器数 | LIBERO | LIBERO-PRO | 九项均分 |
 | --- | --- | ---: | ---: | ---: | ---: |
-| [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) | 基座模型 | 13.0% | 15.0% | 10.5% | 19.7 |
-| [RUA-R1](https://huggingface.co/RLinf/RUA-R1-Stage1 "RLinf/RUA-R1-Stage1") | Stage&nbsp;1 · 第&nbsp;65&nbsp;步 | 78.5% | 73.2% | 24.0% | 52.2 |
-| [**RUA-R1**](https://huggingface.co/RLinf/RUA-R1 "RLinf/RUA-R1") | Stage&nbsp;2 · 第&nbsp;200&nbsp;步 | **89.0%** | **83.8%** | **26.5%** | **57.3** |
+| [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) | 基座模型 | — | 13.0% | 15.0% | 19.7 |
+| [RUA-R1](https://huggingface.co/RLinf/RUA-R1-Stage1 "RLinf/RUA-R1-Stage1") | Stage&nbsp;1 · 第&nbsp;65&nbsp;步 | 5 | 78.5% | 73.2% | 52.2 |
+| [**RUA-R1**](https://huggingface.co/RLinf/RUA-R1 "RLinf/RUA-R1") | Stage&nbsp;2 · 第&nbsp;200&nbsp;步 | 7 | **89.0%** | **83.8%** | **57.3** |
 
 > [LIBERO / LIBERO-PRO 评测预算](robots/rl/eval/README.zh-CN.md#评测预算) · 每回合模型最多回复 **100 次**，仿真器最多执行 **25,000 步**。
 
-[表 2](https://rua-r1.github.io/#results) 将八项成功率（%）和 ArkPaint 图像相似度（0–100）等权平均。LIBERO 评测域内表现，LIBERO-PRO 和 RoboUniverse 分别评测模型应对新扰动和新仿真器的能力。
+LIBERO 为域内评测（ID），LIBERO-PRO 为分布外评测（OOD）。完整结果见[论文表 2](https://rua-r1.github.io/#results)。
 
 <details>
 <summary>九项仿真评测结果（表 2）</summary>
 
-| 评测基准 | Qwen3.8-27B + RUA-Harness | Stage 1 | Stage 2 |
+三组模型使用相同的感知和控制接口。
+
+| 评测基准 | Qwen3.8-27B | Stage 1 | Stage 2 |
 | --- | ---: | ---: | ---: |
 | LIBERO (ID) | 13.0% | 78.5% | **89.0%** |
 | RoboTwin 2.0 | 26.1% | 47.0% | **60.2%** |
@@ -57,7 +68,9 @@ Stage 1 使用 5 个仿真器，Stage 2 扩展到 7 个，共覆盖 13,890 个�
 <details>
 <summary><a name="真机零样本迁移"></a>真机成功率与执行用时（图 9、图 10）</summary>
 
-图 9 比较了 4 个平台上 5 项任务的成功率，涵盖单臂和双臂 Franka FR3、双臂 ARX X5 和单臂 YAM。每个模型每项测试 10 次。图 10 比较 3 个平台上另外 3 项任务的平均用时，每个模型每项测试 3 次，全部成功。
+图 9 统计 5 项任务的成功率，每个模型每项任务测试 10 次。测试平台包括单臂和双臂 Franka FR3、双臂 ARX X5 和单臂 YAM。
+
+图 10 统计另外 3 项任务的平均用时，涉及 3 个平台。每个模型每项任务测试 3 次，均成功。
 
 | 模型 | 成功率（图 9） | 平均用时（图 10） |
 | --- | ---: | ---: |
@@ -71,11 +84,9 @@ Stage 1 使用 5 个仿真器，Stage 2 扩展到 7 个，共覆盖 13,890 个�
 
 [RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) 和 [RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) 都用 `reproduce/rua-r1` 分支。
 
-| 目标 | 操作指南 |
-| --- | --- |
-| 仿真评测 | [LIBERO 试跑](robots/rl/eval/README.zh-CN.md#快速开始 "在 LIBERO 上试跑 2 个回合") · [四项基准评测](robots/rl/eval/README.zh-CN.md#四项仿真评测 "4 项基准，共 1,469 个有效回合") |
-| 复现训练 | [训练至第 65 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md) · [续训至第 200 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2) |
-| 真机部署 | [Franka FR3](robots/rl/real_robot/real_franka/README.md) · [ARX X5](robots/rl/real_robot/real_arx/README.zh-CN.md) |
+- **评测**　[LIBERO 试跑（2 个回合）](robots/rl/eval/README.zh-CN.md#快速开始) · [四项基准](robots/rl/eval/README.zh-CN.md#四项仿真评测)
+- **训练**　[Stage 1](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md) · [从第 65 步续训](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2)
+- **真机部署**　[Franka FR3](robots/rl/real_robot/real_franka/README.md) · [ARX X5](robots/rl/real_robot/real_arx/README.zh-CN.md)
 
 <details>
 <summary>文档与引用</summary>
