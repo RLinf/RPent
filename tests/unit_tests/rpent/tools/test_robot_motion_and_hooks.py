@@ -1345,17 +1345,31 @@ def test_motion_layering_and_arm_spec_validation() -> None:
         ArmSpec(convergence="invalid")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="settle_rot_speed"):
         ArmSpec(dof_mode="3dof", convergence=ServoConvergence(settle_rot_speed=0.05))
-    for bad in (True, False):
+    for bad in (True, False, "0.01", b"0.01"):
         with pytest.raises(ValueError, match="position_tol_m"):
             ArmSpec(position_tol_m=bad)  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="rotation_tol_rad"):
             ArmSpec(rotation_tol_rad=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="settle_pos_speed"):
+            ServoConvergence(settle_pos_speed=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="settle_rot_speed"):
+            ServoConvergence(settle_rot_speed=bad)  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="stall_pos_progress"):
             ServoConvergence(stall_pos_progress=bad)  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="stall_rot_progress"):
             ServoConvergence(stall_rot_progress=bad)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="stall_pos_progress"):
         ServoConvergence(stall_pos_progress="bad")  # type: ignore[arg-type]
+    norm_conv = ServoConvergence(
+        settle_pos_speed=np.float32(0.01),
+        settle_rot_speed=np.float32(0.02),
+        stall_pos_progress=np.int64(0),
+        stall_rot_progress=np.float32(0.005),
+    )
+    assert type(norm_conv.settle_pos_speed) is float
+    assert type(norm_conv.settle_rot_speed) is float
+    assert type(norm_conv.stall_pos_progress) is float
+    assert type(norm_conv.stall_rot_progress) is float
 
 
 def test_arm_spec_convergence_across_single_bounded_and_multi_arm() -> None:
@@ -1448,6 +1462,31 @@ def test_arm_spec_convergence_across_single_bounded_and_multi_arm() -> None:
     assert seen["conv"] == b6_conv
     b6_mp.move_to_6dof(target_xyz=[0.3, 0.4, 0.5])
     assert seen["conv"].settle_rot_speed is None
+
+    # BoundedMotionDriver orientation-only move checks cancellation again after get_eef_pose().
+    cancel_state = {"after_pose": False, "dispatched": False}
+
+    class _CancelDuringPoseBounded(_Bounded6Dof):
+        def get_eef_pose(self, arm: str = "default"):
+            cancel_state["after_pose"] = True
+            return super().get_eef_pose(arm)
+
+        def execute_move_to(self, *args, **kwargs):
+            cancel_state["dispatched"] = True
+            return super().execute_move_to(*args, **kwargs)
+
+    def _cancel_after_pose() -> None:
+        if cancel_state["after_pose"]:
+            raise ToolCancelled("cancelled during pose read")
+
+    with pytest.raises(ToolCancelled, match="pose read"):
+        MotionToolProvider(
+            arm=_CancelDuringPoseBounded(
+                ArmSpec(dof_mode="6dof", max_steps_per_move=10), pos=(0.1, 0.2, 0.3)
+            ),
+            check_cancelled=_cancel_after_pose,
+        ).move_to_6dof(target_rpy=[0.0, 0.0, 0.2])
+    assert cancel_state["dispatched"] is False
 
     # Multi-arm 3-DoF: stall_steps=None disables stall and settle_pos_speed requires settling tick.
     def _delayed_jump(arm: _FakeDualArm, commands: Any) -> None:
@@ -1626,4 +1665,139 @@ def test_6dof_orientation_only_and_zero_step_gripper_when_done() -> None:
     assert (
         dual_out["reached"] is False
         and dual_out["status"] == dual_out["stop_reason"] == "episode_ended"
+    )
+
+    # Zero-step gripper returning steps=0 reports episode_ended if done, or gripper_not_actuated otherwise.
+    class _ZeroStepGripper:
+        def __init__(self, arm: _SyntheticRobot, *, end_episode: bool) -> None:
+            self._arm = arm
+            self._end_episode = end_episode
+
+        def set_gripper(
+            self, gripper: float, *, arm: str = "default", steps: int = 10
+        ) -> dict[str, Any]:
+            del gripper, arm, steps
+            if self._end_episode:
+                self._arm._done = True
+            return {"steps": 0}
+
+    zero_done_arm = _SyntheticRobot()
+    zero_done_out = (
+        MotionToolProvider(
+            arm=zero_done_arm,
+            gripper=_ZeroStepGripper(zero_done_arm, end_episode=True),
+        )
+        .move_to([0.0, 0.0, 0.2], gripper=0.0, max_steps=5)
+        .data
+    )
+    assert (
+        zero_done_out["reached"] is False
+        and zero_done_out["status"] == zero_done_out["stop_reason"] == "episode_ended"
+        and zero_done_out["steps"] == 0
+    )
+
+    zero_live_arm = _SyntheticRobot()
+    zero_live_out = (
+        MotionToolProvider(
+            arm=zero_live_arm,
+            gripper=_ZeroStepGripper(zero_live_arm, end_episode=False),
+        )
+        .move_to([0.0, 0.0, 0.2], gripper=0.0, max_steps=5)
+        .data
+    )
+    assert (
+        zero_live_out["reached"] is False
+        and zero_live_out["status"] == "not_reached"
+        and zero_live_out["stop_reason"] == "gripper_not_actuated"
+        and zero_live_out["steps"] == 0
+    )
+
+    # Zero-step gripper actuation enforces settle_pos_speed/settle_rot_speed even within tolerance.
+    class _JoltAtRestArm(_FakePoseArm):
+        def step_pose(
+            self,
+            delta_xyz: np.ndarray,
+            delta_rotvec: np.ndarray,
+            *,
+            arm: str = "default",
+            gripper: float | None = None,
+        ) -> None:
+            del delta_xyz, delta_rotvec, arm, gripper
+            self.pos = self.pos + np.array([0.004, 0.0, 0.0], dtype=np.float64)
+            self.rot = rpy_to_rotmat([0.0, 0.0, 0.04]) @ self.rot
+
+    jolt_single = _JoltAtRestArm(
+        ArmSpec(
+            dof_mode="3dof",
+            position_tol_m=0.01,
+            max_steps_per_move=10,
+            convergence=ServoConvergence(settle_pos_speed=0.002),
+        ),
+        pos=(0.0, 0.0, 0.0),
+    )
+    jolt_single_out = (
+        MotionToolProvider(arm=jolt_single)
+        .move_to([0.0, 0.0, 0.0], gripper=0.0, max_steps=10)
+        .data
+    )
+    assert (
+        jolt_single_out["reached"] is False
+        and jolt_single_out["stop_reason"] == "gripper_drift"
+        and jolt_single_out["distance_m"] < 0.01
+    )
+
+    jolt_rot_arm = _JoltAtRestArm(
+        ArmSpec(
+            dof_mode="6dof",
+            position_tol_m=0.05,
+            rotation_tol_rad=0.1,
+            max_steps_per_move=10,
+            convergence=ServoConvergence(settle_rot_speed=0.02),
+        ),
+        pos=(0.0, 0.0, 0.0),
+    )
+    jolt_rot_out = (
+        MotionToolProvider(arm=jolt_rot_arm)
+        .move_to_6dof(
+            target_xyz=[0.0, 0.0, 0.0],
+            target_rpy=[0.0, 0.0, 0.0],
+            gripper=0.0,
+            max_steps=10,
+        )
+        .data
+    )
+    assert (
+        jolt_rot_out["reached"] is False
+        and jolt_rot_out["stop_reason"] == "gripper_drift"
+        and jolt_rot_out["rotation_error_rad"] < 0.1
+    )
+
+    def _jolt_dual(arm: _FakeDualArm, commands: Any) -> None:
+        del commands
+        arm.pos["left"] = arm.pos["left"] + np.array(
+            [0.004, 0.0, 0.0], dtype=np.float64
+        )
+
+    jolt_dual = _FakeDualArm(
+        ArmSpec(
+            arms=("left", "right"),
+            dof_mode="3dof",
+            position_tol_m=0.01,
+            max_steps_per_move=10,
+            convergence=ServoConvergence(settle_pos_speed=0.002),
+        ),
+        step_fn=_jolt_dual,
+    )
+    jolt_dual_out = (
+        MotionToolProvider(arm=jolt_dual)
+        .move_to_multi(
+            [{"arm": "left", "target_xyz": [0.0, 0.0, 0.0], "gripper": 0.0}],
+            max_steps=10,
+        )
+        .data
+    )
+    assert (
+        jolt_dual_out["reached"] is False
+        and jolt_dual_out["stop_reason"] == "gripper_drift"
+        and jolt_dual_out["arms"]["left"]["distance_m"] < 0.01
     )

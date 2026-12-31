@@ -1488,7 +1488,7 @@ def test_perception_mask_id_guards_early_step_check_and_no_leak(tmp_path) -> Non
         PerceptionToolProvider,
         measure_selection,
     )
-    from rpent.tools.robot import RobotSnapshot
+    from rpent.tools.robot import DiskSnapshotStore, RobotSnapshot
 
     mask = np.ones((8, 8), dtype=bool)
     store = InMemoryObservationStore(cameras=("head", "wrist"))
@@ -1542,21 +1542,62 @@ def test_perception_mask_id_guards_early_step_check_and_no_leak(tmp_path) -> Non
     ).data
     assert unknown["status"] == "error" and "Unknown mask_id" in unknown["error"]
 
-    # Non-MaskStore provider leaves mask_id=None and errors cleanly on mask_id queries.
+    # Non-MaskStore provider omits mask_id from tool schemas/docstrings, leaves mask_id=None, and errors on direct calls.
     obs0 = store.get_observation(camera="head", step=0)
     plain = SimpleNamespace(get_observation=lambda **_: obs0)
-    plain_seg = (
-        PerceptionToolProvider(
-            plain, segmenter=_fake_segmenter(mask), render_overlay=False
-        )
-        .segment(camera="head", step=0, prompt="cup")
-        .data
+    plain_provider = PerceptionToolProvider(
+        plain, segmenter=_fake_segmenter(mask), render_overlay=False
     )
+    plain_tools = {t.name: t for t in plain_provider.tools()}
+    bp_schema = plain_tools["back_project"].spec.input_schema
+    sel_defs = bp_schema.get("$defs", {})
+    sel_schema = (
+        next(iter(sel_defs.values()))
+        if sel_defs
+        else bp_schema["properties"]["selection"]
+    )
+    assert "mask_id" not in sel_schema["properties"]
+    assert "image_shape" in sel_schema.get("required", ())
+    assert "mask_id" not in plain_tools["back_project"].spec.description
+    assert "mask_id" not in plain_tools["segment"].spec.description
+    plain_tk = Toolkit(memory=None, include_common_tools=False)
+    plain_tk.mount(plain_provider)
+    try:
+        assert plain_tk.execute_tool(
+            "back_project",
+            {"camera": "head", "step": 0, "selection": {"mask_id": mid0}},
+        ).is_error
+        ok_bp = plain_tk.execute_tool(
+            "back_project",
+            {
+                "camera": "head",
+                "step": 0,
+                "selection": {"image_shape": [8, 8], "points_rc": [[1, 1]]},
+            },
+        )
+        assert not ok_bp.is_error and ok_bp.data["status"] == "sampled"
+    finally:
+        plain_tk.close()
+    plain_seg = plain_provider.segment(camera="head", step=0, prompt="cup").data
     assert plain_seg["found"] is True and plain_seg["mask_id"] is None
     plain_bp = back_project(
         camera="head", step=0, selection={"mask_id": mid0}, observations=plain
     ).data
     assert plain_bp["status"] == "error" and "not supported" in plain_bp["error"]
+
+    # Monotonic mask_ids across reset() prevent stale cross-episode collisions in both stores.
+    for store_obj in (
+        InMemoryObservationStore(cameras=("head",)),
+        DiskSnapshotStore(EnvState(tmp_path / "reset_mono"), cameras=("head",)),
+    ):
+        store_obj.record(RobotSnapshot(step=0, proprio={}, frames={"head": obs0}))
+        first_id = store_obj.register_mask(step=0, camera="head", mask=mask)
+        store_obj.reset()
+        store_obj.record(RobotSnapshot(step=0, proprio={}, frames={"head": obs0}))
+        second_id = store_obj.register_mask(step=0, camera="head", mask=mask)
+        assert second_id != first_id
+        assert store_obj.get_mask(first_id) is None
+        assert store_obj.get_mask(second_id) is not None
 
     # Invalid ImageSelection combinations fail pre-handler; direct helper guards hold.
     tk = Toolkit(memory=None, include_common_tools=False)

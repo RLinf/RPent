@@ -122,6 +122,79 @@ Index = Annotated[int, Field(strict=True, ge=0)]
 Size = Annotated[int, Field(strict=True, gt=0)]
 
 
+def _validate_pixel_box_and_height(
+    *,
+    image_shape: list[int] | None,
+    points_rc: list[list[int]] | None,
+    box_rc: list[int] | None,
+    height_m: list[float | None] | None,
+    require_image_shape: bool,
+) -> None:
+    if require_image_shape:
+        if image_shape is None:
+            raise ValueError("image_shape is required with points_rc or box_rc.")
+        h, w = image_shape
+        for i, (r, c) in enumerate(points_rc or ()):
+            if r >= h or c >= w:
+                raise ValueError(
+                    f"Pixel [{r}, {c}] at index {i} exceeds image_shape [{h}, {w}]. "
+                    f"Choose rows 0..{h - 1} and columns 0..{w - 1} on the same "
+                    "image used to declare image_shape."
+                )
+        if box_rc:
+            r0, c0, r1, c1 = box_rc
+            if not (r0 < r1 <= h and c0 < c1 <= w):
+                raise ValueError(
+                    f"box_rc={box_rc} is invalid for image_shape [{h}, {w}]. "
+                    f"Use 0 <= top < bottom <= {h} and 0 <= left < right <= {w}. "
+                    "Select the visible box on the same image used to declare image_shape."
+                )
+    if height_m is not None:
+        low, high = height_m
+        if low is not None and high is not None and low > high:
+            raise ValueError(
+                "height_m is [low, high] in metres and requires low <= high."
+            )
+
+
+class _PixelOrBoxSelection(BaseModel):
+    """Native or resized full-frame pixels or a half-open box."""
+
+    model_config = ConfigDict(extra="forbid")
+    image_shape: Annotated[
+        list[Size],
+        Field(
+            min_length=2,
+            max_length=2,
+            description="Height and width of the image used to select points_rc or box_rc.",
+        ),
+    ]
+    points_rc: (
+        Annotated[
+            list[Annotated[list[Index], Field(min_length=2, max_length=2)]],
+            Field(min_length=1, max_length=16),
+        ]
+        | None
+    ) = None
+    box_rc: Annotated[list[Index], Field(min_length=4, max_length=4)] | None = None
+    height_m: (
+        Annotated[list[FiniteFloat | None], Field(min_length=2, max_length=2)] | None
+    ) = None
+
+    @model_validator(mode="after")
+    def check_extent(self) -> _PixelOrBoxSelection:
+        if (self.points_rc is None) == (self.box_rc is None):
+            raise ValueError("Supply either points_rc or box_rc, not both.")
+        _validate_pixel_box_and_height(
+            image_shape=self.image_shape,
+            points_rc=self.points_rc,
+            box_rc=self.box_rc,
+            height_m=self.height_m,
+            require_image_shape=True,
+        )
+        return self
+
+
 class ImageSelection(BaseModel):
     """Native or resized full-frame pixels, a half-open box, or a stored ``mask_id``."""
 
@@ -169,31 +242,13 @@ class ImageSelection(BaseModel):
         )
         if selected_kinds != 1:
             raise ValueError("Supply exactly one of points_rc, box_rc, or mask_id.")
-        if self.mask_id is None:
-            if self.image_shape is None:
-                raise ValueError("image_shape is required with points_rc or box_rc.")
-            h, w = self.image_shape
-            for i, (r, c) in enumerate(self.points_rc or ()):
-                if r >= h or c >= w:
-                    raise ValueError(
-                        f"Pixel [{r}, {c}] at index {i} exceeds image_shape [{h}, {w}]. "
-                        f"Choose rows 0..{h - 1} and columns 0..{w - 1} on the same "
-                        "image used to declare image_shape."
-                    )
-            if self.box_rc:
-                r0, c0, r1, c1 = self.box_rc
-                if not (r0 < r1 <= h and c0 < c1 <= w):
-                    raise ValueError(
-                        f"box_rc={self.box_rc} is invalid for image_shape [{h}, {w}]. "
-                        f"Use 0 <= top < bottom <= {h} and 0 <= left < right <= {w}. "
-                        "Select the visible box on the same image used to declare image_shape."
-                    )
-        if self.height_m is not None:
-            low, high = self.height_m
-            if low is not None and high is not None and low > high:
-                raise ValueError(
-                    "height_m is [low, high] in metres and requires low <= high."
-                )
+        _validate_pixel_box_and_height(
+            image_shape=self.image_shape,
+            points_rc=self.points_rc,
+            box_rc=self.box_rc,
+            height_m=self.height_m,
+            require_image_shape=self.mask_id is None,
+        )
         return self
 
     def native(
@@ -510,6 +565,45 @@ def _render_mask_overlay(rgb: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return overlay
 
 
+_SEGMENT_DESCRIPTION_WITHOUT_MASKS = (
+    "Get a candidate mask overlay, detection score and optional world median "
+    "from a recorded camera frame.\n\n"
+    "Supply text, one positive point [row,col], or both. With both, the top "
+    "text mask must cover the point. Give the shape of the image where the "
+    "point was selected. Text alone can omit image_shape. Confirm the intended "
+    "object before using a candidate's coordinates."
+)
+
+
+def _make_back_project_without_masks(observations: ObservationProvider) -> Tool:
+    @tool(name="back_project", readonly=True)
+    def _back_project(
+        camera: Annotated[str, Field(min_length=1, max_length=128)],
+        selection: _PixelOrBoxSelection,
+        step: Annotated[int, Field(ge=-1)] = -1,
+    ) -> ToolResult:
+        """Read metric surface coordinates at known pixels without model inference.
+
+        Set image_shape to the full-frame image's [height,width]. Supply either
+        points_rc (up to 16 row,col pairs in order) or a half-open box_rc
+        [top,left,bottom,right]. Coordinates lie inside the declared image. The
+        exclusive bottom and right may equal its height and width. For any
+        selection, height_m [low,high] filters the world coordinate along the
+        unit up axis in metres from the frame origin. A filtered or invalid point
+        keeps its slot as null. Returned pixel indices and image_shape refer to
+        the native image. The result describes sampled surfaces. Confirm the
+        intended object in the current images before using its coordinates.
+        """
+        return back_project(
+            camera=camera,
+            selection=selection.model_dump(exclude_none=True),
+            step=step,
+            observations=observations,
+        )
+
+    return _back_project
+
+
 class PerceptionToolProvider(BaseToolProvider):
     """Unified RGB-D perception provider exposing ``back_project`` and optional ``segment``.
 
@@ -539,13 +633,21 @@ class PerceptionToolProvider(BaseToolProvider):
         """Return ``back_project``, plus ``segment`` when a segmenter is provided."""
         from functools import partial
 
-        items: list[Tool] = [
+        supports_masks = isinstance(self._observations, MaskStore)
+        back_project_tool = (
             back_project.with_handler(
                 partial(back_project, observations=self._observations)
             )
-        ]
+            if supports_masks
+            else _make_back_project_without_masks(self._observations)
+        )
+        items: list[Tool] = [back_project_tool]
         if self._segmenter is not None:
-            items.append(self.segment)
+            items.append(
+                self.segment
+                if supports_masks
+                else self.segment.wrap(description=_SEGMENT_DESCRIPTION_WITHOUT_MASKS)
+            )
         return tuple(items)
 
     def readonly_batch_scope(

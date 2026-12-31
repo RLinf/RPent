@@ -493,6 +493,7 @@ class MotionToolProvider(BaseToolProvider):
             if target_xyz is None:
                 cur_pos, _ = self._arm.get_eef_pose(arm_name)
                 resolved_xyz = validate_xyz(cur_pos)
+                self._check_cancelled()
             else:
                 resolved_xyz = target_xyz
             raw = dict(
@@ -512,6 +513,12 @@ class MotionToolProvider(BaseToolProvider):
             raw.setdefault("action_contract", MOTION_ACTION_CONTRACT)
             return raw
 
+        convergence = self._resolved_convergence(
+            use_rotation=target_rotmat is not None or target_yaw is not None
+        )
+        # Cache last measured rotation so step-0 gripper settling checks avoid extra RPCs.
+        last_rot: list[np.ndarray | None] = [None]
+
         if target_rotmat is not None:
             if not isinstance(self._arm, PoseArmDriver):
                 raise TypeError(
@@ -526,6 +533,7 @@ class MotionToolProvider(BaseToolProvider):
                     raise RuntimeError(
                         f"6-DoF arm {arm_name!r} returned rotation=None from get_eef_pose()"
                     )
+                last_rot[0] = rot
                 return np.asarray(pos, dtype=np.float64), np.asarray(
                     rot, dtype=np.float64
                 )
@@ -543,7 +551,7 @@ class MotionToolProvider(BaseToolProvider):
                 pos_tol=spec.position_tol_m,
                 rot_tol=spec.rotation_tol_rad,
                 is_done=pose_driver.is_done,
-                convergence=self._resolved_convergence(use_rotation=True),
+                convergence=convergence,
             )
         elif target_yaw is not None:
             assert target_xyz is not None
@@ -553,7 +561,9 @@ class MotionToolProvider(BaseToolProvider):
                     "but does not implement PoseArmDriver.step_pose()"
                 )
             pose_driver = self._arm
-            if isinstance(target_yaw, (bool, np.bool_)):
+            if isinstance(target_yaw, (bool, np.bool_)) or not isinstance(
+                target_yaw, (int, float, np.number)
+            ):
                 raise ValueError(
                     f"target_yaw must be a finite number, got {target_yaw!r}"
                 )
@@ -562,8 +572,6 @@ class MotionToolProvider(BaseToolProvider):
                 raise ValueError(
                     f"target_yaw must be a finite number, got {target_yaw!r}"
                 )
-            # Cache rotation from _read_pos so each servo iteration makes one get_eef_pose call.
-            last_rot: list[np.ndarray | None] = [None]
 
             def _read_pos() -> np.ndarray:
                 pos, rot = pose_driver.get_eef_pose(arm_name)
@@ -596,7 +604,7 @@ class MotionToolProvider(BaseToolProvider):
                 pos_tol=spec.position_tol_m,
                 yaw_tol=spec.rotation_tol_rad,
                 is_done=pose_driver.is_done,
-                convergence=self._resolved_convergence(use_rotation=True),
+                convergence=convergence,
             )
         else:
             assert target_xyz is not None
@@ -616,7 +624,7 @@ class MotionToolProvider(BaseToolProvider):
                 max_steps=bounded_steps,
                 pos_tol=spec.position_tol_m,
                 is_done=self._arm.is_done,
-                convergence=self._resolved_convergence(use_rotation=False),
+                convergence=convergence,
             )
 
         steps_used = servo.steps_used
@@ -634,11 +642,14 @@ class MotionToolProvider(BaseToolProvider):
                 status = stop_reason = "episode_ended"
                 reached = False
             else:
-                effective_target_xyz = (
-                    np.asarray(final_xyz, dtype=np.float64)
-                    if target_xyz is None
-                    else target_xyz
+                prev_pos = np.asarray(final_xyz, dtype=np.float64)
+                prev_rot = (
+                    normalize_rotmat(last_rot[0])
+                    if target_rotmat is not None and last_rot[0] is not None
+                    else None
                 )
+                prev_yaw_err = yaw_error_rad
+                effective_target_xyz = prev_pos if target_xyz is None else target_xyz
                 extra_steps = self._actuate_gripper_at_rest(
                     arm_name=arm_name, gripper=gripper, max_steps=bounded_steps
                 )
@@ -649,6 +660,7 @@ class MotionToolProvider(BaseToolProvider):
                     final_xyz = pos_arr.tolist()
                     distance_m = float(np.linalg.norm(effective_target_xyz - pos_arr))
                     orient_ok = True
+                    cur_rot: np.ndarray | None = None
                     if target_rotmat is not None:
                         if raw_rot is None:
                             raise RuntimeError(
@@ -674,7 +686,41 @@ class MotionToolProvider(BaseToolProvider):
                                     float(target_yaw) - cur_yaw
                                 )
                                 orient_ok = abs(yaw_error_rad) < spec.rotation_tol_rad
-                    reached = distance_m < spec.position_tol_m and orient_ok
+                    pos_settled = (
+                        convergence.settle_pos_speed is None
+                        or (float(np.linalg.norm(pos_arr - prev_pos)) / extra_steps)
+                        < convergence.settle_pos_speed
+                    )
+                    rot_settled = True
+                    if convergence.settle_rot_speed is not None:
+                        if (
+                            target_rotmat is not None
+                            and prev_rot is not None
+                            and cur_rot is not None
+                        ):
+                            rot_delta = float(
+                                np.linalg.norm(rotmat_to_rotvec(cur_rot @ prev_rot.T))
+                            )
+                            rot_settled = (
+                                rot_delta / extra_steps
+                            ) < convergence.settle_rot_speed
+                        elif (
+                            target_yaw is not None
+                            and prev_yaw_err is not None
+                            and yaw_error_rad is not None
+                        ):
+                            yaw_delta = abs(
+                                wrap_angle_rad(yaw_error_rad - prev_yaw_err)
+                            )
+                            rot_settled = (
+                                yaw_delta / extra_steps
+                            ) < convergence.settle_rot_speed
+                    reached = (
+                        distance_m < spec.position_tol_m
+                        and orient_ok
+                        and pos_settled
+                        and rot_settled
+                    )
                     if not reached:
                         if target_yaw is not None and yaw_error_rad is None:
                             status = stop_reason = "degenerate_orientation"
@@ -687,6 +733,13 @@ class MotionToolProvider(BaseToolProvider):
                                 if steps_used >= bounded_steps
                                 else "gripper_drift"
                             )
+                else:
+                    reached = False
+                    if self._arm.is_done():
+                        status = stop_reason = "episode_ended"
+                    else:
+                        status = "not_reached"
+                        stop_reason = "gripper_not_actuated"
 
         payload: dict[str, Any] = {
             "status": status,
@@ -860,6 +913,10 @@ class MotionToolProvider(BaseToolProvider):
             if self._arm.is_done():
                 status = stop_reason = "episode_ended"
             elif bounded_steps > 0:
+                pre_gripper_poses = {
+                    arm_name: (pos.copy(), cur_rot)
+                    for arm_name, (pos, _, _, cur_rot) in arm_errors.items()
+                }
                 self._check_cancelled()
                 coordinated.step_arms(
                     {
@@ -891,8 +948,25 @@ class MotionToolProvider(BaseToolProvider):
                             np.linalg.norm(rotmat_to_rotvec(goal_rot @ cur_rot.T))
                         )
                     arm_errors[arm_name] = (pos, dist, rot_err, cur_rot)
-                    if dist >= spec.position_tol_m or (
-                        goal_rot is not None and rot_err >= spec.rotation_tol_rad
+                    prev_pos, prev_rot = pre_gripper_poses[arm_name]
+                    pos_settled = (
+                        convergence.settle_pos_speed is None
+                        or float(np.linalg.norm(pos - prev_pos))
+                        < convergence.settle_pos_speed
+                    )
+                    rot_settled = (
+                        convergence.settle_rot_speed is None
+                        or goal_rot is None
+                        or prev_rot is None
+                        or cur_rot is None
+                        or float(np.linalg.norm(rotmat_to_rotvec(cur_rot @ prev_rot.T)))
+                        < convergence.settle_rot_speed
+                    )
+                    if (
+                        dist >= spec.position_tol_m
+                        or (goal_rot is not None and rot_err >= spec.rotation_tol_rad)
+                        or not pos_settled
+                        or not rot_settled
                     ):
                         still_reached = False
                 if not still_reached:

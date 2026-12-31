@@ -46,7 +46,9 @@ __all__ = [
 
 def positive_finite(value: float, name: str) -> float:
     """Validate that a numeric tolerance or threshold is finite and positive."""
-    if isinstance(value, (bool, np.bool_)):
+    if isinstance(value, (bool, np.bool_)) or not isinstance(
+        value, (int, float, np.number)
+    ):
         raise ValueError(f"{name} must be finite and greater than zero, got {value!r}")
     number = float(value)
     if not np.isfinite(number) or number <= 0.0:
@@ -78,33 +80,37 @@ class ServoConvergence:
 
     def __post_init__(self) -> None:
         if self.settle_pos_speed is not None:
-            positive_finite(self.settle_pos_speed, "settle_pos_speed")
+            object.__setattr__(
+                self,
+                "settle_pos_speed",
+                positive_finite(self.settle_pos_speed, "settle_pos_speed"),
+            )
         if self.settle_rot_speed is not None:
-            positive_finite(self.settle_rot_speed, "settle_rot_speed")
+            object.__setattr__(
+                self,
+                "settle_rot_speed",
+                positive_finite(self.settle_rot_speed, "settle_rot_speed"),
+            )
         if self.stall_steps is not None and (
             type(self.stall_steps) is not int or self.stall_steps < 1
         ):
             raise ValueError(
                 f"stall_steps must be a positive integer, got {self.stall_steps!r}"
             )
-        for name, value in (
-            ("stall_pos_progress", self.stall_pos_progress),
-            ("stall_rot_progress", self.stall_rot_progress),
-        ):
-            if isinstance(value, (bool, np.bool_)):
+        for name in ("stall_pos_progress", "stall_rot_progress"):
+            value = getattr(self, name)
+            if isinstance(value, (bool, np.bool_)) or not isinstance(
+                value, (int, float, np.number)
+            ):
                 raise ValueError(
                     f"{name} must be finite and non-negative, got {value!r}"
                 )
-            try:
-                number = float(value)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    f"{name} must be finite and non-negative, got {value!r}"
-                ) from exc
-            if not np.isfinite(number) or number < 0:
+            number = float(value)
+            if not np.isfinite(number) or number < 0.0:
                 raise ValueError(
                     f"{name} must be finite and non-negative, got {value!r}"
                 )
+            object.__setattr__(self, name, number)
 
 
 @dataclass(frozen=True)
