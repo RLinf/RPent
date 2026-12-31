@@ -57,11 +57,7 @@ class BaseAMClient:
 
 
 class BaseVLAClient(BaseAMClient):
-    """Preserve the VLA RPC contract for existing model clients.
-
-    Defaults to ``is_stateless = False`` (fail-closed) so stateful VLA
-    backends are never misclassified as safe to retry after a failed call.
-    """
+    """Preserve the VLA RPC contract for existing model clients."""
 
     PREDICT_METHOD = "vla.predict"
     MODEL_META_METHOD = "vla.get_model_meta"
@@ -104,23 +100,11 @@ class BaseWAMClient(BaseAMClient):
 
     @property
     def uses_sessions(self) -> bool:
-        """Return whether this WAM worker keeps per-session state across calls."""
-        if "uses_sessions" not in self.model_meta:
-            raise ValueError(
-                "WAM model_meta is missing required boolean 'uses_sessions', "
-                f"got keys {sorted(self.model_meta, key=repr)!r}"
-            )
-        raw = self.model_meta["uses_sessions"]
-        if not isinstance(raw, bool):
-            raise ValueError(
-                f"WAM model_meta['uses_sessions'] must be a bool, got {raw!r}"
-            )
+        if not isinstance(raw := self.model_meta.get("uses_sessions"), bool):
+            raise ValueError(f"uses_sessions must be a bool, got {raw!r}")
         return raw
 
-    @property
-    def is_stateless(self) -> bool:
-        """Return whether a 0-step predict() failure leaves worker state untouched."""
-        return not self.uses_sessions
+    is_stateless = property(lambda self: not self.uses_sessions)
 
     def validate_contract(self, expected: AMControlSpec) -> None:
         """Require the platform's native control contract in cached metadata."""

@@ -317,30 +317,6 @@ def test_code_policy_prompts_use_robo_namespace_and_respect_vla_flags() -> None:
     assert "robo.finish" in wam_rules
 
 
-def _is_action_model_provider_class(cls: ast.ClassDef) -> bool:
-    for base in cls.bases:
-        base_name = (
-            base.id
-            if isinstance(base, ast.Name)
-            else base.attr
-            if isinstance(base, ast.Attribute)
-            else None
-        )
-        if base_name is not None and base_name.endswith("ActionModelProvider"):
-            return True
-    return False
-
-
-def _is_super_init_call(node: ast.Call) -> bool:
-    return (
-        isinstance(node.func, ast.Attribute)
-        and node.func.attr == "__init__"
-        and isinstance(node.func.value, ast.Call)
-        and isinstance(node.func.value.func, ast.Name)
-        and node.func.value.func.id == "super"
-    )
-
-
 def _declared_robot_tools(robot_name: str) -> set[str]:
     """Collect tool names declared in ``robots/<robot_name>/`` and its declared robot imports via AST."""
     if sys.version_info >= (3, 11):
@@ -364,16 +340,6 @@ def _declared_robot_tools(robot_name: str) -> set[str]:
             if "prompts" in py_file.parts or py_file.name == "prompt_bundle.py":
                 continue
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-            action_model_super_inits = {
-                sub
-                for cls in ast.walk(tree)
-                if isinstance(cls, ast.ClassDef)
-                and _is_action_model_provider_class(cls)
-                for item in cls.body
-                if isinstance(item, ast.FunctionDef) and item.name == "__init__"
-                for sub in ast.walk(item)
-                if isinstance(sub, ast.Call) and _is_super_init_call(sub)
-            }
             for node in ast.walk(tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     for dec in node.decorator_list:
@@ -422,42 +388,6 @@ def _declared_robot_tools(robot_name: str) -> set[str]:
                         and isinstance(node.args[0].value, str)
                     ):
                         names.add(node.args[0].value)
-                elif isinstance(node, ast.Call) and (
-                    (
-                        isinstance(node.func, ast.Name)
-                        and node.func.id.endswith("ActionModelProvider")
-                    )
-                    or node in action_model_super_inits
-                ):
-                    tool_name = next(
-                        (
-                            kw.value.value
-                            for kw in node.keywords
-                            if kw.arg == "tool_name"
-                            and isinstance(kw.value, ast.Constant)
-                            and isinstance(kw.value.value, str)
-                        ),
-                        None,
-                    )
-                    if tool_name is not None:
-                        names.add(tool_name)
-                elif (
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id == "_DualFrankaVlaSkillSpec"
-                ):
-                    spec_name = next(
-                        (
-                            kw.value.value
-                            for kw in node.keywords
-                            if kw.arg == "name"
-                            and isinstance(kw.value, ast.Constant)
-                            and isinstance(kw.value.value, str)
-                        ),
-                        None,
-                    )
-                    if spec_name is not None:
-                        names.add(spec_name)
     return names
 
 

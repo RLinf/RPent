@@ -16,25 +16,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from typing import Annotated, Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.media import recorded_image
-from rpent.tools.robot.action_model import (
-    ActionModelProvider,
-    ActionModelRunResult,
-)
-from rpent.tools.robot.capabilities import (
-    ActionModelDriver,
-    ChunkOutcome,
-    EpisodeState,
-)
+from rpent.tools.robot import action_model as am
 
 
 def coerce_vec3(value: Sequence[float], *, name: str) -> np.ndarray:
@@ -45,6 +36,12 @@ def coerce_vec3(value: Sequence[float], *, name: str) -> np.ndarray:
     if not np.isfinite(array).all():
         raise ValueError(f"{name} must contain only finite values")
     return array
+
+
+def _non_empty(value: str) -> str:
+    if not value.strip():
+        raise ValueError("prompt must be non-empty")
+    return value
 
 
 def resolve_gripper_open(
@@ -75,74 +72,6 @@ class _GripperArgs(BaseModel):
         return self
 
 
-class _VlaGraspArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    prompt: str
-
-    @field_validator("prompt")
-    @classmethod
-    def _validate_prompt(cls, value: str) -> str:
-        """Reject empty or whitespace-only grasp prompts."""
-        if not value.strip():
-            raise ValueError("prompt must be non-empty")
-        return value
-
-
-class FrankaActionModelDriver:
-    """ActionModelDriver adapter over a remote single-arm Franka environment."""
-
-    def __init__(self, env: Any) -> None:
-        self.env = env
-        self._next_obs: dict[str, Any] | None = None
-        self._last_chunk: dict[str, Any] | None = None
-        self._terminated = False
-        self._truncated = False
-
-    @property
-    def last_chunk(self) -> dict[str, Any] | None:
-        """Return the raw result dict from the most recent chunk step."""
-        return self._last_chunk
-
-    def reset_rollout(self) -> None:
-        """Clear cached observation, chunk result, and termination flags."""
-        self._next_obs = None
-        self._last_chunk = None
-        self._terminated = False
-        self._truncated = False
-
-    def get_policy_observation(self) -> dict[str, Any]:
-        """Return cached next observation if available, else fetch from env."""
-        if self._next_obs is not None:
-            obs = dict(self._next_obs)
-            self._next_obs = None
-            return obs
-        return dict(self.env.get_observation())
-
-    def execute_action_chunk(self, actions: Sequence[Any] | np.ndarray) -> ChunkOutcome:
-        """Execute one predicted action chunk on the Franka environment."""
-        result = self.env.chunk_step(actions)
-        self._last_chunk = result
-        self._terminated = bool(result.get("terminated", False))
-        self._truncated = bool(result.get("truncated", False))
-        # Reuse the obs chunk_step already returned instead of re-fetching it.
-        next_obs = result.get("observation")
-        self._next_obs = dict(next_obs) if isinstance(next_obs, dict) else None
-        steps_executed = len(actions) if hasattr(actions, "__len__") else 1
-        return ChunkOutcome(
-            steps_executed=steps_executed,
-            terminated=self._terminated,
-            truncated=self._truncated,
-        )
-
-    def episode_state(self) -> EpisodeState:
-        """Return the current termination and truncation flags."""
-        return EpisodeState(
-            terminated=self._terminated,
-            truncated=self._truncated,
-        )
-
-
 class FrankaPrimitives:
     """Safe agent-facing operations over a remote Franka environment."""
 
@@ -158,10 +87,8 @@ class FrankaPrimitives:
         self.model = model
         self.task_description = task_description
         self._check_cancelled = check_cancelled
-        self._vla_driver = FrankaActionModelDriver(env)
 
     def reset(self) -> dict[str, Any]:
-        self._vla_driver.reset_rollout()
         return self.env.reset()
 
     @tool
@@ -216,49 +143,50 @@ class FrankaPrimitives:
         """Close the gripper and wait for feedback."""
         return self.set_gripper(open=False)
 
-    def make_vla_grasp_provider(self) -> ActionModelProvider:
-        """Build the ActionModelProvider exposing the bounded ``vla_grasp`` tool."""
-        if self.model is None:
+    @tool(requires_action_model=True, preserve_result=False)
+    def vla_grasp(
+        self,
+        prompt: Annotated[str, AfterValidator(_non_empty)],
+        max_chunks: Annotated[
+            int, Field(strict=True, ge=1, le=20, json_schema_extra={"default": 4})
+        ] = 4,
+    ) -> ToolResult:
+        """Run bounded real-world VLA action chunks for a local grasp attempt.
+
+        Args:
+            max_chunks: Maximum number of action-model chunks to predict and execute (default 4, max 20).
+        """
+        if self.model is None or not _non_empty(prompt):
             raise RuntimeError("vla_grasp requires --am-endpoint")
-        driver = self._vla_driver
+        if type(max_chunks) is not int or not 1 <= max_chunks <= 20:
+            raise ValueError("max_chunks must be between 1 and 20")
+        obs_q, last, done = [], [], [False, False]
 
-        def _prepare_input(
-            drv: ActionModelDriver, params: Mapping[str, Any]
-        ) -> dict[str, Any]:
-            obs = dict(drv.get_policy_observation())
-            obs["task_descriptions"] = params["prompt"] or self.task_description
-            return obs
+        def _execute(actions: Sequence[Any] | np.ndarray) -> am.ChunkOutcome:
+            last[:] = [r := self.env.chunk_step(actions)]
+            done[:] = bool(r.get("terminated")), bool(r.get("truncated"))
+            obs_q[:] = [dict(o)] if isinstance(o := r.get("observation"), dict) else []
+            return am.ChunkOutcome(len(actions), *done)
 
-        def _format_result(result: ActionModelRunResult) -> dict[str, Any]:
-            return {
+        res = am.run_action_model(
+            prepare_input=lambda: {
+                **(obs_q.pop(0) if obs_q else self.env.get_observation()),
+                "task_descriptions": prompt or self.task_description,
+            },
+            predict=self.model.predict,
+            execute_actions=_execute,
+            max_chunks=max_chunks,
+            episode_state=lambda: am.EpisodeState(*done),
+            check_cancelled=self._check_cancelled,
+            predict_is_stateless=am.resolve_predict_is_stateless(self.model),
+        )
+        return ToolResult(
+            data={
                 "ok": True,
-                "chunks_executed": result.chunks_executed,
-                "last_chunk": driver.last_chunk,
+                "chunks_executed": res.chunks_executed,
+                "last_chunk": last[-1] if last else None,
                 "robot_state": self.env.get_robot_state(),
             }
-
-        @contextmanager
-        def _call_scope(params: Mapping[str, Any]) -> Iterator[None]:
-            prompt = params.get("prompt")
-            if not isinstance(prompt, str) or not prompt.strip():
-                raise ValueError("prompt must be non-empty")
-            driver.reset_rollout()
-            yield
-
-        return ActionModelProvider(
-            driver=driver,
-            model=self.model,
-            tool_name="vla_grasp",
-            namespace="franka.vla",
-            description="Run bounded real-world VLA action chunks for a local grasp attempt.",
-            check_cancelled=self._check_cancelled,
-            max_chunks_default=4,
-            max_chunks_cap=20,
-            extra_args=_VlaGraspArgs,
-            prepare_input=_prepare_input,
-            call_scope=_call_scope,
-            format_result=_format_result,
-            preserve_result=False,
         )
 
 

@@ -17,28 +17,22 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
-from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import BeforeValidator, Field
 
 from robots.franka.tools import FrankaPrimitives, coerce_vec3
 from rpent.session import EnvState, StepRecord
-from rpent.tools import Tool, ToolResult, tool
+from rpent.tools import ToolResult, tool
 from rpent.tools.media import recorded_image
 from rpent.tools.robot.action_model import (
-    ActionModelProvider,
-    ActionModelRunResult,
-    step_actions_with_cancel,
-)
-from rpent.tools.robot.capabilities import (
-    ActionModelClient,
-    ActionModelDriver,
     ChunkOutcome,
     EpisodeState,
+    resolve_predict_is_stateless,
+    run_action_model,
+    step_actions_with_cancel,
 )
 
 
@@ -71,462 +65,16 @@ def _agent_observation_policy(meta: dict[str, Any] | None) -> dict[str, list[str
     }
 
 
-_VLA_PROMPT_DESCRIPTION = (
-    "Planner-facing segment intent. This is recorded in the tool result; "
-    "the current live clean-desk checkpoint still receives its fixed training "
-    "instruction during policy inference."
-)
-
-
-class _DualFrankaVlaArgs(BaseModel):
-    prompt: str = Field(description=_VLA_PROMPT_DESCRIPTION)
-
-
-@dataclass(frozen=True)
-class _DualFrankaVlaSkillSpec:
-    name: str
-    boundary: Literal["grasp", "handoff", "place"]
-    description: str
-
-
-_VLA_BOUNDARIES = frozenset({"grasp", "handoff", "place"})
-_VLA_SKILL_SPECS: tuple[_DualFrankaVlaSkillSpec, ...] = (
-    _DualFrankaVlaSkillSpec(
-        name="vla_right_grasp",
-        boundary="grasp",
-        description=(
-            "Run the learned right-grasp VLA segment. The active task prompt "
-            "decides which object is currently allowed; this tool only defines "
-            "the capability boundary: right gripper closes and the right TCP lifts."
-        ),
+_MaxChunks = Annotated[
+    int,
+    Field(
+        strict=True,
+        ge=1,
+        le=20,
+        json_schema_extra={"default": 20},
+        description="Maximum number of action-model chunks to predict and execute (default 20, max 20).",
     ),
-    _DualFrankaVlaSkillSpec(
-        name="vla_handoff",
-        boundary="handoff",
-        description=(
-            "Run the learned bimanual handoff VLA segment. The capability boundary "
-            "is right-gripper release followed by the configured settle delay; "
-            "do not rule-base pre-position either arm for it."
-        ),
-    ),
-    _DualFrankaVlaSkillSpec(
-        name="vla_left_place",
-        boundary="place",
-        description=(
-            "Run the learned left-placement VLA segment. The active task decides "
-            "the destination; this tool only defines the capability boundary: "
-            "left gripper opens and the left TCP lifts."
-        ),
-    ),
-)
-_VLA_SKILL_SPECS_BY_NAME: dict[str, _DualFrankaVlaSkillSpec] = {
-    spec.name: spec for spec in _VLA_SKILL_SPECS
-}
-
-
-class DualFrankaActionModelDriver:
-    """``ActionModelDriver`` for dual-Franka OpenPI VLA skills with semantic stops."""
-
-    def __init__(
-        self,
-        *,
-        env: Any,
-        skill_name: str,
-        boundary: str,
-        vla_instruction: str,
-        check_cancelled: Callable[[], None],
-    ) -> None:
-        if boundary not in _VLA_BOUNDARIES:
-            raise ValueError(f"unknown VLA skill boundary: {boundary}")
-        self.env = env
-        self.skill_name = skill_name
-        self.boundary = boundary
-        self.vla_instruction = vla_instruction
-        self._check_cancelled = check_cancelled
-        self._run_initialized = False
-        self._requested_prompt = ""
-        self._effective_prompt = vla_instruction
-        self._start_state: dict[str, Any] = {}
-        self._last_state: dict[str, Any] = {}
-        self._previous_left_open = False
-        self._previous_right_open = False
-        self._event_z: float | None = None
-        self._event_time: float | None = None
-        self._steps_after_event = 0
-        self._event_step: int | None = None
-        self._total_steps = 0
-        self._boundary_reached = False
-        self._terminated = False
-        self._truncated = False
-        self._action_count = 0
-        self._action_min: np.ndarray | None = None
-        self._action_max: np.ndarray | None = None
-        self._action_sum: np.ndarray | None = None
-        self._first_action: list[float] | None = None
-        self._first_policy_state: list[float] | None = None
-        self._first_policy_state_shape: list[int] | None = None
-        self._started_at = 0.0
-
-    @property
-    def run_initialized(self) -> bool:
-        """Whether per-rollout tracking state is initialized for the active call."""
-        return self._run_initialized
-
-    def begin_run(self, *, requested_prompt: str) -> None:
-        """Validate the planner prompt and initialize per-rollout tracking."""
-        cleaned = str(requested_prompt).strip()
-        if not cleaned:
-            raise ValueError("prompt must be non-empty")
-        state = self.env.get_robot_state()
-        self._requested_prompt = cleaned
-        # Task configuration owns policy conditioning; retain planner intent in logs.
-        self._effective_prompt = self.vla_instruction
-        self._start_state = state
-        self._last_state = state
-        self._previous_left_open = bool(state["left_arm"]["gripper_open"])
-        self._previous_right_open = bool(state["right_arm"]["gripper_open"])
-        self._event_z = None
-        self._event_time = None
-        self._steps_after_event = 0
-        self._event_step = None
-        self._total_steps = 0
-        self._boundary_reached = False
-        self._terminated = False
-        self._truncated = False
-        self._action_count = 0
-        self._action_min = None
-        self._action_max = None
-        self._action_sum = None
-        self._first_action = None
-        self._first_policy_state = None
-        self._first_policy_state_shape = None
-        self._started_at = time.perf_counter()
-        self._run_initialized = True
-
-    def end_run(self) -> None:
-        """Mark the active rollout finished so the next call re-initializes state."""
-        self._run_initialized = False
-
-    def episode_state(self) -> EpisodeState:
-        """Return termination and truncation flags observed across executed steps."""
-        return EpisodeState(
-            terminated=self._terminated,
-            truncated=self._truncated,
-        )
-
-    def get_policy_observation(self) -> dict[str, Any]:
-        """Return a fresh observation dict, capturing chunk-0 state summary."""
-        observation = dict(self.env.get_observation())
-        if self._first_policy_state is None:
-            obs_states = np.asarray(observation.get("states"), dtype=np.float32)
-            self._first_policy_state_shape = list(obs_states.shape)
-            self._first_policy_state = (
-                np.round(obs_states.reshape(-1)[:20], 5).astype(float).tolist()
-            )
-        return observation
-
-    def decode_actions(self, prediction: Any) -> np.ndarray:
-        """Validate OpenPI ``[chunk, 20]`` finite float32 action chunks."""
-        actions = np.asarray(prediction, dtype=np.float32)
-        if actions.ndim != 2 or actions.shape[1] != 20:
-            raise RuntimeError(
-                f"{self.skill_name} expected [chunk, 20] actions, got {actions.shape}"
-            )
-        if not np.isfinite(actions).all():
-            raise RuntimeError(f"{self.skill_name} received non-finite VLA actions")
-        return actions
-
-    def execute_action_chunk(self, actions: Sequence[Any] | np.ndarray) -> ChunkOutcome:
-        """Execute one validated action chunk step-by-step with semantic stopping."""
-        actions_arr = np.asarray(actions, dtype=np.float32)
-        if actions_arr.ndim == 2 and actions_arr.shape[0] > 0:
-            if self._first_action is None:
-                self._first_action = np.round(actions_arr[0], 5).astype(float).tolist()
-            if self._action_count == 0:
-                self._action_min = actions_arr.min(axis=0)
-                self._action_max = actions_arr.max(axis=0)
-                self._action_sum = actions_arr.sum(axis=0)
-            else:
-                assert self._action_min is not None
-                assert self._action_max is not None
-                assert self._action_sum is not None
-                self._action_min = np.minimum(self._action_min, actions_arr.min(axis=0))
-                self._action_max = np.maximum(self._action_max, actions_arr.max(axis=0))
-                self._action_sum = self._action_sum + actions_arr.sum(axis=0)
-            self._action_count += int(actions_arr.shape[0])
-
-        def _step_one(action: np.ndarray) -> dict[str, Any]:
-            result = self.env.chunk_step(action[None, :])
-            self._terminated = self._terminated or bool(result.get("terminated"))
-            self._truncated = self._truncated or bool(result.get("truncated"))
-            return result
-
-        def _stop_when(_chunk_step: int, _result: dict[str, Any]) -> str | None:
-            self._total_steps += 1
-            state = self.env.get_robot_state()
-            self._last_state = state
-            left = state["left_arm"]
-            right = state["right_arm"]
-            left_open = bool(left["gripper_open"])
-            right_open = bool(right["gripper_open"])
-
-            reached = False
-            if self.boundary == "grasp":
-                if (
-                    self._event_z is None
-                    and self._previous_right_open
-                    and not right_open
-                ):
-                    self._event_z = float(right["tcp_pose"][2])
-                    self._event_step = self._total_steps
-                    self._steps_after_event = 0
-                elif self._event_z is not None:
-                    self._steps_after_event += 1
-                    reached = (
-                        not right_open
-                        and self._steps_after_event >= 2
-                        and float(right["tcp_pose"][2]) - self._event_z >= 0.15
-                    )
-            elif self.boundary == "handoff":
-                if (
-                    self._event_time is None
-                    and not self._previous_right_open
-                    and right_open
-                ):
-                    self._event_time = time.monotonic()
-                    self._event_step = self._total_steps
-                    self._steps_after_event = 0
-                elif self._event_time is not None:
-                    self._steps_after_event += 1
-                    reached = (
-                        right_open
-                        and self._steps_after_event >= 2
-                        and time.monotonic() - self._event_time >= 1.5
-                    )
-            elif self.boundary == "place":
-                if self._event_z is None and not self._previous_left_open and left_open:
-                    self._event_z = float(left["tcp_pose"][2])
-                    self._event_step = self._total_steps
-                    self._steps_after_event = 0
-                elif self._event_z is not None:
-                    self._steps_after_event += 1
-                    reached = (
-                        left_open
-                        and self._steps_after_event >= 2
-                        and float(left["tcp_pose"][2]) - self._event_z >= 0.10
-                    )
-
-            self._previous_left_open = left_open
-            self._previous_right_open = right_open
-            if reached:
-                self._boundary_reached = True
-                return f"{self.boundary}_boundary_reached"
-            return None
-
-        return step_actions_with_cancel(
-            actions_arr,
-            _step_one,
-            check_cancelled=self._check_cancelled,
-            episode_state=self.episode_state,
-            stop_when=_stop_when,
-        )
-
-    def format_result(self, result: ActionModelRunResult) -> dict[str, Any]:
-        """Build the dual-Franka VLA skill payload from rollout outcome."""
-        state = self._last_state
-        stop_rule: dict[str, Any] = {
-            "phase": self.boundary,
-            "skill_name": self.skill_name,
-            "step_count": result.steps_executed,
-            "event_step": self._event_step,
-            "success_claim": False,
-        }
-        if self.boundary == "grasp":
-            stop_rule.update(
-                {
-                    "condition": "right_gripper_closed_then_lifted",
-                    "right_close_step": self._event_step,
-                    "right_close_z": self._event_z,
-                    "right_current_z": float(state["right_arm"]["tcp_pose"][2]),
-                    "lift_m": (
-                        float(state["right_arm"]["tcp_pose"][2]) - self._event_z
-                        if self._event_z is not None
-                        else None
-                    ),
-                    "threshold_m": 0.15,
-                }
-            )
-        elif self.boundary == "handoff":
-            stop_rule.update(
-                {
-                    "condition": "right_gripper_opened_then_delay",
-                    "right_open_step": self._event_step,
-                    "elapsed_after_open_s": (
-                        time.monotonic() - self._event_time
-                        if self._event_time is not None
-                        else None
-                    ),
-                    "delay_s": 1.5,
-                    "right_current_open": bool(state["right_arm"]["gripper_open"]),
-                }
-            )
-        elif self.boundary == "place":
-            stop_rule.update(
-                {
-                    "condition": "left_gripper_opened_then_lifted",
-                    "left_open_step": self._event_step,
-                    "left_open_z": self._event_z,
-                    "left_current_z": float(state["left_arm"]["tcp_pose"][2]),
-                    "lift_m": (
-                        float(state["left_arm"]["tcp_pose"][2]) - self._event_z
-                        if self._event_z is not None
-                        else None
-                    ),
-                    "threshold_m": 0.10,
-                }
-            )
-
-        action_summary: dict[str, Any] = {
-            "count": self._action_count,
-            "shape": [self._action_count, 20],
-            "finite": True,
-        }
-        if (
-            self._action_count
-            and self._action_min is not None
-            and self._action_max is not None
-            and self._action_sum is not None
-        ):
-            action_summary.update(
-                {
-                    "min": np.round(self._action_min, 5).astype(float).tolist(),
-                    "max": np.round(self._action_max, 5).astype(float).tolist(),
-                    "mean": np.round(self._action_sum / self._action_count, 5)
-                    .astype(float)
-                    .tolist(),
-                    "first_action": self._first_action,
-                    "first_policy_state_shape": self._first_policy_state_shape,
-                    "first_policy_state": self._first_policy_state,
-                }
-            )
-
-        return {
-            "ok": self._boundary_reached
-            and not (result.terminated or result.truncated),
-            "skill_name": self.skill_name,
-            "boundary": self.boundary,
-            "requested_prompt": self._requested_prompt,
-            "effective_policy_prompt": self._effective_prompt,
-            "prompt_overridden": self._requested_prompt != self._effective_prompt,
-            "boundary_reached": self._boundary_reached,
-            "chunks_executed": result.chunks_executed,
-            "steps_executed": result.steps_executed,
-            "terminated": result.terminated,
-            "truncated": result.truncated,
-            "stop_rule": stop_rule,
-            "action_summary": action_summary,
-            "elapsed_s": time.perf_counter() - self._started_at,
-            "vla_start_robot_state": self._start_state,
-            "robot_state": state,
-        }
-
-
-def _prepare_vla_input(
-    driver: ActionModelDriver, params: Mapping[str, Any]
-) -> dict[str, Any]:
-    if not isinstance(driver, DualFrankaActionModelDriver):
-        raise TypeError(
-            f"expected DualFrankaActionModelDriver, got {type(driver).__name__}"
-        )
-    requested_prompt = str(params.get("prompt", "")).strip()
-    if not requested_prompt:
-        raise ValueError("prompt must be non-empty")
-    if not driver.run_initialized:
-        driver.begin_run(requested_prompt=requested_prompt)
-    observation = driver.get_policy_observation()
-    observation["task_descriptions"] = driver.vla_instruction
-    return observation
-
-
-def build_vla_provider(
-    *,
-    spec: _DualFrankaVlaSkillSpec,
-    env: Any,
-    model: ActionModelClient,
-    vla_instruction: str,
-    check_cancelled: Callable[[], None],
-) -> tuple[ActionModelProvider, DualFrankaActionModelDriver]:
-    """Build an ``ActionModelProvider`` and its paired driver for one VLA skill."""
-    driver = DualFrankaActionModelDriver(
-        env=env,
-        skill_name=spec.name,
-        boundary=spec.boundary,
-        vla_instruction=vla_instruction,
-        check_cancelled=check_cancelled,
-    )
-
-    @contextmanager
-    def _call_scope(params: Mapping[str, Any]) -> Iterator[None]:
-        driver.begin_run(requested_prompt=params.get("prompt", ""))
-        try:
-            yield
-        finally:
-            driver.end_run()
-
-    provider = ActionModelProvider(
-        driver=driver,
-        model=model,
-        tool_name=spec.name,
-        check_cancelled=check_cancelled,
-        namespace=f"dual_franka.{spec.name}",
-        description=spec.description,
-        max_chunks_default=20,
-        max_chunks_cap=20,
-        extra_args=_DualFrankaVlaArgs,
-        prepare_input=_prepare_vla_input,
-        decode_actions=driver.decode_actions,
-        call_scope=_call_scope,
-        format_result=driver.format_result,
-        preserve_result=False,
-    )
-    return provider, driver
-
-
-class _StubActionModelDriver:
-    def get_policy_observation(self) -> dict[str, Any]:
-        raise NotImplementedError
-
-    def execute_action_chunk(self, actions: Sequence[Any] | np.ndarray) -> ChunkOutcome:
-        raise NotImplementedError
-
-    def episode_state(self) -> EpisodeState:
-        raise NotImplementedError
-
-
-class _StubActionModelClient:
-    def predict(self, observation: Any) -> Any:
-        raise NotImplementedError
-
-
-def declared_vla_tools() -> tuple[Tool, ...]:
-    """Return static ``ActionModelProvider`` tool declarations for all VLA skills."""
-    stub_driver = _StubActionModelDriver()
-    stub_model = _StubActionModelClient()
-    return tuple(
-        ActionModelProvider(
-            driver=stub_driver,
-            model=stub_model,
-            tool_name=spec.name,
-            namespace=f"dual_franka.{spec.name}",
-            description=spec.description,
-            max_chunks_default=20,
-            max_chunks_cap=20,
-            extra_args=_DualFrankaVlaArgs,
-            prepare_input=_prepare_vla_input,
-            preserve_result=False,
-        ).tools()[0]
-        for spec in _VLA_SKILL_SPECS
-    )
+]
 
 
 class DualFrankaPrimitives(FrankaPrimitives):
@@ -689,32 +237,236 @@ class DualFrankaPrimitives(FrankaPrimitives):
         requested_prompt = str(prompt).strip()
         if not requested_prompt:
             raise ValueError("prompt must be non-empty")
-        if not 1 <= int(max_chunks) <= 20:
+        # Task configuration owns policy conditioning; retain planner intent in logs.
+        effective_prompt = self._vla_instruction
+        if type(max_chunks) is not int or not 1 <= max_chunks <= 20:
             raise ValueError("max_chunks must be between 1 and 20")
-        spec = _VLA_SKILL_SPECS_BY_NAME.get(skill_name)
-        if spec is None or spec.boundary != boundary:
-            raise ValueError(f"unknown VLA skill: {skill_name!r} ({boundary!r})")
+        if boundary not in {"grasp", "handoff", "place"}:
+            raise ValueError(f"unknown VLA skill boundary: {boundary}")
 
-        provider, _driver = build_vla_provider(
-            spec=spec,
-            env=self.env,
-            model=self.model,
-            vla_instruction=self._vla_instruction,
+        state = start_state = self.env.get_robot_state()
+        prev_l = bool(state["left_arm"]["gripper_open"])
+        prev_r = bool(state["right_arm"]["gripper_open"])
+        event_z: float | None = None
+        event_time: float | None = None
+        steps_after_event = steps_executed = action_count = 0
+        event_step: int | None = None
+        boundary_reached = terminated = truncated = False
+        action_min: np.ndarray | None = None
+        action_max: np.ndarray | None = None
+        action_sum: np.ndarray | None = None
+        first_action: list[float] | None = None
+        first_policy_state: list[float] | None = None
+        first_policy_state_shape: list[int] | None = None
+        started_at = time.perf_counter()
+
+        def _prepare() -> dict[str, Any]:
+            nonlocal first_policy_state, first_policy_state_shape
+            obs = dict(self.env.get_observation())
+            if first_policy_state is None:
+                st = np.asarray(obs.get("states"), dtype=np.float32)
+                first_policy_state_shape = list(st.shape)
+                first_policy_state = (
+                    np.round(st.reshape(-1)[:20], 5).astype(float).tolist()
+                )
+            obs["task_descriptions"] = effective_prompt
+            return obs
+
+        def _decode(prediction: Any) -> np.ndarray:
+            arr = np.asarray(prediction, dtype=np.float32)
+            if arr.ndim != 2 or arr.shape[1] != 20:
+                raise RuntimeError(
+                    f"{skill_name} expected [chunk, 20] actions, got {arr.shape}"
+                )
+            if not np.isfinite(arr).all():
+                raise RuntimeError(f"{skill_name} received non-finite VLA actions")
+            return arr
+
+        def _ep() -> EpisodeState:
+            return EpisodeState(terminated, truncated)
+
+        def _step_one(action: np.ndarray) -> dict[str, Any]:
+            nonlocal terminated, truncated
+            res = self.env.chunk_step(action[None, :])
+            terminated = terminated or bool(res.get("terminated"))
+            truncated = truncated or bool(res.get("truncated"))
+            return res
+
+        def _stop_when(_n: int, _res: dict[str, Any]) -> str | None:
+            nonlocal state, prev_l, prev_r, event_z, event_time, event_step
+            nonlocal steps_executed, steps_after_event, boundary_reached
+            steps_executed += 1
+            state = self.env.get_robot_state()
+            left, right = state["left_arm"], state["right_arm"]
+            lo, ro = bool(left["gripper_open"]), bool(right["gripper_open"])
+            reached = False
+            if boundary == "grasp":
+                if event_z is None and prev_r and not ro:
+                    event_z, event_step, steps_after_event = (
+                        float(right["tcp_pose"][2]),
+                        steps_executed,
+                        0,
+                    )
+                elif event_z is not None:
+                    steps_after_event += 1
+                    reached = (
+                        not ro
+                        and steps_after_event >= 2
+                        and float(right["tcp_pose"][2]) - event_z >= 0.15
+                    )
+            elif boundary == "handoff":
+                if event_time is None and not prev_r and ro:
+                    event_time, event_step, steps_after_event = (
+                        time.monotonic(),
+                        steps_executed,
+                        0,
+                    )
+                elif event_time is not None:
+                    steps_after_event += 1
+                    reached = (
+                        ro
+                        and steps_after_event >= 2
+                        and time.monotonic() - event_time >= 1.5
+                    )
+            elif event_z is None and not prev_l and lo:
+                event_z, event_step, steps_after_event = (
+                    float(left["tcp_pose"][2]),
+                    steps_executed,
+                    0,
+                )
+            elif event_z is not None:
+                steps_after_event += 1
+                reached = (
+                    lo
+                    and steps_after_event >= 2
+                    and float(left["tcp_pose"][2]) - event_z >= 0.10
+                )
+            prev_l, prev_r = lo, ro
+            if reached:
+                boundary_reached = True
+                return f"{boundary}_boundary_reached"
+            return None
+
+        def _execute(actions: np.ndarray) -> ChunkOutcome:
+            nonlocal first_action, action_min, action_max, action_sum, action_count
+            if first_action is None:
+                first_action = np.round(actions[0], 5).astype(float).tolist()
+            if action_count == 0:
+                action_min, action_max, action_sum = (
+                    actions.min(0),
+                    actions.max(0),
+                    actions.sum(0),
+                )
+            else:
+                action_min = np.minimum(action_min, actions.min(0))
+                action_max = np.maximum(action_max, actions.max(0))
+                action_sum = action_sum + actions.sum(0)
+            action_count += int(actions.shape[0])
+            return step_actions_with_cancel(
+                actions,
+                _step_one,
+                check_cancelled=self._check_cancelled,
+                episode_state=_ep,
+                stop_when=_stop_when,
+            )
+
+        run_res = run_action_model(
+            prepare_input=_prepare,
+            predict=self.model.predict,
+            decode_actions=_decode,
+            execute_actions=_execute,
+            max_chunks=max_chunks,
+            episode_state=_ep,
             check_cancelled=self._check_cancelled,
+            predict_is_stateless=resolve_predict_is_stateless(self.model),
         )
-        vla_tool = provider.tools()[0]
-        validated = vla_tool.spec.validate(
-            {"prompt": requested_prompt, "max_chunks": max_chunks}
-        )
-        result = vla_tool(**validated)
-        return result.data
+        chunks_executed = run_res.chunks_executed
+        terminated, truncated = run_res.terminated, run_res.truncated
 
-    def vla_right_grasp(
-        self,
-        prompt: str,
-        max_chunks: int = 20,
-    ) -> ToolResult:
-        """Run the learned right-grasp VLA segment. The active task prompt decides which object is currently allowed; this tool only defines the capability boundary: right gripper closes and the right TCP lifts."""
+        stop_rule: dict[str, Any] = {
+            "phase": boundary,
+            "skill_name": skill_name,
+            "step_count": steps_executed,
+            "event_step": event_step,
+            "success_claim": False,
+        }
+        if boundary == "grasp":
+            z = float(state["right_arm"]["tcp_pose"][2])
+            stop_rule.update(
+                condition="right_gripper_closed_then_lifted",
+                right_close_step=event_step,
+                right_close_z=event_z,
+                right_current_z=z,
+                lift_m=z - event_z if event_z is not None else None,
+                threshold_m=0.15,
+            )
+        elif boundary == "handoff":
+            stop_rule.update(
+                condition="right_gripper_opened_then_delay",
+                right_open_step=event_step,
+                elapsed_after_open_s=time.monotonic() - event_time
+                if event_time is not None
+                else None,
+                delay_s=1.5,
+                right_current_open=bool(state["right_arm"]["gripper_open"]),
+            )
+        else:
+            z = float(state["left_arm"]["tcp_pose"][2])
+            stop_rule.update(
+                condition="left_gripper_opened_then_lifted",
+                left_open_step=event_step,
+                left_open_z=event_z,
+                left_current_z=z,
+                lift_m=z - event_z if event_z is not None else None,
+                threshold_m=0.10,
+            )
+
+        action_summary: dict[str, Any] = {
+            "count": action_count,
+            "shape": [action_count, 20],
+            "finite": True,
+        }
+        if (
+            action_count
+            and action_min is not None
+            and action_max is not None
+            and action_sum is not None
+        ):
+            action_summary.update(
+                min=np.round(action_min, 5).astype(float).tolist(),
+                max=np.round(action_max, 5).astype(float).tolist(),
+                mean=np.round(action_sum / action_count, 5).astype(float).tolist(),
+                first_action=first_action,
+                first_policy_state_shape=first_policy_state_shape,
+                first_policy_state=first_policy_state,
+            )
+
+        return {
+            "ok": boundary_reached and not (terminated or truncated),
+            "skill_name": skill_name,
+            "boundary": boundary,
+            "requested_prompt": requested_prompt,
+            "effective_policy_prompt": effective_prompt,
+            "prompt_overridden": requested_prompt != effective_prompt,
+            "boundary_reached": boundary_reached,
+            "chunks_executed": chunks_executed,
+            "steps_executed": steps_executed,
+            "terminated": terminated,
+            "truncated": truncated,
+            "stop_rule": stop_rule,
+            "action_summary": action_summary,
+            "elapsed_s": time.perf_counter() - started_at,
+            "vla_start_robot_state": start_state,
+            "robot_state": state,
+        }
+
+    @tool(requires_action_model=True, preserve_result=False)
+    def vla_right_grasp(self, prompt: str, max_chunks: _MaxChunks = 20) -> ToolResult:
+        """Run the learned right-grasp VLA segment. The active task prompt decides which object is currently allowed; this tool only defines the capability boundary: right gripper closes and the right TCP lifts.
+
+        Args:
+            prompt: Planner-facing segment intent. This is recorded in the tool result; the current live clean-desk checkpoint still receives its fixed training instruction during policy inference.
+        """
         data = self._run_named_vla_skill(
             skill_name="vla_right_grasp",
             boundary="grasp",
@@ -723,12 +475,13 @@ class DualFrankaPrimitives(FrankaPrimitives):
         )
         return ToolResult(data=data)
 
-    def vla_handoff(
-        self,
-        prompt: str,
-        max_chunks: int = 20,
-    ) -> ToolResult:
-        """Run the learned bimanual handoff VLA segment. The capability boundary is right-gripper release followed by the configured settle delay; do not rule-base pre-position either arm for it."""
+    @tool(requires_action_model=True, preserve_result=False)
+    def vla_handoff(self, prompt: str, max_chunks: _MaxChunks = 20) -> ToolResult:
+        """Run the learned bimanual handoff VLA segment. The capability boundary is right-gripper release followed by the configured settle delay; do not rule-base pre-position either arm for it.
+
+        Args:
+            prompt: Planner-facing segment intent. This is recorded in the tool result; the current live clean-desk checkpoint still receives its fixed training instruction during policy inference.
+        """
         data = self._run_named_vla_skill(
             skill_name="vla_handoff",
             boundary="handoff",
@@ -737,12 +490,13 @@ class DualFrankaPrimitives(FrankaPrimitives):
         )
         return ToolResult(data=data)
 
-    def vla_left_place(
-        self,
-        prompt: str,
-        max_chunks: int = 20,
-    ) -> ToolResult:
-        """Run the learned left-placement VLA segment. The active task decides the destination; this tool only defines the capability boundary: left gripper opens and the left TCP lifts."""
+    @tool(requires_action_model=True, preserve_result=False)
+    def vla_left_place(self, prompt: str, max_chunks: _MaxChunks = 20) -> ToolResult:
+        """Run the learned left-placement VLA segment. The active task decides the destination; this tool only defines the capability boundary: left gripper opens and the left TCP lifts.
+
+        Args:
+            prompt: Planner-facing segment intent. This is recorded in the tool result; the current live clean-desk checkpoint still receives its fixed training instruction during policy inference.
+        """
         data = self._run_named_vla_skill(
             skill_name="vla_left_place",
             boundary="place",

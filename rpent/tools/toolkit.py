@@ -642,9 +642,7 @@ class Toolkit:
             native = tool(**kwargs)
         except (ToolRefusedError, ToolPreExecutionError) as exc:
             handler_started = False
-            err_data: dict[str, Any] = {"error": str(exc)}
-            if exc.code is not None:
-                err_data["code"] = exc.code
+            err_data = {"error": str(exc), **({"code": exc.code} if exc.code else {})}
             native = ToolResult(data=err_data)
         except TypeError as exc:
             native = ToolResult(

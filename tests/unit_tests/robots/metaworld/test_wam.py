@@ -25,8 +25,7 @@ from components.sim.metaworld.control import METAWORLD_CONTROL
 from components.sim.metaworld.wam_client import MetaWorldWAMClient
 from robots.metaworld.adapter import build_metaworld_toolkit
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.tools.robot import (
-    ActionModelDriver,
+from rpent.tools.robot.action_model import (
     ChunkOutcome,
     EpisodeState,
 )
@@ -106,9 +105,8 @@ def observation() -> dict[str, Any]:
     }
 
 
-def test_adapter_conforms_to_action_model_driver_and_episode_state():
+def test_adapter_episode_state_and_is_done():
     adapter, _, _, _ = adapter_harness()
-    assert isinstance(adapter, ActionModelDriver)
     assert adapter.episode_state() == EpisodeState(terminated=False, truncated=False)
     assert adapter.is_done() is False
 

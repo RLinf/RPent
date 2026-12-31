@@ -33,10 +33,7 @@ from components.tools.flywheel.flywheel import select_vla_segments
 from components.tools.flywheel.reader import iter_trajectories, read_array
 from robots.robotwin import toolkit
 from robots.robotwin.env_client import RoboTwinEnvClient
-from robots.robotwin.primitives import (
-    RoboTwinPrimitives,
-    build_action_model_provider,
-)
+from robots.robotwin.primitives import RoboTwinPrimitives
 from robots.robotwin.robot_spec import env_runtime_contract
 from robots.robotwin.toolkit import _capture_robotwin_call
 from rpent.dashboard.events import NullDashboardEventSink
@@ -45,6 +42,7 @@ from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.tools import Tool, Toolkit, ToolResult
 from rpent.tools.direct_action import direct_action_tool
+from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils import templates
 from rpent.utils.rpc import RpcError
@@ -70,6 +68,7 @@ PRIMITIVE_METHODS = {
     "stop_recording",
     "status",
     "finish",
+    "lingbot_act",
     "move_to",
     "rotate_wrist",
     "set_gripper",
@@ -117,6 +116,12 @@ class FakeRoboTwinPrimitives:
     @staticmethod
     def _operation(name: str, **kwargs: Any) -> dict[str, Any]:
         return ToolResult(data={"operation": name, "arguments": kwargs})
+
+    def lingbot_act(self, **kwargs: Any) -> dict[str, Any]:
+        return self._operation("lingbot_act", **kwargs)
+
+    def wam_act(self, **kwargs: Any) -> ToolResult:
+        return self._operation("wam_act", **kwargs)
 
     def move_to(self, **kwargs: Any) -> dict[str, Any]:
         return self._operation("move_to", **kwargs)
@@ -573,7 +578,9 @@ def test_policy_capture_exports_only_executed_actions_with_their_inputs(
         )
         toolkit.get_env_state = lambda **kw: ToolResult(data={})
         name = "lingbot_act" if policy == "vla" else "wam_act"
-        toolkit.mount(build_action_model_provider(primitives))
+        toolkit.mount(
+            ActionModelProvider(f"robotwin.{policy}", getattr(primitives, name))
+        )
         toolkit.add_tool(
             direct_action_tool(env.action_specs, primitives.execute_action)
         )
@@ -686,9 +693,8 @@ def test_wam_executes_selected_control_and_refreshes_observation(action_type, di
     )
     primitive.reset()
     model.reset.assert_called_once()
-    (wam_act,) = build_action_model_provider(primitive).tools()
-    assert wam_act(prompt="subtask").data["executed_steps"] == 3
-    assert wam_act().data["executed_steps"] == 3
+    assert primitive.wam_act(prompt="subtask").data["executed_steps"] == 3
+    assert primitive.wam_act().data["executed_steps"] == 3
     calls = model.predict.call_args_list
     assert all("qpos_history" not in call.args[0] for call in calls)
     assert [call.args[0]["task_language"] for call in calls] == [
@@ -941,7 +947,7 @@ def test_lingbot_act_provider_schema_slicing_and_prompt_isolation(tmp_path):
         memory=MemoryManager(tmp_path / "memory"),
     )
     tk.get_env_state = lambda **kw: ToolResult(data={"result": kw["result"]})
-    tk.mount(build_action_model_provider(primitives))
+    tk.mount(ActionModelProvider("robotwin.lingbot", primitives.lingbot_act))
 
     decl = tk.get_tool("lingbot_act")
     assert decl is not None
@@ -1001,7 +1007,7 @@ def test_wam_act_provider_schema_limits(tmp_path):
         dashboard_events=NullDashboardEventSink(),
         memory=MemoryManager(tmp_path / "memory"),
     )
-    tk.mount(build_action_model_provider(primitives))
+    tk.mount(ActionModelProvider("robotwin.wam", primitives.wam_act))
 
     decl = tk.get_tool("wam_act")
     assert decl is not None
@@ -1042,7 +1048,7 @@ def test_lingbot_act_inference_failure_records_empty_prediction(
             memory=MemoryManager(tmp_path / "memory"),
         )
         tk.get_env_state = lambda **kw: ToolResult(data={"result": kw["result"]})
-        tk.mount(build_action_model_provider(primitives))
+        tk.mount(ActionModelProvider("robotwin.lingbot", primitives.lingbot_act))
         tool_id = state.register_tool_call(
             planner_id=None, name="lingbot_act", arguments=Payload("json", {})
         )

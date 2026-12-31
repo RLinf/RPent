@@ -81,10 +81,14 @@ class RecordingToolkit(Toolkit):
         )
         self.primitives.set_obs(self.env.last_obs)
         self.primitives.start_recording()
-        for definition in iter_tools(self.primitives):
-            self.add_tool(definition)
-        for provider in self.primitives.action_model_providers():
-            self.mount(provider)
+        from rpent.tools.robot.action_model import ActionModelProvider
+
+        prim_tools = list(iter_tools(self.primitives))
+        for definition in prim_tools:
+            if not definition.requires_action_model:
+                self.add_tool(definition)
+        am_tools = [d for d in prim_tools if d.requires_action_model]
+        self.mount(ActionModelProvider("libero.vla", *am_tools))
         with self.state.record_step(state=self.env.raw_obs()):
             pass
 

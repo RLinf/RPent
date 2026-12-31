@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 
 from rpent.code_policy.toolkit import CodePolicyTools
@@ -399,63 +399,3 @@ def test_parallel_batchable_declaration_validation_and_wrap() -> None:
     assert tk.initial_observation() is None
     assert tk.episode_status() is None
     tk.close()
-
-
-def test_tool_spec_from_args_schema_contract(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """ToolSpec.from_args_schema derives schema and preserves validation semantics."""
-    import rpent.tools.base as base_mod
-
-    real_validator_for = base_mod._validator_for
-    calls: list[dict[str, Any]] = []
-
-    def tracking_validator(schema: Mapping[str, Any]):
-        calls.append(dict(schema))
-        return real_validator_for(schema)
-
-    monkeypatch.setattr(base_mod, "_validator_for", tracking_validator)
-
-    class _MinPropsArgs(BaseModel):
-        model_config = ConfigDict(json_schema_extra={"minProperties": 1})
-        x: int | None = None
-
-    min_props_spec = ToolSpec.from_args_schema(
-        name="min_props",
-        description="Requires at least one property.",
-        args_schema=_MinPropsArgs,
-        readonly=True,
-    )
-    assert min_props_spec.validate({"x": 1}) == {"x": 1}
-    with pytest.raises(ToolValidationError):
-        min_props_spec.validate({})
-    assert len(calls) >= 1
-
-    calls.clear()
-
-    class _FieldExtraArgs(BaseModel):
-        scale: Annotated[float, Field(gt=0, json_schema_extra={"default": 0.05})] = 0.05
-
-    field_extra_spec = ToolSpec.from_args_schema(
-        name="field_extra",
-        description="Uses field-level json_schema_extra.",
-        args_schema=_FieldExtraArgs,
-        preserve_result=True,
-        requires_action_model=True,
-    )
-    assert field_extra_spec.validate({}) == {"scale": 0.05}
-    assert field_extra_spec.validate({"scale": 0.2}) == {"scale": 0.2}
-    with pytest.raises(ToolValidationError):
-        field_extra_spec.validate({"scale": "bad"})
-    assert calls == []
-    assert field_extra_spec.preserve_result is True
-    assert field_extra_spec.requires_action_model is True
-
-    bad: Any
-    for bad in (dict, None):
-        with pytest.raises(TypeError, match="BaseModel"):
-            ToolSpec.from_args_schema(
-                name="bad",
-                description="Invalid schema.",
-                args_schema=bad,
-            )

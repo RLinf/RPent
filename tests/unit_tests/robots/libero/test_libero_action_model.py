@@ -12,11 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for LIBERO's ActionModelDriver and ActionModelProvider migration."""
+"""Unit tests for LIBERO's ActionModelProvider and run_action_model integration."""
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -25,14 +24,13 @@ import numpy as np
 import pytest
 
 from robots.libero import toolkit as libero_toolkit
-from robots.libero.tools import LiberoActionModelDriver, LiberoPrimitives
+from robots.libero.tools import LiberoPrimitives
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.tools.base import ToolPreExecutionError
 from rpent.tools.robot.action_model import ActionModelProvider
-from rpent.tools.robot.capabilities import ActionModelDriver
 
 
 def _obs(z: float, grip: float, *, desc: str = "task") -> dict:
@@ -85,26 +83,6 @@ class _SeqEnv:
             np.zeros(len(actions), dtype=bool),
             [{} for _ in actions],
         )
-
-
-def test_driver_satisfies_protocol_and_copies_observation():
-    env = _SeqEnv([_obs(0.2, 0.08, desc="native")])
-    primitives = LiberoPrimitives(
-        env=env,
-        model=SimpleNamespace(predict=lambda obs: np.zeros((2, 7))),
-        sam3_client=SimpleNamespace(),
-        check_cancelled=lambda: None,
-    )
-    primitives.reset()
-    driver = LiberoActionModelDriver(primitives)
-    assert isinstance(driver, ActionModelDriver)
-
-    policy_obs = driver.get_policy_observation()
-    assert policy_obs["extra_view_images"] is None
-    assert "extra_view_images" not in primitives._last_obs
-    policy_obs["task_descriptions"] = "override"
-    assert primitives._last_obs["task_descriptions"] == "native"
-    assert isinstance(driver.prediction_scope(policy_obs), nullcontext)
 
 
 def test_inference_failure_records_empty_prediction_action_ids(tmp_path):
@@ -172,12 +150,11 @@ def test_pi0_pick_early_stops_with_diagnostics_and_clears_state():
     assert result["diagnostics"]["post_min_ascent_m"] == 0.08
     assert env.idx == 2
 
-    # Subsequent call starts with a fresh tracker (no stale grasp_detected).
+    # Subsequent call fails cleanly as ToolPreExecutionError when stateless.
     env.reset()
     model.predict = Mock(side_effect=RuntimeError("mid-call fail"))
     with pytest.raises(ToolPreExecutionError, match="mid-call fail"):
         primitives.pi0_doubled("push drawer", max_chunks=1)
-    assert primitives._action_driver.current_call() is None
 
 
 def test_toolkit_mounts_action_model_providers_by_policy_kind(tmp_path, monkeypatch):
@@ -209,7 +186,7 @@ def test_toolkit_mounts_action_model_providers_by_policy_kind(tmp_path, monkeypa
             policy_kind=policy_kind,
         )
         am_providers = [p for p in tk.providers if type(p) is ActionModelProvider]
-        assert len(am_providers) == len(expected_tools)
+        assert len(am_providers) == 1
         mounted_names = {t.name for p in am_providers for t in p.tools()}
         assert mounted_names == expected_tools
         provider_names = {
@@ -223,7 +200,7 @@ def test_toolkit_mounts_action_model_providers_by_policy_kind(tmp_path, monkeypa
         )
 
 
-def test_stop_recording_preserves_mounted_action_driver_binding():
+def test_recording_and_sequential_pi0_calls_reset_tracker_state():
     obs_seq = [
         _obs(0.25, 0.08),
         _obs(0.10, 0.08),  # descent 0.15 >= 0.10
@@ -240,27 +217,21 @@ def test_stop_recording_preserves_mounted_action_driver_binding():
         check_cancelled=lambda: None,
     )
     primitives.reset()
-    providers = primitives.action_model_providers()
-    tools_by_name = {t.name: t for p in providers for t in p.tools()}
 
     primitives.start_recording()
-    first = tools_by_name["pi0_pick"](prompt="pick up the bowl", max_chunks=4).data
+    first = primitives.pi0_pick(prompt="pick up the bowl", max_chunks=4).data
     assert first["success"] is True
     assert first["stop_detail"] == "grasp_detected"
     assert first["chunks_used"] == 2
-
-    primitives.stop_recording()
-    for provider in providers:
-        assert provider._driver is primitives._action_driver
+    assert len(primitives.stop_recording()) == 2
 
     primitives.reset()
-    second = tools_by_name["pi0_pick"](prompt="pick up the bowl", max_chunks=4).data
+    second = primitives.pi0_pick(prompt="pick up the bowl", max_chunks=4).data
     assert second["success"] is True
     assert second["stop_detail"] == "grasp_detected"
     assert second["chunks_used"] == 2
     assert env.idx == 2
 
     primitives.reset()
-    doubled = tools_by_name["pi0_doubled"](prompt="push drawer", max_chunks=1).data
+    doubled = primitives.pi0_doubled(prompt="push drawer", max_chunks=1).data
     assert doubled["chunks_used"] == 1
-    assert primitives._action_driver.current_call() is None

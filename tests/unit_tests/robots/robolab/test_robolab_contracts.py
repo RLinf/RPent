@@ -28,7 +28,7 @@ import pytest
 import robots.robolab.robot_spec as robolab_spec
 from components.models.openpi.client import Pi05VLAClient
 from robots.robolab.env_server import RoboLabEnvFacade
-from robots.robolab.toolkit import RoboLabActionModelDriver, RoboLabToolkit
+from robots.robolab.toolkit import RoboLabToolkit
 from rpent.cli.policy import configure_policy
 from rpent.components.env.action_spec import box_action_spec, validate_action
 from rpent.components.models import backends as am_runtime
@@ -38,7 +38,7 @@ from rpent.memory import MemoryManager
 from rpent.robots.base import get_robot_spec
 from rpent.robots.robot_spec import RunConfig
 from rpent.tools.execution import ToolCancelled
-from rpent.tools.robot import ActionModelDriver, ActionModelProvider
+from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.utils.logging import init_output_dir
 
 
@@ -463,9 +463,7 @@ def test_pi05_act_schema_and_decoder_behavior(tmp_path):
     assert props["steps"]["minimum"] == 1
     assert props["steps"]["maximum"] == 15
     assert props["steps"]["default"] == 5
-    assert props["max_chunks"]["minimum"] == 1
-    assert props["max_chunks"]["maximum"] == 1
-    assert props["max_chunks"]["default"] == 1
+    assert "max_chunks" not in props
 
     result = toolkit.execute_tool("pi05_act", {"steps": 4})
     assert not result.is_error
@@ -559,22 +557,28 @@ def test_pi05_act_stops_on_episode_end_and_skips_when_done(tmp_path, end_flag):
     assert len(env.actions) == 2
 
 
-def test_robolab_action_model_driver_respects_cancel():
+def test_robolab_pi05_act_respects_cancel(tmp_path):
     calls = 0
+
+    env = _FakeEnv()
+    model = _FakeModel()
+    toolkit = RoboLabToolkit(
+        env=env,
+        model=model,
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        output_dir=tmp_path / "run",
+    )
 
     def check_cancelled():
         nonlocal calls
         calls += 1
-        if calls == 2:
+        if calls >= 5:
             raise ToolCancelled("cancelled")
 
-    env = _FakeEnv()
-    driver = RoboLabActionModelDriver(env=env, check_cancelled=check_cancelled)
-    assert isinstance(driver, ActionModelDriver)
-    assert driver.get_policy_observation() is env.last_obs
-    assert driver.episode_state().done is False
+    toolkit.raise_if_cancelled = check_cancelled
     with pytest.raises(ToolCancelled):
-        driver.execute_action_chunk(np.ones((5, 8), dtype=np.float32))
+        toolkit.pi05_act(steps=5)
     assert len(env.actions) == 1
 
 

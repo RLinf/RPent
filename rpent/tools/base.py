@@ -162,7 +162,7 @@ def tool_error(code: str, message: str, **details: Any) -> ToolResult:
 
 
 class ToolRefusedError(PermissionError):
-    """Raised when a policy or precondition refuses execution before side effects."""
+    """Raised when a tool refuses execution before any side effects occur."""
 
     def __init__(self, message: str, *, code: str | None = None) -> None:
         self.code = code
@@ -170,8 +170,6 @@ class ToolRefusedError(PermissionError):
 
 
 class ToolPreExecutionError(RuntimeError):
-    """Raised on runtime failure before any environment side effects occur."""
-
     def __init__(self, message: str, *, code: str | None = None) -> None:
         self.code = code
         super().__init__(message)
@@ -301,21 +299,6 @@ class _ToolJsonSchema(GenerateJsonSchema):
             inner["type"] = [inner["type"], "null"]
             return inner
         return {"anyOf": [inner, {"type": "null"}]}
-
-
-def _schema_from_args_model(
-    args_schema: type[BaseModel],
-) -> tuple[dict[str, Any], bool]:
-    """Validate a Pydantic ``args_schema`` and return schema metadata."""
-    if not (isinstance(args_schema, type) and issubclass(args_schema, BaseModel)):
-        raise TypeError(
-            "args_schema must be a Pydantic BaseModel subclass, "
-            f"got {type(args_schema).__name__}"
-        )
-    return (
-        args_schema.model_json_schema(schema_generator=_ToolJsonSchema),
-        bool(args_schema.model_config.get("json_schema_extra")),
-    )
 
 
 @dataclass(frozen=True)
@@ -625,50 +608,6 @@ class ToolSpec:
         """Bind an execution handler to this specification."""
         return Tool(spec=self, handler=handler)
 
-    @classmethod
-    def from_args_schema(
-        cls,
-        name: str,
-        description: str,
-        args_schema: type[BaseModel],
-        *,
-        readonly: bool = False,
-        exclusive: bool | None = None,
-        lock_group: LockGroup | None = "robot",
-        observation_mode: ObservationMode | None = None,
-        parallel_batchable: bool = False,
-        preserve_result: bool = False,
-        action_source: Literal["tool_computed", "direct"] = "tool_computed",
-        action_contract: str | None = None,
-        requires_action_model: bool = False,
-        uncertain_on_error: bool | None = None,
-        destructive: bool | None = None,
-        idempotent: bool | None = None,
-        open_world: bool | None = None,
-    ) -> ToolSpec:
-        """Build a ``ToolSpec`` whose input schema is derived from ``args_schema``."""
-        input_schema, validate_json_schema = _schema_from_args_model(args_schema)
-        return cls(
-            name=name,
-            description=description,
-            _input_schema=input_schema,
-            args_schema=args_schema,
-            readonly=readonly,
-            exclusive=exclusive,
-            lock_group=lock_group,
-            observation_mode=observation_mode,
-            parallel_batchable=parallel_batchable,
-            preserve_result=preserve_result,
-            action_source=action_source,
-            action_contract=action_contract,
-            requires_action_model=requires_action_model,
-            uncertain_on_error=uncertain_on_error,
-            destructive=destructive,
-            idempotent=idempotent,
-            open_world=open_world,
-            _validate_json_schema=validate_json_schema,
-        )
-
 
 @dataclass(frozen=True)
 class Tool(Generic[ParamsT]):
@@ -854,14 +793,15 @@ class Tool(Generic[ParamsT]):
                             "args_schema must be a Pydantic BaseModel subclass or None, "
                             f"got {type(args_schema).__name__}"
                         )
-                    input_schema, validate_json_schema = _schema_from_args_model(
-                        args_schema
-                    )
                     spec = replace(
                         spec,
                         args_schema=args_schema,
-                        _input_schema=input_schema,
-                        _validate_json_schema=validate_json_schema,
+                        _input_schema=args_schema.model_json_schema(
+                            schema_generator=_ToolJsonSchema
+                        ),
+                        _validate_json_schema=bool(
+                            args_schema.model_config.get("json_schema_extra")
+                        ),
                     )
 
         updates: dict[str, Any] = {}

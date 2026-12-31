@@ -24,10 +24,7 @@ import numpy as np
 
 from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
 from robots.robotwin import tools
-from robots.robotwin.primitives import (
-    RoboTwinPrimitives,
-    build_action_model_provider,
-)
+from robots.robotwin.primitives import RoboTwinPrimitives
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
@@ -40,6 +37,7 @@ from rpent.tools.exploration import (
     exploration_finish_refusal,
     exploration_reset_refusal,
 )
+from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
 
@@ -176,21 +174,21 @@ class RoboTwinToolkit(Toolkit):
             else:
                 handler = partial(definition, self._state)
             self.add_tool(definition.with_handler(handler))
-        for definition in iter_tools(self._primitives):
-            handler = (
-                definition
-                if definition.name == "finish"
-                else partial(self._step, definition.name)
-            )
-            self.add_tool(
-                definition.with_handler(handler), replace=definition.name == "finish"
-            )
+        self.add_tools(
+            d.with_handler(partial(self._step, d.name))
+            for d in iter_tools(self._primitives)
+            if not d.requires_action_model and d.name != "finish"
+        )
+        self.add_tool(self._primitives.finish, replace=True)
         if self._primitives.model is not None:
+            ns, name = (
+                ("robotwin.wam", "wam_act")
+                if self._policy_kind == "wam"
+                else ("robotwin.lingbot", "lingbot_act")
+            )
+            active = getattr(self._primitives, name)
             self.mount(
-                build_action_model_provider(
-                    self._primitives,
-                    check_cancelled=self.raise_if_cancelled,
-                )
+                ActionModelProvider(ns, active.with_handler(partial(self._step, name)))
             )
         self.add_tool(self.render)
         if self._mode == "exploration":

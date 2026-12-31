@@ -21,17 +21,23 @@ from typing import Annotated
 import numpy as np
 from pydantic import Field
 
-from robots.robocasa.rldx_skill import (
-    RoboCasaActionModelDriver,
-    attach_rldx_metadata,
-    resolve_rldx_call,
-)
+from robots.robocasa.rldx_skill import RLDXSkill
 from rpent.spatial.orientation import quat_to_rotmat, rotmat_to_rpy, to_wxyz
 from rpent.tools import ToolResult, tool
 from rpent.tools.motion import positive_finite, servo_move_to
 
 OSC_POS_SCALE = 0.05  # action 1.0 -> 0.05 m target delta
 OSC_ROT_SCALE = 0.5  # action 1.0 -> 0.5 rad
+_RLDX_MAX_CHUNKS = Annotated[
+    int,
+    Field(
+        strict=True,
+        ge=1,
+        le=200,
+        description="Maximum number of action-model chunks to predict and execute (default 70, max 200).",
+        json_schema_extra={"default": 70},
+    ),
+]
 
 
 class RoboCasaPrimitives:
@@ -68,7 +74,7 @@ class RoboCasaPrimitives:
         self.env.reset()
         self._fwd_offset = None  # world_forward_heading = base_yaw + offset
         self._cam_meta_cache = {}
-        self._rldx = RoboCasaActionModelDriver(
+        self._rldx = RLDXSkill(
             self.env, vla_client=vla_client, check_cancelled=check_cancelled
         )
         # "mid-call" desync guard: True whenever a NON-VLA primitive (move/navigate/
@@ -557,32 +563,59 @@ class RoboCasaPrimitives:
     ):
         """Execute RLDX with the environment's live, full task language."""
         del use_prompt  # Accepted for compatibility with historical task recipes.
-        resolved, error = resolve_rldx_call(
-            self.env,
-            max_chunks=max_chunks,
-            n_action_steps=n_action_steps,
-            settle_patience=settle_patience,
-            prompt=prompt,
+        configured_max_chunks = os.environ.get("RLDX_MAX_CHUNKS")
+        if configured_max_chunks is not None:
+            max_chunks = int(configured_max_chunks)
+        configured_action_steps = os.environ.get("RLDX_ACTION_STEPS_PER_CHUNK")
+        if configured_action_steps is not None:
+            n_action_steps = int(configured_action_steps)
+        configured_settle_patience = os.environ.get("RLDX_SETTLE_PATIENCE")
+        if configured_settle_patience is not None:
+            settle_patience = int(configured_settle_patience)
+        for name, value in (
+            ("max_chunks", max_chunks),
+            ("n_action_steps", n_action_steps),
+            ("settle_patience", settle_patience),
+        ):
+            if value < 1:
+                return {"error": f"{name} must be positive; VLA was not executed"}
+        task_lang = (
+            self.env.current_raw_obs.get("language") or self.env.get_task_language()
         )
-        if error is not None:
-            return error
-        assert resolved is not None
-        # Auto-reseed history if a non-VLA primitive ran since the last VLA call
-        # (read _vla_desync BEFORE clearing it)
-        fr = bool(force_reset) or self._vla_desync
+        if not task_lang:
+            return {
+                "error": "RoboCasa task language is unavailable; VLA was not executed",
+                "effective_prompt": "",
+                "prompt_overridden": False,
+            }
+        prompt_overridden = prompt != task_lang
+        prev_desync = self._vla_desync
+        fr = bool(force_reset) or prev_desync
         self._vla_desync = False
-        result = self._rldx.run(
-            resolved["task_lang"],
-            resolved["max_chunks"],
-            resolved["n_action_steps"],
-            base_clip=base_clip,
-            settle_patience=resolved["settle_patience"],
-            settle_eps=settle_eps,
-            force_reset=fr,
-            recording=self._recording,
-            record_frame=self.record_frame,
-        )
-        return attach_rldx_metadata(result, resolved)
+        try:
+            result = self._rldx.run(
+                task_lang,
+                max_chunks,
+                n_action_steps,
+                base_clip=base_clip,
+                settle_patience=settle_patience,
+                settle_eps=settle_eps,
+                force_reset=fr,
+                recording=self._recording,
+                record_frame=self.record_frame,
+            )
+        except BaseException:
+            if not getattr(self._rldx, "_last_run_committed", True):
+                self._vla_desync = prev_desync
+            raise
+        result["effective_prompt"] = task_lang
+        result["effective_max_chunks"] = max_chunks
+        result["effective_n_action_steps"] = n_action_steps
+        result["effective_settle_patience"] = settle_patience
+        result["prompt_overridden"] = prompt_overridden
+        if prompt_overridden:
+            result["requested_prompt"] = prompt
+        return result
 
     # ---- reset ----
     @tool
@@ -607,11 +640,12 @@ class RoboCasaPrimitives:
             data={"ok": True, "reset": True, "eef": self.env.eef_pos.tolist()}
         )
 
-    # ---- VLA wrappers (direct Python API; toolkit mounts via ActionModelProvider) ----
+    # ---- VLA wrappers (public API for execute) ----
+    @tool(exclude=("use_prompt",), requires_action_model=True)
     def rldx_skill(
         self,
         base_clip: float | None = None,
-        max_chunks: int = 70,
+        max_chunks: _RLDX_MAX_CHUNKS = 70,
         use_prompt=None,
         *,
         prompt: str,
@@ -625,7 +659,6 @@ class RoboCasaPrimitives:
         Args:
             prompt: Complete live task_language, copied verbatim
             base_clip: Base motion magnitude cap (default null = no clamp)
-            max_chunks: Action-chunk budget (default 70)
             force_reset: Force VLA frame history reset (default False)
             n_action_steps: Actions per VLA chunk (default 8)
             settle_patience: Settle step budget before declaring done (default 999; do NOT set small)
@@ -643,10 +676,11 @@ class RoboCasaPrimitives:
         )
         return ToolResult(data=data)
 
+    @tool(exclude=("use_prompt",), requires_action_model=True)
     def rldx_arm(
         self,
         base_clip: float | None = 0.1,
-        max_chunks: int = 70,
+        max_chunks: _RLDX_MAX_CHUNKS = 70,
         use_prompt=None,
         *,
         prompt: str,
@@ -660,7 +694,6 @@ class RoboCasaPrimitives:
         Args:
             prompt: Complete live task_language, copied verbatim
             base_clip: Base motion magnitude cap (default 0.1 = small)
-            max_chunks: Action-chunk budget (default 70)
             force_reset: Force VLA frame history reset (default False)
             n_action_steps: Actions per VLA chunk (default 8)
             settle_patience: Settle step budget before declaring done (default 999; do NOT set small)

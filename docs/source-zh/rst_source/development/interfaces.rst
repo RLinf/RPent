@@ -126,7 +126,7 @@ RPent 将无状态工具契约（``ToolSpec``）、绑定处理函数的 ``Tool`
 
 调用 ``super().__init__()`` 时须显式传入 ``memory``\ （``MemoryManager`` 或 ``None``）。``dashboard_events``、``state``、``image_delivery``\ （``"all"``、``"primary_only"``、``"tool_only"`` 或 ``"none"``）与 ``hooks``\ （如 ``ObservationToolProvider`` 实现的 ``EpisodeHooks`` 协议）均为可选；传入 ``include_common_tools=False`` 可跳过 ``finish`` 和记忆文件工具。
 
-组合式机器人应显式挂载各自所需的 Provider（例如 ``robots/metaworld/adapter.py`` 中依次挂载 ``ObservationToolProvider``、``MotionToolProvider``、``PerceptionToolProvider`` 与 ``ActionModelProvider(driver=adapter, model=wam_client, tool_name="wam_act", ...)``），并调用 ``capture_initial_state()`` 记录第 0 步初始状态。
+组合式机器人应显式挂载各自所需的 Provider（例如 ``robots/metaworld/adapter.py`` 中依次挂载 ``ObservationToolProvider``、``MotionToolProvider``、``PerceptionToolProvider`` 与 ``ActionModelProvider(namespace, *tools)``），并调用 ``capture_initial_state()`` 记录第 0 步初始状态。
 
 Provider 对外部注入的 RPC 客户端只做借用；由运行时入口在停止守护进程前通过 ``close_runtime_clients`` 统一关闭 ``init_runtime`` 创建的客户端。
 
@@ -151,7 +151,7 @@ Provider 对外部注入的 RPC 客户端只做借用；由运行时入口在停
 
 环境和 VLA client 通常应分别继承 ``BaseEnvClient``、``BaseVLAClient``；服务端分别继承 ``BaseEnvFacade``、``BaseVLAFacade``，并通过 ``_register_rpc`` 注册扩展路由。这些基类在 ``RpcFacade`` 之上提供公共路由和锁。
 
-``BaseVLAClient`` 暴露 ``is_stateless``\ （默认 ``False``，保守处理）与 ``predict(obs, options=None)``，使 VLA 客户端直接满足 ``ActionModelClient`` 协议。只有尚无专用基类的服务类型才直接继承 ``RpcFacade``。业务子类不必实现 ``healthz`` / ``shutdown``。
+``BaseVLAClient`` 暴露 ``is_stateless``\ （默认 ``False``，保守处理）与 ``predict(obs, options=None)``，统一支持单参数推理调用。只有尚无专用基类的服务类型才直接继承 ``RpcFacade``。业务子类不必实现 ``healthz`` / ``shutdown``。
 
 提供原生动作的环境在 ``get_action_spec`` 中用 ``box_action_spec`` 返回结构化 JSON 规格（包含边界、控制器名称和坐标分段）。客户端工具集用 ``direct_action_tool`` 和可选的 ``segment_notes`` 渲染 ``execute_action`` 工具描述，更新说明时无需改动或重启环境服务端。
 

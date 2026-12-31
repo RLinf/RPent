@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -22,37 +22,9 @@ from robots.yam.tasks import classify_episode
 from rpent.components.models.client import BaseVLAClient
 from rpent.spatial.orientation import quat_multiply_wxyz
 from rpent.tools.dual_arm_qpos import apply_qpos_update, normalize_qpos_updates
-from rpent.tools.robot.action_model import (
-    ActionModelRunResult,
-    ChunkOutcome,
-    resolve_predict_is_stateless,
-    run_action_model,
-)
-from rpent.tools.robot.capabilities import EpisodeState
+from rpent.tools.robot import action_model as am
 
 YAM_PI05_MAX_CHUNKS_CAP = 100
-
-
-def _episode_state_from_status(status: Mapping[str, Any]) -> EpisodeState:
-    terminated = bool(status.get("eval_success") is True)
-    truncated = False
-    step_lim = status.get("step_lim")
-    if step_lim is not None:
-        truncated = int(status.get("take_action_cnt", 0)) >= int(step_lim)
-    return EpisodeState(terminated=terminated, truncated=truncated)
-
-
-def validate_pi05_prediction(prediction: Any) -> np.ndarray:
-    """Validate and sanitize a raw YAM Pi0.5 prediction without mutating input."""
-    array = np.asarray(prediction, dtype=np.float64)
-    expected_shape = (MODEL_SPEC.action_horizon, 14)
-    if array.shape != expected_shape:
-        raise ValueError(f"expected VLA shape {expected_shape}, got {array.shape}")
-    if not np.isfinite(array).all():
-        raise ValueError("YAM policy output must be finite")
-    array = array.copy()
-    array[:, [6, 13]] = np.clip(array[:, [6, 13]], 0.0, 1.0)
-    return validate_actions(array)
 
 
 def _validate_qpos_gripper(value: float) -> None:
@@ -149,16 +121,26 @@ class YamPrimitives:
             "task_descriptions": policy_instruction,
         }
 
+    def _decode_actions(self, prediction: Any) -> np.ndarray:
+        arr = np.asarray(prediction, dtype=np.float64)
+        shape = (MODEL_SPEC.action_horizon, 14)
+        if arr.shape != shape:
+            raise ValueError(f"expected VLA shape {shape}, got {arr.shape}")
+        if not np.isfinite(arr).all():
+            raise ValueError("YAM policy output must be finite")
+        arr = arr.copy()
+        arr[:, [6, 13]] = np.clip(arr[:, [6, 13]], 0.0, 1.0)
+        return validate_actions(arr)
+
     def predict_actions(
         self, *, prompt: str | None = None
     ) -> tuple[dict, np.ndarray, dict]:
         """Shared policy transforms for execution and no-motion diagnostics."""
         if self.model is None:
             raise RuntimeError("YAM VLA is not connected")
-        observation = self._build_policy_observation(prompt=prompt)
+        obs = self._build_policy_observation(prompt=prompt)
         status = dict(self.env.last_info["episode_status"])
-        prediction = self.model.predict(observation)
-        return observation, validate_pi05_prediction(prediction), status
+        return obs, self._decode_actions(self.model.predict(obs)), status
 
     def _record_chunk_payload(self, payload: Any) -> None:
         observations: list[Any]
@@ -194,25 +176,55 @@ class YamPrimitives:
             )
         if type(use_length) is not int or use_length != MODEL_SPEC.use_length:
             raise ValueError(f"YAM Pi0.5 requires use_length={MODEL_SPEC.use_length}")
-        predict_is_stateless = resolve_predict_is_stateless(self.model)
-        driver = YamActionModelDriver(self)
-        driver.begin_run(max_chunks=max_chunks, use_length=use_length)
-        try:
-            result = run_action_model(
-                prepare_input=lambda: driver.prepare_input(
-                    {"use_length": use_length, "prompt": prompt}
-                ),
-                predict=self.model.predict,
-                execute_actions=driver.execute_action_chunk,
-                max_chunks=max_chunks,
-                decode_actions=driver.decode_actions,
-                episode_state=driver.episode_state,
-                check_cancelled=self._check_cancelled,
-                predict_is_stateless=predict_is_stateless,
+        requested = max_chunks * use_length
+        ep_id = native_prompt = None
+
+        def _state() -> am.EpisodeState:
+            st = self.env.last_info["episode_status"]
+            done = int(st["take_action_cnt"]) >= int(st["step_lim"])
+            return am.EpisodeState(st.get("eval_success") is True, done)
+
+        def _prepare() -> dict[str, Any]:
+            nonlocal ep_id, native_prompt
+            obs = self._build_policy_observation(prompt=prompt)
+            native_prompt = obs["task_descriptions"]
+            ep_id = self.env.last_info["episode_status"]["episode_id"]
+            return obs
+
+        def _exec(actions: Any) -> am.ChunkOutcome:
+            caps = self.env.execution_capabilities
+            payload, _, _, _, info = self.env.chunk_step(
+                actions,
+                action_type="qpos",
+                expected_episode_id=ep_id,
+                return_all_frames=caps.get("chunk_step_all_frames") is True,
             )
-            return driver.format_result(result)
-        finally:
-            driver.end_run()
+            self._record_chunk_payload(payload)
+            st = _state()
+            return am.ChunkOutcome(
+                int(info.get("executed_actions", 0)), st.terminated, st.truncated
+            )
+
+        res = am.run_action_model(
+            prepare_input=_prepare,
+            predict=self.model.predict,
+            decode_actions=lambda p: self._decode_actions(p)[:use_length],
+            execute_actions=_exec,
+            max_chunks=max_chunks,
+            episode_state=_state,
+            check_cancelled=self._check_cancelled,
+            predict_is_stateless=am.resolve_predict_is_stateless(self.model),
+        )
+        status = self.env.last_info["episode_status"]
+        comp = self._completion(
+            requested=requested, executed=res.steps_executed, status=status
+        )
+        return {
+            **comp,
+            "success": res.steps_executed == requested,
+            "prompt": native_prompt,
+            "episode_status": status,
+        }
 
     def apply_qpos_updates(
         self,
@@ -529,129 +541,3 @@ class YamPrimitives:
 
     def release(self, *, arm: str, val: float = 1.0, steps: int = 10) -> dict[str, Any]:
         return self.set_gripper(arm=arm, val=val, steps=steps)
-
-
-class YamActionModelDriver:
-    """ActionModelDriver adapter backed by :class:`YamPrimitives`."""
-
-    def __init__(
-        self,
-        primitives: YamPrimitives,
-        *,
-        on_status: Callable[[dict[str, Any]], None] | None = None,
-    ) -> None:
-        self._primitives = primitives
-        self._on_status = on_status
-        self._pending_episode_id: str | None = None
-        self._pending_prompt: str | None = None
-        self._pending_use_length: int = MODEL_SPEC.use_length
-        self._requested_steps: int | None = None
-        self.latest_status: dict[str, Any] = {}
-
-    def _record_status(self, status: Mapping[str, Any]) -> dict[str, Any]:
-        copied = dict(status)
-        self.latest_status = copied
-        if self._on_status is not None:
-            self._on_status(copied)
-        return copied
-
-    def begin_run(self, *, max_chunks: int, use_length: int) -> None:
-        """Reset per-call tracking before a bounded rollout."""
-        if type(use_length) is not int or use_length != MODEL_SPEC.use_length:
-            raise ValueError(f"YAM Pi0.5 requires use_length={MODEL_SPEC.use_length}")
-        self._pending_episode_id = None
-        self._pending_prompt = None
-        self._pending_use_length = use_length
-        self._requested_steps = max_chunks * use_length
-
-    def end_run(self) -> None:
-        """Clear per-call transient state after a rollout finishes or fails."""
-        self._pending_episode_id = None
-        self._pending_prompt = None
-        self._requested_steps = None
-
-    def prepare_input(self, params: Mapping[str, Any]) -> dict[str, Any]:
-        """Record per-chunk request params and build a policy observation."""
-        use_length = params.get("use_length", MODEL_SPEC.use_length)
-        if use_length is None:
-            use_length = MODEL_SPEC.use_length
-        if type(use_length) is not int or use_length != MODEL_SPEC.use_length:
-            raise ValueError(f"YAM Pi0.5 requires use_length={MODEL_SPEC.use_length}")
-        self._pending_use_length = use_length
-        raw_prompt = params.get("prompt")
-        if raw_prompt is not None and not isinstance(raw_prompt, str):
-            raise ValueError(
-                f"prompt must be a string or None, got {type(raw_prompt).__name__}"
-            )
-        return self.get_policy_observation(prompt=raw_prompt)
-
-    def get_policy_observation(self, *, prompt: str | None = None) -> dict[str, Any]:
-        """Capture a fresh policy observation and snapshot ``episode_id``."""
-        observation = self._primitives._build_policy_observation(prompt=prompt)
-        status = self._record_status(self._primitives.env.last_info["episode_status"])
-        self._pending_episode_id = status["episode_id"]
-        self._pending_prompt = observation["task_descriptions"]
-        return observation
-
-    def decode_actions(self, prediction: Any) -> np.ndarray:
-        """Validate a Pi0.5 prediction, clip grippers, and slice ``use_length``."""
-        actions = validate_pi05_prediction(prediction)
-        if len(actions) < self._pending_use_length:
-            raise ValueError(
-                f"VLA returned {len(actions)} actions; "
-                f"requested {self._pending_use_length}"
-            )
-        return actions[: self._pending_use_length]
-
-    def execute_action_chunk(self, actions: Sequence[Any] | np.ndarray) -> ChunkOutcome:
-        """Execute one action chunk via ``env.chunk_step`` and record frames."""
-        episode_id = self._pending_episode_id
-        if episode_id is None:
-            episode_id = self._primitives.env.last_info["episode_status"]["episode_id"]
-        payload, _, _, _, info = self._primitives.env.chunk_step(
-            actions,
-            action_type="qpos",
-            expected_episode_id=episode_id,
-            return_all_frames=self._primitives.env.execution_capabilities.get(
-                "chunk_step_all_frames"
-            )
-            is True,
-        )
-        self._primitives._record_chunk_payload(payload)
-        status = self._record_status(
-            info.get("episode_status")
-            or self._primitives.env.last_info["episode_status"]
-        )
-        executed = int(info.get("executed_actions", 0))
-        state = _episode_state_from_status(status)
-        return ChunkOutcome(
-            steps_executed=executed,
-            terminated=state.terminated,
-            truncated=state.truncated,
-        )
-
-    def episode_state(self) -> EpisodeState:
-        """Return current episode termination and truncation flags."""
-        status = self._primitives.env.last_info.get("episode_status", {})
-        return _episode_state_from_status(status)
-
-    def format_result(self, result: ActionModelRunResult) -> dict[str, Any]:
-        """Format a rollout result using YAM's completion payload fields."""
-        status = dict(self._primitives.env.last_info.get("episode_status", {}))
-        self._record_status(status)
-        requested = (
-            self._requested_steps
-            if self._requested_steps is not None
-            else result.chunks_executed * self._pending_use_length
-        )
-        executed = result.steps_executed
-        return {
-            **self._primitives._completion(
-                requested=requested,
-                executed=executed,
-                status=status,
-            ),
-            "success": executed == requested,
-            "prompt": self._pending_prompt,
-            "episode_status": status,
-        }

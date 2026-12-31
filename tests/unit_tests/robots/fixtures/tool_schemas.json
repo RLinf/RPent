@@ -210,7 +210,7 @@
           "type": "object",
           "properties": {
             "prompt": {"type": "string", "description": "Pi0 prompt (e.g. 'pick up the akita black bowl')."},
-            "max_chunks": {"type": "integer", "description": "Action-chunk budget (default 24)"},
+            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 24, "default": 24, "description": "Maximum number of action-model chunks to predict and execute (default 24, max 24)."},
             "lift_thresh": {"type": "number", "description": "EEF post-descent ascent threshold for success, m (default 0.05)"},
             "gripper_closed_thresh": {"type": "number", "description": "Finger-separation closed threshold (default 0.06)"},
             "gripper_open_thresh": {"type": "number", "description": "Minimum finger separation accepted as a held object (default 0.0)"},
@@ -226,7 +226,7 @@
           "type": "object",
           "properties": {
             "prompt": {"type": "string", "description": "Contact-skill prompt, e.g. 'turn on the stove'."},
-            "max_chunks": {"type": "integer", "description": "Action-chunk budget (default 20)"}
+            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20, "description": "Maximum number of action-model chunks to predict and execute (default 20, max 20)."}
           },
           "required": ["prompt"]
         }

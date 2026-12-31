@@ -972,9 +972,8 @@ def test_segment_without_sam3_client_falls_back(tmp_path: Path):
 def test_vla_grasp_runs_bounded_chunks():
     env = FakeEnv()
     primitives = _primitives(env, model=FakeModel())
-    vla_grasp_tool = primitives.make_vla_grasp_provider().tools()[0]
 
-    result_native = vla_grasp_tool.handler(prompt="hand over the cube", max_chunks=3)
+    result_native = primitives.vla_grasp(prompt="hand over the cube", max_chunks=3)
     result = result_native.data
 
     assert result["chunks_executed"] == 3
@@ -1017,34 +1016,33 @@ def test_named_vla_uses_configured_instruction_and_semantic_boundary():
     assert len(env.chunks) == 3
 
 
-def test_dual_franka_action_model_driver_protocol_and_validation():
-    from robots.dual_franka.tools import DualFrankaActionModelDriver
-    from rpent.tools.robot.capabilities import ActionModelDriver
-
+def test_dual_franka_vla_validation():
     env = BoundaryEnv()
-    driver = DualFrankaActionModelDriver(
-        env=env,
-        skill_name="vla_right_grasp",
-        boundary="grasp",
-        vla_instruction="fixed instruction",
-        check_cancelled=lambda: None,
+
+    class BadModel:
+        def __init__(self, out):
+            self.out = out
+
+        def predict(self, obs):
+            return self.out
+
+    prim_bad_shape = _primitives(
+        env, model=BadModel(np.zeros((2, 14), dtype=np.float32))
     )
-    assert isinstance(driver, ActionModelDriver)
     with pytest.raises(RuntimeError, match=r"\[chunk, 20\]"):
-        driver.decode_actions(np.zeros((2, 14), dtype=np.float32))
+        prim_bad_shape.vla_right_grasp(prompt="grasp", max_chunks=1)
+
+    bad = np.zeros((2, 20), dtype=np.float32)
+    bad[0, 3] = np.nan
+    prim_nan = _primitives(env, model=BadModel(bad))
     with pytest.raises(RuntimeError, match="non-finite"):
-        bad = np.zeros((2, 20), dtype=np.float32)
-        bad[0, 3] = np.nan
-        driver.decode_actions(bad)
+        prim_nan.vla_right_grasp(prompt="grasp", max_chunks=1)
+
     with pytest.raises(ValueError, match="prompt must be non-empty"):
-        driver.begin_run(requested_prompt="   ")
+        prim_nan.vla_right_grasp(prompt="   ", max_chunks=1)
     with pytest.raises(ValueError, match="unknown VLA skill boundary"):
-        DualFrankaActionModelDriver(
-            env=env,
-            skill_name="vla_bad",
-            boundary="invalid",
-            vla_instruction="fixed instruction",
-            check_cancelled=lambda: None,
+        prim_nan._run_named_vla_skill(
+            skill_name="vla_bad", boundary="invalid", prompt="grasp"
         )
 
 
@@ -1221,40 +1219,43 @@ def test_named_vla_without_model_raises_and_declared_tools_match_mounted(
         toolkit.close()
 
 
-def test_vla_provider_skips_begin_run_on_invalid_max_chunks_and_validates_skill():
-    from robots.dual_franka.tools import _VLA_SKILL_SPECS_BY_NAME, build_vla_provider
-    from rpent.tools.base import ToolRefusedError
-
+def test_vla_rejects_invalid_max_chunks_before_env_access(
+    tmp_path: Path, dual_franka_robot_config: Path
+):
+    set_robot_config_path(dual_franka_robot_config)
     env = BoundaryEnv()
     model = FakeModel(expected_prompt="test policy instruction")
-    provider, driver = build_vla_provider(
-        spec=_VLA_SKILL_SPECS_BY_NAME["vla_right_grasp"],
-        env=env,
-        model=model,
-        vla_instruction="test policy instruction",
-        check_cancelled=lambda: None,
-    )
-    begin_calls: list[str] = []
-    orig_begin_run = driver.begin_run
-
-    def _spy_begin_run(*, requested_prompt: str) -> None:
-        begin_calls.append(requested_prompt)
-        orig_begin_run(requested_prompt=requested_prompt)
-
-    driver.begin_run = _spy_begin_run
-    (vla_tool,) = provider.tools()
-
-    with pytest.raises(ToolRefusedError, match="max_chunks"):
-        vla_tool.handler(prompt="grasp it", max_chunks=0)
-    assert begin_calls == []
-    assert driver.run_initialized is False
-
-    # _run_named_vla_skill invokes vla_tool(...) so strict schema rejects bool/float.
     primitives = _primitives(env, model=model)
-    with pytest.raises(ValueError):
-        primitives.vla_right_grasp(prompt="grasp it", max_chunks=True)
-    with pytest.raises(ValueError):
-        primitives.vla_right_grasp(prompt="grasp it", max_chunks=2.5)
+    for bad in (0, 21, True, 2.5):
+        with pytest.raises(ValueError, match="max_chunks"):
+            primitives.vla_right_grasp(prompt="grasp it", max_chunks=bad)
+    assert not env.chunks
+
+    toolkit = DualFrankaToolkit(
+        runtime_kwargs={
+            "env": env,
+            "model": model,
+            "task_description": "default task",
+            "vla_instruction": "test policy instruction",
+        },
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        mode="evaluation",
+        state_output_dir=tmp_path / "state",
+    )
+    try:
+        toolkit._read_operator_line = lambda prompt: "done"
+        assert not toolkit.execute_tool(
+            "request_scene_reset", {"reason": "ok"}
+        ).is_error
+        for bad in (0, 21, True, 2.5):
+            res = toolkit.execute_tool(
+                "vla_right_grasp", {"prompt": "grasp it", "max_chunks": bad}
+            )
+            assert res.is_error
+        assert not env.chunks
+    finally:
+        toolkit.close()
 
 
 def test_code_policy_preserves_dual_franka_operator_gates(

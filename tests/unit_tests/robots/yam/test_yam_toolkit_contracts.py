@@ -245,8 +245,7 @@ def test_pi05_saturates_grippers_without_changing_model_output(ready_client, env
 def test_yam_toolkit_mounts_pi05_act_via_action_model_provider(
     toolkit_factory, ready_client, env, tmp_path, monkeypatch
 ):
-    from robots.yam.primitives import YamActionModelDriver
-    from rpent.tools.robot.capabilities import ActionModelDriver
+    from rpent.tools.robot.action_model import ActionModelProvider
 
     monkeypatch.setattr("rpent.utils.logging._output_dir", tmp_path / "output")
     no_model = toolkit_factory(model=None)
@@ -259,7 +258,10 @@ def test_yam_toolkit_mounts_pi05_act_via_action_model_provider(
         return np.repeat(observation["states"][None, :], 30, axis=0)
 
     toolkit = toolkit_factory(model=SimpleNamespace(predict=predict))
-    assert isinstance(YamActionModelDriver(toolkit._primitives), ActionModelDriver)
+    assert any(
+        isinstance(p, ActionModelProvider) and p.name == "yam.pi05"
+        for p in toolkit._providers
+    )
     spec_by_name = {t.name: t for t in toolkit.list_tools()}
     assert "pi05_act" in spec_by_name
     params = spec_by_name["pi05_act"].args_schema.model_json_schema()["properties"]

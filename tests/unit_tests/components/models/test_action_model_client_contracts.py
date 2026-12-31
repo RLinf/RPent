@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""ActionModelClient conformance and statelessness contracts for VLA and WAM clients."""
+"""Predict-contract conformance and statelessness checks for VLA and WAM clients."""
 
 from __future__ import annotations
 
@@ -43,7 +43,6 @@ from components.sim.robodojo.access import ARX_X5_JOINT_FIELDS
 from components.sim.robotwin.control import ROBOTWIN_QPOS
 from components.sim.robotwin.wam_client import RoboTwinWAMClient
 from rpent.components.models.client import BaseVLAClient, BaseWAMClient
-from rpent.tools.robot.capabilities import ActionModelClient
 
 
 def _robotwin_obs() -> dict[str, Any]:
@@ -102,7 +101,8 @@ def _base_wam_meta(
 
 def test_base_vla_client_defaults_fail_closed() -> None:
     client = BaseVLAClient(Mock())
-    assert isinstance(client, ActionModelClient)
+    assert callable(getattr(client, "predict", None))
+    assert isinstance(client.is_stateless, bool)
     assert client.is_stateless is False
 
 
@@ -121,8 +121,8 @@ def test_all_vla_clients_satisfy_protocol_and_statelessness(
     client_factory: Any, expected_stateless: bool
 ) -> None:
     client = client_factory()
-    assert isinstance(client, ActionModelClient)
-    assert type(client.is_stateless) is bool
+    assert callable(getattr(client, "predict", None))
+    assert isinstance(client.is_stateless, bool)
     assert client.is_stateless is expected_stateless
 
 
@@ -320,8 +320,8 @@ def test_all_wam_clients_satisfy_protocol_statelessness_and_single_arg_predict(
         {"actions": np.zeros((2, 4), dtype=np.float32)},
     ]
     base_client = BaseWAMClient(base_rpc)
-    assert isinstance(base_client, ActionModelClient)
-    assert type(base_client.is_stateless) is bool
+    assert callable(getattr(base_client, "predict", None))
+    assert isinstance(base_client.is_stateless, bool)
     assert base_client.is_stateless is expected_stateless
     assert base_client.predict({"actions_req": True})["actions"].shape == (2, 4)
 
@@ -332,8 +332,8 @@ def test_all_wam_clients_satisfy_protocol_statelessness_and_single_arg_predict(
         {"actions": np.zeros((2, 4), dtype=np.float32)},
     ]
     mw_client = MetaWorldWAMClient(mw_rpc)
-    assert isinstance(mw_client, ActionModelClient)
-    assert type(mw_client.is_stateless) is bool
+    assert callable(getattr(mw_client, "predict", None))
+    assert isinstance(mw_client.is_stateless, bool)
     assert mw_client.is_stateless is expected_stateless
     assert mw_client.predict(_metaworld_obs())["actions"].shape == (2, 4)
 
@@ -344,8 +344,8 @@ def test_all_wam_clients_satisfy_protocol_statelessness_and_single_arg_predict(
         {"actions": np.zeros((2, 7), dtype=np.float32)},
     ]
     lib_client = LiberoWAMClient(lib_rpc)
-    assert isinstance(lib_client, ActionModelClient)
-    assert type(lib_client.is_stateless) is bool
+    assert callable(getattr(lib_client, "predict", None))
+    assert isinstance(lib_client.is_stateless, bool)
     assert lib_client.is_stateless is expected_stateless
     assert lib_client.predict(_libero_obs()).shape == (2, 7)
 
@@ -356,7 +356,7 @@ def test_all_wam_clients_satisfy_protocol_statelessness_and_single_arg_predict(
         {"actions": np.zeros((2, 14), dtype=np.float32)},
     ]
     rt_client = RoboTwinWAMClient(rt_rpc)
-    assert isinstance(rt_client, ActionModelClient)
-    assert type(rt_client.is_stateless) is bool
+    assert callable(getattr(rt_client, "predict", None))
+    assert isinstance(rt_client.is_stateless, bool)
     assert rt_client.is_stateless is expected_stateless
     assert rt_client.predict(_robotwin_obs()).shape == (2, 14)

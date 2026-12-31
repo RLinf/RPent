@@ -10,22 +10,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from robots.yam import tools
 from robots.yam.contracts import MODEL_SPEC, YAM_CAMERA_NAMES
-from robots.yam.primitives import (
-    YAM_PI05_MAX_CHUNKS_CAP,
-    YamActionModelDriver,
-    YamPrimitives,
-)
+from robots.yam.primitives import YAM_PI05_MAX_CHUNKS_CAP, YamPrimitives
 from robots.yam.projection import world_from_depth as _world_from_depth_cv
 from robots.yam.tasks import classify_episode
 from rpent.dashboard.events import DashboardEventSink
@@ -37,54 +31,6 @@ from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
-
-
-_YAM_PI05_MAX_CHUNKS_DEFAULT = 1
-
-
-class _YamPi05Args(BaseModel):
-    use_length: Annotated[
-        Literal[5],
-        Field(json_schema_extra={"default": MODEL_SPEC.use_length}),
-    ] = MODEL_SPEC.use_length
-    prompt: str | None = None
-
-
-def build_yam_pi05_provider(
-    *,
-    driver: YamActionModelDriver,
-    model: Any,
-    check_cancelled: Callable[[], None],
-) -> ActionModelProvider:
-    """Build the ``ActionModelProvider`` exposing YAM's ``pi05_act`` tool."""
-
-    @contextmanager
-    def _call_scope(params: Mapping[str, Any]):
-        driver.begin_run(
-            max_chunks=params["max_chunks"],
-            use_length=params["use_length"],
-        )
-        try:
-            yield
-        finally:
-            driver.end_run()
-
-    return ActionModelProvider(
-        driver=driver,
-        model=model,
-        tool_name="pi05_act",
-        check_cancelled=check_cancelled,
-        namespace="yam.pi05",
-        description="Run the YAM Pi0.5 qpos14 policy for one or more short chunks.",
-        max_chunks_default=_YAM_PI05_MAX_CHUNKS_DEFAULT,
-        max_chunks_cap=YAM_PI05_MAX_CHUNKS_CAP,
-        extra_args=_YamPi05Args,
-        prepare_input=lambda _drv, params: driver.prepare_input(params),
-        decode_actions=driver.decode_actions,
-        call_scope=_call_scope,
-        format_result=driver.format_result,
-        preserve_result=False,
-    )
 
 
 _RECIPE_ACTIONS = {
@@ -189,32 +135,23 @@ class YamToolkit(Toolkit):
                 else partial(definition, self._state)
             )
             self.add_tool(definition.with_handler(handler))
-        for definition in (
-            self.render,
-            self.move_to,
-            self.rotate_wrist,
-            self.set_gripper,
-            self.release,
-        ):
-            self.add_tool(definition)
+        self.add_tools(
+            t
+            for t in (
+                self.render,
+                self.move_to,
+                self.rotate_wrist,
+                self.set_gripper,
+                self.release,
+                self.pi05_act,
+            )
+            if not t.requires_action_model
+        )
         if self._primitives.model is not None:
-            driver = YamActionModelDriver(
-                self._primitives,
-                on_status=self._set_latest_status,
-            )
-            self.mount(
-                build_yam_pi05_provider(
-                    driver=driver,
-                    model=self._primitives.model,
-                    check_cancelled=self.raise_if_cancelled,
-                )
-            )
+            self.mount(ActionModelProvider("yam.pi05", self.pi05_act))
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
         self.add_tool(self._finish, replace=True)
-
-    def _set_latest_status(self, status: dict[str, Any]) -> None:
-        self._latest_status = status
 
     @tool(readonly=True, json_schema_extra={"additionalProperties": False})
     def status(self) -> ToolResult:
@@ -548,6 +485,32 @@ class YamToolkit(Toolkit):
     ) -> ToolResult:
         """Open one YAM gripper to 1.0."""
         return self._step("release", arm=arm, val=val, steps=steps)
+
+    @tool(requires_action_model=True, preserve_result=False)
+    def pi05_act(
+        self,
+        *,
+        max_chunks: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=YAM_PI05_MAX_CHUNKS_CAP,
+                description=(
+                    "Maximum number of action-model chunks to predict and execute "
+                    f"(default 1, max {YAM_PI05_MAX_CHUNKS_CAP})."
+                ),
+                json_schema_extra={"default": 1},
+            ),
+        ] = 1,
+        use_length: Annotated[
+            Literal[5], Field(json_schema_extra={"default": MODEL_SPEC.use_length})
+        ] = MODEL_SPEC.use_length,
+        prompt: str | None = None,
+    ) -> ToolResult:
+        """Run the YAM Pi0.5 qpos14 policy for one or more short chunks."""
+        return self._step(
+            "pi05_act", max_chunks=max_chunks, use_length=use_length, prompt=prompt
+        )
 
     def _step(self, name: str, **kwargs) -> ToolResult:
         self.raise_if_cancelled()

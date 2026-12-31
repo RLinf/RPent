@@ -40,6 +40,7 @@ from rpent.tools.exploration import (
     exploration_finish_refusal,
     exploration_reset_refusal,
 )
+from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
 
@@ -79,9 +80,7 @@ class LiberoToolkit(Toolkit):
             dashboard_events=dashboard_events,
             state=state,
             memory=memory,
-            action_model_available=(
-                policy_kind is not None and self._model is not None
-            ),
+            action_model_available=policy_kind is not None and self._model is not None,
         )
         self._mode = mode
         self._policy_kind = policy_kind
@@ -144,26 +143,30 @@ class LiberoToolkit(Toolkit):
             self.add_tool(
                 definition.with_handler(partial(definition, state=self._state))
             )
+        excluded = (
+            {"pi0_pick", "pi0_doubled"} if self._policy_kind == "wam" else {"wam_act"}
+        )
+        am_active = self._model is not None and self._policy_kind is not None
+        am_tools = []
         for definition in iter_tools(self._primitives):
             if generic_tools and definition.name == "segment":
                 continue
-            if definition.name == "segment":
-                definition = definition.with_handler(
-                    partial(definition, state=self._state)
-                )
-            else:
-                definition = definition.with_handler(
-                    partial(self._execute_primitive, definition)
-                )
-            self.add_tool(definition)
-        if self._model is not None and self._policy_kind is not None:
-            before_call = (
-                self._check_episode_active if self._require_native_success else None
+            handler = (
+                partial(definition, state=self._state)
+                if definition.name == "segment"
+                else partial(self._execute_primitive, definition)
             )
-            for provider in self._primitives.action_model_providers(
-                before_call=before_call
-            ):
-                self.mount(provider)
+            if definition.requires_action_model:
+                if am_active and definition.name not in excluded:
+                    bound = definition.with_handler(handler)
+                    am_tools.append(
+                        bound if self._require_native_success else definition
+                    )
+                continue
+            self.add_tool(definition.with_handler(handler))
+        if am_tools:
+            ns = "libero.wam" if self._policy_kind == "wam" else "libero.vla"
+            self.mount(ActionModelProvider(ns, *am_tools))
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
             finish = self._tools["finish"]
@@ -171,7 +174,9 @@ class LiberoToolkit(Toolkit):
                 finish.with_handler(partial(self._guarded_finish, finish)), replace=True
             )
 
-    def _check_episode_active(self) -> None:
+    def _execute_primitive(
+        self, handler: Callable[..., ToolResult], **kwargs: Any
+    ) -> ToolResult:
         env = self._primitives.env
         if self._require_native_success and (env.terminated or env.truncated):
             status = "success" if env.terminated else "failure"
@@ -179,11 +184,6 @@ class LiberoToolkit(Toolkit):
                 "Episode already ended; no further motion is allowed. "
                 f"Call finish with status={status!r}."
             )
-
-    def _execute_primitive(
-        self, handler: Callable[..., ToolResult], **kwargs: Any
-    ) -> ToolResult:
-        self._check_episode_active()
         return handler(**kwargs)
 
     def _native_finish(self, inner: Any, **kwargs: Any) -> ToolResult:

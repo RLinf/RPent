@@ -16,7 +16,7 @@ from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
-from rpent.tools import ToolRefusedError, ToolValidationError
+from rpent.tools import ToolRefusedError
 from rpent.tools.toolkit import ToolCancelled, current_tool_operation
 
 
@@ -1173,10 +1173,8 @@ def test_unset_policy_backend_uses_same_default_in_all_prompts(mode):
         assert builder({"mode": mode, "vla_backend": "vpp2"}) == default
 
 
-def test_policy_tool_propagates_refused_and_validation_errors(
-    policy_runtime,
-):
-    _, _, vpp2_primitives = policy_runtime("vpp2")
+def test_policy_tool_propagates_refused_errors(policy_runtime):
+    _, policy, vpp2_primitives = policy_runtime("vpp2")
     with pytest.raises(ToolRefusedError, match="max_chunks") as vpp2_exc:
         vpp2_primitives.vpp2_act(instruction="x", max_chunks=25)
     assert vpp2_exc.value.code == "invalid_max_chunks"
@@ -1186,21 +1184,13 @@ def test_policy_tool_propagates_refused_and_validation_errors(
         awomo_primitives.awomo05_act(max_chunks=25)
     assert awomo_exc.value.code == "invalid_max_chunks"
 
-    # ToolValidationError raised inside raw_tool must propagate, not become runtime_failure.
-    from robots.robodojo.primitives import RoboDojoActionModelDriver
+    def _refuse(_obs):
+        raise ToolRefusedError("early refusal", code="early_refusal")
 
-    def _raise_validation(**_kwargs):
-        raise ToolValidationError(
-            "vpp2_act",
-            [{"loc": ("max_chunks",), "msg": "bad args"}],
-            message="bad args",
-        )
-
-    driver = RoboDojoActionModelDriver(vpp2_primitives, replan_steps=24)
-    with pytest.raises(ToolValidationError, match="bad args"):
-        vpp2_primitives._call_policy_with_receipt(
-            _raise_validation, driver, 24, max_chunks=1, instruction="x"
-        )
+    policy.predict = _refuse
+    with pytest.raises(ToolRefusedError, match="early refusal") as early_exc:
+        vpp2_primitives.vpp2_act(instruction="stack blocks", max_chunks=1)
+    assert early_exc.value.code == "early_refusal"
 
 
 def test_policy_empty_actions_receipt_is_not_success(policy_runtime):
@@ -1216,27 +1206,22 @@ def test_policy_empty_actions_receipt_is_not_success(policy_runtime):
 
 
 def test_policy_refused_after_steps_returns_runtime_failure_receipt(policy_runtime):
-    from robots.robodojo.primitives import RoboDojoActionModelDriver
+    _, policy, vpp2_primitives = policy_runtime("vpp2")
+    orig_predict = policy.predict
+    calls = 0
 
-    _, _, vpp2_primitives = policy_runtime("vpp2")
-    driver = RoboDojoActionModelDriver(vpp2_primitives, replan_steps=24)
+    def _refuse_second(obs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise ToolRefusedError("late refusal", code="late_refusal")
+        return orig_predict(obs)
 
-    def _refuse_after_step(**_kwargs):
-        driver.executed_actions = 3
-        driver.last_result = {
-            "success": True,
-            "completed": False,
-            "executed_actions": 3,
-            "stop_reason": "completed",
-        }
-        raise ToolRefusedError("late refusal", code="late_refusal")
-
-    res = vpp2_primitives._call_policy_with_receipt(
-        _refuse_after_step, driver, 24, max_chunks=2, instruction="stack blocks"
-    )
+    policy.predict = _refuse_second
+    res = vpp2_primitives.vpp2_act(instruction="stack blocks", max_chunks=2)
     assert res.data["success"] is False
     assert res.data["completed"] is False
     assert res.data["stop_reason"] == "runtime_failure"
     assert res.data["error"] == "late refusal"
-    assert res.data["executed_actions"] == 3
-    assert res.data["executed_steps"] == 3
+    assert res.data["executed_actions"] == 24
+    assert res.data["executed_steps"] == 24

@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -25,15 +25,11 @@ import numpy as np
 from rpent.tools.robot.frame import CalibratedFrame
 
 __all__ = [
-    "ActionModelClient",
-    "ActionModelDriver",
     "ArmDriver",
     "ArmSpec",
     "BoundedMotionDriver",
     "CalibratedFrame",
-    "ChunkOutcome",
     "CoordinatedArmDriver",
-    "EpisodeState",
     "GripperDriver",
     "ObservationProvider",
     "ObservationSource",
@@ -262,85 +258,4 @@ class GripperDriver(Protocol):
         self, value: float, *, arm: str = "default", steps: int = 10
     ) -> dict[str, Any]:
         """Drive the gripper toward normalized ``value`` in ``[0.0, 1.0]`` and return status."""
-        ...
-
-
-@dataclass(frozen=True)
-class EpisodeState:
-    """Termination and truncation flags reported by an environment or driver."""
-
-    terminated: bool = False
-    truncated: bool = False
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.terminated, bool):
-            raise ValueError(f"terminated must be a bool, got {self.terminated!r}")
-        if not isinstance(self.truncated, bool):
-            raise ValueError(f"truncated must be a bool, got {self.truncated!r}")
-
-    @property
-    def done(self) -> bool:
-        """Return whether the episode has terminated or truncated."""
-        return self.terminated or self.truncated
-
-
-@dataclass(frozen=True)
-class ChunkOutcome:
-    """Objective result of executing one predicted action chunk on the robot/sim."""
-
-    steps_executed: int
-    terminated: bool = False
-    truncated: bool = False
-    stopped: bool = False
-    stop_detail: str | None = None
-
-    def __post_init__(self) -> None:
-        if (
-            not isinstance(self.steps_executed, int)
-            or isinstance(self.steps_executed, bool)
-            or self.steps_executed < 0
-        ):
-            raise ValueError(
-                f"steps_executed must be a non-negative int, got {self.steps_executed!r}"
-            )
-        if not isinstance(self.terminated, bool):
-            raise ValueError(f"terminated must be a bool, got {self.terminated!r}")
-        if not isinstance(self.truncated, bool):
-            raise ValueError(f"truncated must be a bool, got {self.truncated!r}")
-        if not isinstance(self.stopped, bool):
-            raise ValueError(f"stopped must be a bool, got {self.stopped!r}")
-        if self.stop_detail is not None and not isinstance(self.stop_detail, str):
-            raise ValueError(
-                f"stop_detail must be a str or None, got {type(self.stop_detail).__name__}"
-            )
-
-    @property
-    def done(self) -> bool:
-        """Return whether the episode terminated or truncated during this chunk."""
-        return self.terminated or self.truncated
-
-
-@runtime_checkable
-class ActionModelDriver(Protocol):
-    """Robot/environment capability required to run closed-loop action-model chunks."""
-
-    def get_policy_observation(self) -> Any:
-        """Return a fresh policy observation for the action model."""
-        ...
-
-    def execute_action_chunk(self, actions: Sequence[Any] | np.ndarray) -> ChunkOutcome:
-        """Execute one predicted action chunk; cancellation is owned by the driver."""
-        ...
-
-    def episode_state(self) -> EpisodeState:
-        """Return the current termination and truncation state of the episode."""
-        ...
-
-
-@runtime_checkable
-class ActionModelClient(Protocol):
-    """Minimal action-model client protocol consumed by :class:`ActionModelProvider`."""
-
-    def predict(self, observation: Any) -> Any:
-        """Return an action chunk or prediction payload for ``observation``."""
         ...

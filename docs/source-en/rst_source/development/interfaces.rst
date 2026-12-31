@@ -200,8 +200,8 @@ Pass ``memory`` explicitly to ``super().__init__()`` (a ``MemoryManager`` or
 skips registering ``finish`` and memory file tools. Composed robots mount
 their providers explicitly (for example ``ObservationToolProvider``,
 ``MotionToolProvider``, ``PerceptionToolProvider``, and
-``ActionModelProvider(driver=adapter, model=wam_client, tool_name="wam_act", ...)``,
-as in ``robots/metaworld/adapter.py``) and call
+``ActionModelProvider(namespace, *tools)`` for ``@tool(requires_action_model=True)``
+tools, as in ``robots/metaworld/adapter.py``) and call
 ``capture_initial_state()`` to record step 0. Providers borrow injected RPC
 clients; runtime entrypoints close ``init_runtime`` clients via
 ``close_runtime_clients`` before stopping owned daemons.
@@ -263,10 +263,9 @@ Environment and VLA clients should normally subclass ``BaseEnvClient`` and
 ``BaseVLAFacade`` and register extension routes through ``_register_rpc``. The
 bases provide common routing and locking on top of ``RpcFacade``. ``BaseVLAClient``
 exposes ``is_stateless`` (default ``False``, fail-closed) and
-``predict(obs, options=None)`` so VLA clients satisfy ``ActionModelClient``
-directly. Subclass ``RpcFacade`` directly only for a service type without a
-specialized base. Do not implement ``healthz`` or ``shutdown`` in application
-subclasses.
+``predict(obs, options=None)`` for uniform single-arg rollout calls. Subclass
+``RpcFacade`` directly only for a service type without a specialized base. Do
+not implement ``healthz`` or ``shutdown`` in application subclasses.
 
 Environments that expose native actions return a structured JSON spec
 (bounds, controller name, and coordinate segments) from ``get_action_spec``
