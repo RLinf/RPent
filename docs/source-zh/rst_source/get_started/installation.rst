@@ -6,7 +6,7 @@
 环境要求
 --------
 
-- Linux ``x86_64`` 与 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_。
+- 仅支持 Linux ``x86_64``，需安装 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_。
 - Python 3.10–3.12。``rpent install`` 会选择目标组件共同支持的最新小版本，并由 ``uv`` 自动安装。
 - 兼容所选组件 PyTorch 构建的 NVIDIA GPU 及驱动（仅运行 CPU 版 MetaWorld 或开发工具环境时无需 GPU）。
 
