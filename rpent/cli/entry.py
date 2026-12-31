@@ -200,12 +200,10 @@ def _default_runtime_venv(
             return _default_robot_venv(robot_name, repo_root)
         return _first_core_default_venv(repo_root) if is_help else None
     if command == "flywheel":
-        flywheel_venv = _select_default_component_venv(repo_root, "tool-flywheel")
-        if flywheel_venv is not None:
-            return flywheel_venv
         if _has_option(rest, "--vlm") or is_help:
-            return _first_core_default_venv(repo_root)
-        return None
+            matches = find_default_component_venvs(repo_root, "tool-flywheel")
+            return matches[0] if matches else _first_core_default_venv(repo_root)
+        return _select_default_component_venv(repo_root, "tool-flywheel")
     if command == "check-llm":
         for candidate in installed_default_venvs(repo_root):
             if _venv_has_planner(candidate):

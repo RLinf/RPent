@@ -876,3 +876,29 @@ def test_entry_discovers_composed_default_venvs_and_uses_planner_fingerprint(
     (exact / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
     assert entry.main(["run", "--robot", "metaworld"], repo_root=tmp_path) == 0
     assert reexecs[-1][0] == exact.resolve()
+
+    # When multiple default venvs transitively include `tool-flywheel` (without a
+    # standalone `.rpent/venvs/tool-flywheel`), `--vlm` and `--help` still resolve
+    # cleanly, while VLA export keeps reporting ambiguity.
+    libero_a = installer.default_venv(tmp_path, ["robot-libero"])
+    (libero_a / "bin").mkdir(parents=True)
+    (libero_a / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (libero_a / "rpent-install.json").write_text(
+        json.dumps(
+            {
+                "targets": ["robot-libero"],
+                "uses_planner": True,
+                "components": {"robot-libero": {}, "tool-flywheel": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert entry.main(["flywheel", "--vlm"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == libero_a.resolve()
+    assert entry.main(["flywheel", "--help"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == libero_a.resolve()
+    assert entry.main(["flywheel", "--vla"], repo_root=tmp_path) == 2
+    assert (
+        "multiple default environments contain 'tool-flywheel'"
+        in capsys.readouterr().err
+    )

@@ -91,8 +91,8 @@ guide for extra system prerequisites or asset downloads.
      - ``rpent install --robot libero``
      - 3.12 · :doc:`../simulators/libero`
    * - LIBERO-plus
-     - ``rpent install --robot libero_plus``
-     - 3.12 · :doc:`../simulators/libero`
+     - ``rpent install --robot libero_plus --venv .venv-libero-plus``
+     - 3.12 · :doc:`../simulators/libero` (run with ``--venv .venv-libero-plus --robot libero --libero-type plus``)
    * - RoboCasa365
      - ``rpent install --robot robocasa``
      - 3.10 · :doc:`../simulators/robocasa`
