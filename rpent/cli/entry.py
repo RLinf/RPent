@@ -16,8 +16,8 @@
 
 Routes ``rpent <subcommand>`` across environment management (``install``,
 ``list``, ``check``, ``doctor``), task execution (``run``), and utilities
-(``check-llm``, ``memory``, ``flywheel``), while keeping legacy
-``rpent --robot <name> ...`` invocations backward compatible.
+(``check-llm``, ``memory``, ``flywheel``, ``tool-cases``, ``tool-eval``), while keeping
+legacy ``rpent --robot <name> ...`` invocations backward compatible.
 
 This module imports only the Python standard library at top level so it can be
 invoked directly by the zero-dependency ``rpent-cli`` launcher before any
@@ -37,7 +37,9 @@ from pathlib import Path
 from rpent.cli.checkout import CheckoutNotFoundError, exec_process, resolve_checkout
 
 INSTALL_SUBCOMMANDS = frozenset({"install", "list", "check", "doctor"})
-RUNTIME_SUBCOMMANDS = frozenset({"run", "check-llm", "memory", "flywheel"})
+RUNTIME_SUBCOMMANDS = frozenset(
+    {"run", "check-llm", "memory", "flywheel", "tool-cases", "tool-eval"}
+)
 ALL_SUBCOMMANDS = INSTALL_SUBCOMMANDS | RUNTIME_SUBCOMMANDS
 
 _REEXEC_ENV = "RPENT_CLI_REEXEC"
@@ -70,6 +72,8 @@ def _print_help() -> None:
         "  check-llm   Verify planner LLM connectivity and credentials\n"
         "  memory      Validate, merge, or reindex local task memory\n"
         "  flywheel    Export recorded trajectories for VLA or VLM training\n"
+        "  tool-cases  Export tool evaluation cases from recorded trajectories\n"
+        "  tool-eval   Replay cases and evaluate a tool in a robot environment\n"
         "\n"
         "Options:\n"
         "  --venv DIR     Target virtual environment (re-execs runtime commands in DIR)\n"
@@ -305,6 +309,8 @@ def _dispatch_runtime(
         "check-llm": ("rpent.cli.check_llm", "rpent check-llm"),
         "memory": ("rpent.cli.memory", "rpent memory"),
         "flywheel": ("rpent.cli.flywheel", "rpent flywheel"),
+        "tool-cases": ("rpent.cli.tool_cases", "rpent tool-cases"),
+        "tool-eval": ("rpent.cli.tool_eval", "rpent tool-eval"),
     }
     module_name, prog = module_map[command]
     try:

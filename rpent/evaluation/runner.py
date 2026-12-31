@@ -302,7 +302,7 @@ def run_tool_eval(
         if len(active_episodes) > 1:
             raise ValueError(
                 "--env-endpoint cannot be used with a multi-episode replay bundle "
-                f"({len(active_episodes)} episodes); let rpent-tool-eval spawn each env"
+                f"({len(active_episodes)} episodes); let rpent tool-eval spawn each env"
             )
 
     shared_components, unique_components = _split_runtime_components(

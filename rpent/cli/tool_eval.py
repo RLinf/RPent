@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Entry point for the ``rpent-tool-eval`` console script and tool-spec discovery."""
+"""Tool discovery and the ``rpent tool-eval`` command."""
 
 from __future__ import annotations
 
@@ -47,12 +47,12 @@ def load_eval_spec(tool: str) -> ToolEvalSpec:
 def _print_help(available: tuple[str, ...]) -> None:
     tools_text = ", ".join(available) if available else "(none found)"
     print(
-        "usage: rpent-tool-eval <tool> --cases <bundle.json> [options ...]\n"
+        "usage: rpent tool-eval <tool> --cases <bundle.json> [options ...]\n"
         "\n"
         "Evaluate a shared RPent tool directly against a robot environment.\n"
         f"Available tools: {tools_text}\n"
         "\n"
-        "Run `rpent-tool-eval <tool> --help` for tool-specific options."
+        "Run `rpent tool-eval <tool> --help` for tool-specific options."
     )
 
 
@@ -61,7 +61,7 @@ def _run_spec(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
     argv_list = list(argv)
     help_mode = "-h" in argv_list or "--help" in argv_list
 
-    probe = argparse.ArgumentParser(add_help=False)
+    probe = argparse.ArgumentParser(prog=f"rpent tool-eval {tool}", add_help=False)
     probe.add_argument("--robot", default=None)
     probe.add_argument("--cases", type=Path, default=None)
     known, _ = probe.parse_known_args(argv_list)
@@ -73,18 +73,18 @@ def _run_spec(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
                 bundle = load_replay_bundle(known.cases, expected_tool=spec.tool_name)
             except (OSError, ValueError) as exc:
                 if not help_mode:
-                    print(f"rpent-tool-eval: {exc}", file=sys.stderr)
+                    print(f"rpent tool-eval: {exc}", file=sys.stderr)
                     return 2
         elif not help_mode:
             print(
-                f"rpent-tool-eval: cases file not found: {known.cases}",
+                f"rpent tool-eval: cases file not found: {known.cases}",
                 file=sys.stderr,
             )
             return 2
 
     if bundle is not None and known.robot is not None and known.robot != bundle.robot:
         print(
-            f"rpent-tool-eval: --robot {known.robot!r} does not match bundle robot "
+            f"rpent tool-eval: --robot {known.robot!r} does not match bundle robot "
             f"{bundle.robot!r}",
             file=sys.stderr,
         )
@@ -93,13 +93,13 @@ def _run_spec(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
     robot_name = known.robot or (bundle.robot if bundle is not None else None)
 
     parser = argparse.ArgumentParser(
-        prog=f"rpent-tool-eval {tool}", description=spec.description
+        prog=f"rpent tool-eval {tool}", description=spec.description
     )
     parser.add_argument(
         "--cases",
         type=Path,
         required=True,
-        help=f"Replay bundle JSON exported by `rpent-tool-cases {spec.tool_name}`.",
+        help=f"Replay bundle JSON exported by `rpent tool-cases {spec.tool_name}`.",
     )
     parser.add_argument(
         "--robot",
@@ -128,7 +128,7 @@ def _run_spec(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
     try:
         robot_spec = get_robot_spec(robot_name)
     except ValueError as exc:
-        print(f"rpent-tool-eval: {exc}", file=sys.stderr)
+        print(f"rpent tool-eval: {exc}", file=sys.stderr)
         return 2
 
     robot_spec.add_cli_args(parser, True)
@@ -138,7 +138,7 @@ def _run_spec(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
     try:
         if args.output is not None and args.output.is_dir():
             print(
-                f"rpent-tool-eval: --output requires a file path, got directory {args.output}",
+                f"rpent tool-eval: --output requires a file path, got directory {args.output}",
                 file=sys.stderr,
             )
             return 2
@@ -148,7 +148,7 @@ def _run_spec(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
             and not args.log_dir.is_dir()
         ):
             print(
-                f"rpent-tool-eval: --log-dir requires a directory, got {args.log_dir}",
+                f"rpent tool-eval: --log-dir requires a directory, got {args.log_dir}",
                 file=sys.stderr,
             )
             return 2
@@ -161,7 +161,7 @@ def _run_spec(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
             output_path=args.output,
         )
     except (EvalInfrastructureError, OSError, ValueError) as exc:
-        print(f"rpent-tool-eval: {exc}", file=sys.stderr)
+        print(f"rpent tool-eval: {exc}", file=sys.stderr)
         return 1
 
     summary = {
@@ -215,7 +215,7 @@ def dispatch_tool_command(
             raise
         print(
             f"{prog}: no robot packages found. From an RPent source checkout, run "
-            "`./rpent-install.sh install robot-<name> --venv <venv>` and use that "
+            "`rpent install --robot <name> --venv <venv>` and use that "
             "environment for this command.",
             file=sys.stderr,
         )
@@ -225,7 +225,7 @@ def dispatch_tool_command(
 def main(argv: Sequence[str] | None = None) -> int:
     """Run a tool evaluation against an exported replay bundle."""
     return dispatch_tool_command(
-        argv, prog="rpent-tool-eval", print_help=_print_help, run=_run_spec
+        argv, prog="rpent tool-eval", print_help=_print_help, run=_run_spec
     )
 
 

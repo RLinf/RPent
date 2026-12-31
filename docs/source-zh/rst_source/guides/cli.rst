@@ -11,12 +11,13 @@
 子命令
 ------
 
-无需手动激活虚拟环境即可在目标环境中运行：将 ``--venv <目录>`` 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory`` 或 ``rpent flywheel`` 之后：
+在 ``rpent run``、``rpent check-llm``、``rpent memory``、``rpent flywheel``、``rpent tool-cases`` 或 ``rpent tool-eval`` 后紧跟 ``--venv <目录>``，即可选择虚拟环境，无需手动激活。
 
 .. code-block:: bash
 
    rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
    rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
+   rpent tool-eval --venv .venv-libero move_to --help
 
 .. list-table::
    :header-rows: 1
@@ -38,6 +39,10 @@
      - 校验、合并或重建本地任务记忆索引（见 :doc:`memory`）。
    * - ``rpent flywheel``
      - 导出采集轨迹用于 VLA 或 VLM 训练（见 :doc:`flywheel`）。
+   * - ``rpent tool-cases``
+     - 从录制的轨迹中导出工具评测用例（见 :doc:`tool_evaluation`）。
+   * - ``rpent tool-eval``
+     - 回放用例，评测工具表现。
 
 常用参数
 ------------
@@ -251,7 +256,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
 工具评测
 --------
 
-在评测模式下用 ``--record-trajectory`` 录制轨迹后，先用 ``rpent-tool-cases`` 导出用例，再用 ``rpent-tool-eval`` 评测工具。支持的工具、命令示例和报告解读见 :doc:`tool_evaluation`。
+在评测模式下用 ``--record-trajectory`` 录制轨迹后，先用 ``rpent tool-cases`` 导出用例，再用 ``rpent tool-eval`` 评测工具。支持的工具、命令示例和报告解读见 :doc:`tool_evaluation`。
 
 .. _run-output-files:
 

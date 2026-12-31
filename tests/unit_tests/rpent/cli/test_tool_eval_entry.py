@@ -22,7 +22,7 @@ from dataclasses import replace
 
 import pytest
 
-from rpent.cli import tool_cases, tool_eval
+from rpent.cli import entry, tool_cases, tool_eval
 from rpent.evaluation.motion import get_move_to_eval_spec
 from rpent.robots import get_robot_spec
 
@@ -47,8 +47,8 @@ def bundle(tmp_path):
 @pytest.mark.parametrize(
     "cli,command,option",
     [
-        (tool_eval, "rpent-tool-eval", "--cases"),
-        (tool_cases, "rpent-tool-cases", "--input"),
+        (tool_eval, "tool-eval", "--cases"),
+        (tool_cases, "tool-cases", "--input"),
     ],
 )
 def test_core_only_help(cli, command, option, monkeypatch, capsys):
@@ -57,13 +57,15 @@ def test_core_only_help(cli, command, option, monkeypatch, capsys):
     for args, status in [([], 2), (["--help"], 0)]:
         assert cli.main(args) == status
         out = capsys.readouterr().out
-        assert f"usage: {command} <tool>" in out and "move_to" in out
+        assert f"usage: rpent {command} <tool>" in out and "move_to" in out
+        assert entry.main([command, *args]) == status
+        assert capsys.readouterr().out == out
 
     with pytest.raises(SystemExit) as exc:
         cli.main(["move_to", "--help"])
     assert exc.value.code == 0
     out = capsys.readouterr().out
-    assert f"usage: {command} move_to" in out and option in out
+    assert f"usage: rpent {command} move_to" in out and option in out
 
 
 @pytest.mark.parametrize(
@@ -110,7 +112,7 @@ def test_write_failure_does_not_print_success(bundle, monkeypatch, capsys):
         == 1
     )
     captured = capsys.readouterr()
-    assert "rpent-tool-eval: disk full" in captured.err
+    assert "rpent tool-eval: disk full" in captured.err
     assert not captured.out and not output.exists()
 
 
@@ -155,7 +157,7 @@ def test_missing_robot_package_explains_installation(bundle, monkeypatch, capsys
     ]:
         assert cli.main(["move_to", *args]) == 1
         captured = capsys.readouterr()
-        assert "./rpent-install.sh install robot-<name>" in captured.err
+        assert "rpent install --robot <name>" in captured.err
         assert not captured.out
     assert not output.exists()
 

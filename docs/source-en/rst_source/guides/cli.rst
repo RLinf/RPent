@@ -14,13 +14,14 @@ Subcommands
 -----------
 
 To run without activating a virtual environment, pass ``--venv <dir>``
-immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``, or
-``rpent flywheel``:
+immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``,
+``rpent flywheel``, ``rpent tool-cases``, or ``rpent tool-eval``.
 
 .. code-block:: bash
 
    rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
    rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
+   rpent tool-eval --venv .venv-libero move_to --help
 
 .. list-table::
    :header-rows: 1
@@ -42,6 +43,10 @@ immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``, or
      - Validate, merge, or reindex local task memory (see :doc:`memory`).
    * - ``rpent flywheel``
      - Export recorded trajectories for VLA or VLM training (see :doc:`flywheel`).
+   * - ``rpent tool-cases``
+     - Export tool evaluation cases from recorded trajectories (see :doc:`tool_evaluation`).
+   * - ``rpent tool-eval``
+     - Replay the cases and measure tool performance.
 
 Common Options
 --------------
@@ -294,8 +299,8 @@ When using external MCP servers via ``--mcp-config``, ``MCP_CALL_TIMEOUT_S`` (po
 Tool Evaluation
 ---------------
 
-Use ``rpent-tool-cases`` to export cases from trajectories recorded in
-evaluation mode with ``--record-trajectory``. Run ``rpent-tool-eval`` to
+Use ``rpent tool-cases`` to export cases from trajectories recorded in
+evaluation mode with ``--record-trajectory``. Run ``rpent tool-eval`` to
 evaluate the tool on those cases. See :doc:`tool_evaluation` for supported
 tools, example commands, and help reading the report.
 

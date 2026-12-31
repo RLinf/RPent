@@ -17,7 +17,7 @@ RPent 可以从轨迹中导出工具调用作为评测用例。修改工具后�
      - 检查工具是否报告末端执行器已到达目标
      - LIBERO、RoboCasa365、RoboTwin、RoboDojo
 
-只安装核心 wheel 即可用 ``rpent-tool-eval --help`` 查看可评测的工具，用 ``rpent-tool-cases move_to --help`` 查看导出参数。
+只安装核心 wheel 即可用 ``rpent tool-eval --help`` 查看可评测的工具，用 ``rpent tool-cases move_to --help`` 查看导出参数。
 
 导出或回放用例前，请按 :doc:`安装指南 <../get_started/installation>` 从 RPent 源码仓库创建对应的机器人环境。其他机器人如何接入工具评测，见 :ref:`add-robot-tool-evaluation`。
 
@@ -26,21 +26,21 @@ RPent 可以从轨迹中导出工具调用作为评测用例。修改工具后�
 
 以 LIBERO 的 ``move_to`` 为例，在评测模式下 :doc:`录制轨迹 <flywheel>`。运行任务时加上 ``--record-trajectory --output-dir outputs/``，确保轨迹中有 ``move_to`` 调用。
 
-用 ``rpent-tool-cases`` 从 ``outputs/`` 下的 LIBERO 轨迹中离线导出失败用例，保存到 ``cases.json``。若有成功调用，下面的命令还会抽取一条做回归测试。
+用 ``rpent tool-cases`` 从 ``outputs/`` 下的 LIBERO 轨迹中离线导出失败用例，保存到 ``cases.json``。若有成功调用，下面的命令还会抽取一条做回归测试。
 
 .. code-block:: bash
 
-   rpent-tool-cases move_to --robot libero --input outputs/ \
+   rpent tool-cases move_to --robot libero --input outputs/ \
        --good-sample 1 --output cases.json
 
 运行评测
 --------
 
-先按 :doc:`LIBERO <../simulators/libero>` 指南配置仿真器和场景资源。``rpent-tool-eval`` 读取 ``cases.json`` 中的用例，评测 ``move_to``，并将结果写入 ``report.json``。
+先按 :doc:`LIBERO <../simulators/libero>` 指南配置仿真器和场景资源。``rpent tool-eval`` 读取 ``cases.json`` 中的用例，评测 ``move_to``，并将结果写入 ``report.json``。
 
 .. code-block:: bash
 
-   rpent-tool-eval move_to --cases cases.json --output report.json
+   rpent tool-eval move_to --cases cases.json --output report.json
 
 评测每条用例时，RPent 先重置环境，按实际执行顺序回放动作，恢复到原调用前的状态。随后，RPent 构造机器人的工具包，用原参数调用其中注册的 ``move_to``。
 

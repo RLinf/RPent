@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Entry point for the ``rpent-tool-cases`` console script."""
+"""Export replay cases with ``rpent tool-cases``."""
 
 from __future__ import annotations
 
@@ -28,26 +28,26 @@ from rpent.evaluation import ToolEvalSpec, add_replay_export_args, export_replay
 def _print_help(available: tuple[str, ...]) -> None:
     tools_text = ", ".join(available) if available else "(none found)"
     print(
-        "usage: rpent-tool-cases <tool> [options ...]\n"
+        "usage: rpent tool-cases <tool> [options ...]\n"
         "\n"
         "Export tool bad cases and optional regression samples from recorded\n"
         "trajectories.\n"
         f"Available tools: {tools_text}\n"
         "\n"
-        "Run `rpent-tool-cases <tool> --help` for export options."
+        "Run `rpent tool-cases <tool> --help` for export options."
     )
 
 
 def _export(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
     if spec.classify_call is None:
         print(
-            f"rpent-tool-cases: tool {tool!r} does not define a case exporter",
+            f"rpent tool-cases: tool {tool!r} does not define a case exporter",
             file=sys.stderr,
         )
         return 2
 
     parser = argparse.ArgumentParser(
-        prog=f"rpent-tool-cases {tool}",
+        prog=f"rpent tool-cases {tool}",
         description=f"Export evaluation cases for {spec.tool_name}.",
     )
     add_replay_export_args(parser)
@@ -64,7 +64,7 @@ def _export(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
             seed=parsed.seed,
         )
     except (OSError, ValueError) as exc:
-        print(f"rpent-tool-cases: {exc}", file=sys.stderr)
+        print(f"rpent tool-cases: {exc}", file=sys.stderr)
         return 1
 
     print(json.dumps(summary, indent=2))
@@ -74,7 +74,7 @@ def _export(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     """Export evaluation cases from recorded tool calls."""
     return dispatch_tool_command(
-        argv, prog="rpent-tool-cases", print_help=_print_help, run=_export
+        argv, prog="rpent tool-cases", print_help=_print_help, run=_export
     )
 
 

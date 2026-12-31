@@ -19,8 +19,8 @@ Supported Tools
      - Whether the tool reports that the end effector reached the target
      - LIBERO, RoboCasa365, RoboTwin, RoboDojo
 
-You can run ``rpent-tool-eval --help`` to list supported tools and
-``rpent-tool-cases move_to --help`` to see export options, even if you
+You can run ``rpent tool-eval --help`` to list supported tools and
+``rpent tool-cases move_to --help`` to see export options, even if you
 installed only the core wheel.
 
 Before exporting or replaying cases, follow :doc:`../get_started/installation`
@@ -35,26 +35,26 @@ This example evaluates ``move_to`` on LIBERO. To :doc:`record a trajectory
 ``--record-trajectory --output-dir outputs/``. Make sure the recording
 includes ``move_to`` calls.
 
-Use ``rpent-tool-cases`` to export failed calls from the LIBERO recordings
+Use ``rpent tool-cases`` to export failed calls from the LIBERO recordings
 under ``outputs/`` to ``cases.json``. Export runs offline. This command also
 samples one successful call for regression testing if available.
 
 .. code-block:: bash
 
-   rpent-tool-cases move_to --robot libero --input outputs/ \
+   rpent tool-cases move_to --robot libero --input outputs/ \
        --good-sample 1 --output cases.json
 
 Run the Evaluation
 ------------------
 
 Set up the simulator and assets as described in the
-:doc:`LIBERO guide <../simulators/libero>`. Run ``rpent-tool-eval`` to evaluate
+:doc:`LIBERO guide <../simulators/libero>`. Run ``rpent tool-eval`` to evaluate
 ``move_to`` against the cases in ``cases.json`` and save the results to
 ``report.json``.
 
 .. code-block:: bash
 
-   rpent-tool-eval move_to --cases cases.json --output report.json
+   rpent tool-eval move_to --cases cases.json --output report.json
 
 For each case, RPent resets the environment and replays actions in execution
 order to restore the state just before the original call. It then builds
