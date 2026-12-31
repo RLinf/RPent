@@ -97,9 +97,9 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
    from typing import TYPE_CHECKING, Any
 
    if TYPE_CHECKING:
-       from robots.myrobot.robot_spec import get_robot_spec, get_toolkit
+       from robots.myrobot.robot_spec import get_robot_spec, open_session
 
-   __all__ = ["get_robot_spec", "get_toolkit"]
+   __all__ = ["get_robot_spec", "open_session"]
 
 
    def __getattr__(name: str) -> Any:
@@ -118,6 +118,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
    from rpent.memory import MemoryManager
    from rpent.robots.robot_spec import RobotSpec, RunConfig
    from rpent.robots.prompt_bundle import PromptBundle
+   from rpent.robots.session import RobotSession
    from rpent.utils.config import get_memory_dir
    from robots.myrobot.prompt_bundle import system_prompt, user_prompt
 
@@ -133,23 +134,26 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
            resolve_dashboard=lambda args: MYROBOT_DASHBOARD_SPEC,
        )
 
-   def get_toolkit(
+   def open_session(
        *,
        runtime_kwargs,
        dashboard_events: DashboardEventSink,
        config: RunConfig,
-   ):
+   ) -> RobotSession:
        from robots.myrobot.toolkit import MyRobotToolkit
        memory = None
        if config.use_memory:
            memory = MemoryManager(
                root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
            )
-       return MyRobotToolkit(
+       toolkit = MyRobotToolkit(
            runtime_kwargs=runtime_kwargs,
            dashboard_events=dashboard_events,
            memory=memory,
        )
+       session = RobotSession(toolkit, name="myrobot")
+       session.on_close("myrobot.cleanup", toolkit.save_artifacts)
+       return session
 
    def _add_cli_args(parser, use_dashboard) -> None:
        """向共享 parser 注册机器人参数。见第 4 节。"""
@@ -177,7 +181,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
 
 ``resolve_dashboard(args)`` 回调接收解析后的会话参数，可根据 ``--am-backend`` 等选项选择组件。固定布局直接返回静态配置即可，如上例所示。实体环境检查和 Dashboard 启动均调用此回调。
 
-``prepare_prompt_vars`` 是可选钩子：在 ``init_runtime`` 连接任务后细化 Prompt 变量，例如列出服务实际注册的工具。返回的映射会合并到 ``RunConfig.prompt_vars``，供用户 Prompt 与系统 Prompt 渲染；交互式 CLI 的首条消息仍采用合并前的结果作为可编辑默认值。若 ``get_toolkit`` 也需要这些运行时信息，应让它和 Prompt 根据同一份信息生成工具列表，确保 Prompt 列出的工具与 Toolkit 实际注册的工具一致。
+``prepare_prompt_vars`` 是可选钩子：在 ``open_runtime``\ （或兼容回退钩子 ``init_runtime``\ ）经由 :func:`~rpent.robots.runtime.open_robot_runtime` 连接任务后细化 Prompt 变量，例如列出服务实际注册的工具。返回的映射会合并到 ``RunConfig.prompt_vars``，供用户 Prompt 与系统 Prompt 渲染；交互式 CLI 的首条消息仍采用合并前的结果作为可编辑默认值。若 ``open_session`` 也需要这些运行时信息，应让它和 Prompt 根据同一份信息生成工具列表，确保 Prompt 列出的工具与 Toolkit 实际注册的工具一致。
 
 下文依次说明这些模块需要实现的内容。``_add_cli_args`` 和 ``_parse_config`` 见第 4 节，runtime 钩子见第 5 节。
 
@@ -373,9 +377,9 @@ toolkit 模块通常包含四部分：
 - 在 ``super().__init__(...)`` 中传入 ``memory``\ （``MemoryManager | None``）和 ``state``。仅在 ``config.use_memory`` 为真时构造 ``MemoryManager``，构造时设置 ``memory_access`` 和 ``inbox_cell_tag``。评测默认以只读方式访问记忆。
 - 在 ``__init__`` 中通过自定义的初始化辅助方法构建 primitives（LIBERO 中的方法名为 ``init_primitives``；它会调用 ``EnvState.reset()``、构造原语并 dump 第 0 步）,
 - 用 ``self.add_tools(iter_tools(self._primitives))`` 或 ``self.add_tool(definition)`` 注册绑定后的工具；通过 ``definition.with_handler(...)`` 绑定内部资源或执行检查，由 Toolkit 采集动作后的状态；
-- 重写 ``close()``，通过 ``EnvState`` 保存 agent 侧剩余工件（例如 ``state.save("episode.mp4", frames, step=None)``）。
+- 在 ``open_session`` 中通过 ``session.on_close(name, fn)`` 注册会话级清理回调（例如通过 ``EnvState`` 保存 agent 侧剩余工件：``state.save("episode.mp4", frames, step=None)``），不要在 ``Toolkit`` 上重写 ``close()`` 方法。
 
-``runtime_kwargs`` 由 ``robot_spec.py:get_toolkit`` 转发给 toolkit，再原样传入 primitives 的 ``__init__``。其中通常包含 ``{"env": MyEnvClient(...), "model": VLAClient(...), ...}``。
+``runtime_kwargs`` 由 ``robot_spec.py:open_session`` 转发给 toolkit，再原样传入 primitives 的 ``__init__``。其中通常包含 ``{"env": MyEnvClient(...), "model": VLAClient(...), ...}``。
 
 .. _add-robot-move-to:
 
@@ -488,16 +492,16 @@ toolkit 模块通常包含四部分：
 
 用 ``rpent.tools.exploration`` 中的 ``AttemptBudget`` 按会话统计探索尝试次数，配合 ``exploration_finish_refusal`` 和 ``exploration_reset_refusal`` 复用探索模式的 ``finish`` 与 ``reset`` 校验。如果显式重置后才开始首次尝试，传入 ``initial_attempt=0`` 或 ``initial_session_attempt=0``。
 
-用 ``rpent.session.video`` 中的 ``EpisodeVideoRecorder`` 保存 Dashboard 动作片段和 ``episode.mp4``。原语类需提供 ``start_recording``、``recorded_frame_count``、``frame_slice`` 和 ``stop_recording``。在 recorder 上，初始化原语后调用 ``start``，每步状态采集前后分别调用 ``take_clip_start`` 和 ``save_action_clip``，在 ``close`` 中调用 ``save_episode_video``。
+用 ``rpent.session.video`` 中的 ``EpisodeVideoRecorder`` 保存 Dashboard 动作片段和 ``episode.mp4``。原语类需提供 ``start_recording``、``recorded_frame_count``、``frame_slice`` 和 ``stop_recording``。在 recorder 上，初始化原语后调用 ``start``，每步状态采集前后分别调用 ``take_clip_start`` 和 ``save_action_clip``，并在 ``open_session`` 中通过 ``session.on_close(...)`` 注册 ``save_episode_video``。
 
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~
 
-默认情况下，RPent 会在 ``get_toolkit`` 返回后自动注册 ``--mcp-config``\ （YAML 文件路径）与 ``RunConfig.mcp_servers`` 中的全部外部 MCP 服务，大多数机器人无需编写额外代码（见 :ref:`external-mcp-servers`\ ）。如果机器人需要限定某个服务的可用工具，或要求某组工具与机器人动作互斥执行（``sync_with_robot=True``），可在 ``get_toolkit`` 返回前调用 ``Toolkit.add_mcp_tools``：
+默认情况下，RPent 会在 ``open_session`` 返回后自动注册 ``--mcp-config``\ （YAML 文件路径）与 ``RunConfig.mcp_servers`` 中的全部外部 MCP 服务，大多数机器人无需编写额外代码（见 :ref:`external-mcp-servers`\ ）。如果机器人需要限定某个服务的可用工具，或要求某组工具与机器人动作互斥执行（``sync_with_robot=True``），可在将 toolkit 封装为 ``RobotSession`` 并从 ``open_session`` 返回前调用 ``Toolkit.add_mcp_tools``：
 
 .. code-block:: python
 
-   def get_toolkit(*, runtime_kwargs, dashboard_events, config):
+   def open_session(*, runtime_kwargs, dashboard_events, config) -> RobotSession:
        memory = None
        if config.use_memory:
            memory = MemoryManager(
@@ -514,7 +518,7 @@ toolkit 模块通常包含四部分：
                tools={"dock": ["set_charging_dock", "read_battery"]},
                sync_with_robot=True,
            )
-       return toolkit
+       return RobotSession(toolkit, name="myrobot")
 
 自动注册流程会跳过已通过 ``add_mcp_tools`` 注册的服务，不会重复挂载。如果传入了未声明的服务名，或指定了被该服务 YAML ``tools`` 列表排除的工具，``add_mcp_tools`` 会抛出 ``ValueError``。设置 ``sync_with_robot=True`` 后，这些工具与机器人动作互斥执行（不会并发运行），执行后会触发 ``get_env_state`` 采集观测，并将远端返回内容保存在观测的 ``tool_result`` 字段中。
 
@@ -568,7 +572,9 @@ toolkit 模块通常包含四部分：
 5. Runtime 初始化钩子
 ---------------------
 
-``init_runtime`` 返回 ``(owned_daemons, runtime_kwargs)``：
+新增机器人推荐实现 ``open_runtime``，通过 :func:`~rpent.robots.runtime.start_services` 返回 :class:`~rpent.robots.runtime.RobotRuntime`\ 。runner 统一调用 :func:`~rpent.robots.runtime.open_robot_runtime`\ ：优先使用 ``open_runtime``，未定义时再通过 ``RobotRuntime.from_init_runtime`` 适配兼容钩子 ``init_runtime``\ 。
+
+兼容钩子 ``init_runtime`` 返回 ``(owned_daemons, runtime_kwargs)``：
 
 - ``owned_daemons: list[ProcessDaemon]`` 只包含当前进程实际启动的子进程，当前 runner 会在清理阶段停止它们。连接外部 endpoint 时，不能把外部服务加入该列表。
 - ``runtime_kwargs: dict`` 会传给 toolkit 构造器，再由后者传入 primitives 的 ``__init__``。完整参数通常包含 ``{"env": MyEnvClient(...), "model": VLAClient(...)}``，以及其他辅助 client。

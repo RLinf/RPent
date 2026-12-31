@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from argparse import Namespace
 
-from robots.efe.robot_spec import get_toolkit
+from robots.efe.robot_spec import open_session
 from robots.efe.toolkit import EfeToolkit
 from rpent.cli.policy import configure_policy
 from rpent.dashboard.events import NullDashboardEventSink
@@ -96,11 +96,12 @@ def test_code_policy_builds_efe_toolkit_without_memory(tmp_path, efe_client):
         ),
         Namespace(policy_mode="code", no_am=False),
     )
-    toolkit = get_toolkit(
+    session = open_session(
         runtime_kwargs={"client": efe_client},
         dashboard_events=NullDashboardEventSink(),
         config=config,
     )
+    toolkit = session.toolkit
     assert toolkit.memory is None
     assert {item.name for item in toolkit.list_tools()} == {
         "finish",

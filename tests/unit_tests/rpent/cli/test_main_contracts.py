@@ -862,6 +862,20 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
         def stop(self) -> None:
             self.stopped = True
 
+    class FakeSession:
+        def __init__(self, tk: FakeToolkit) -> None:
+            self.toolkit = tk
+            self.errors: tuple[Any, ...] = ()
+            self.closed = False
+
+        def on_close(self, name: str, fn: Any) -> None:
+            del name, fn
+
+        def close(self) -> list[Any]:
+            self.closed = True
+            self.toolkit.closed = True
+            return []
+
     class FakeToolkit(Toolkit):
         def __init__(self) -> None:
             self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -884,10 +898,6 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
                     "summary": args["summary"],
                 },
             )
-
-        def close(self) -> None:
-            self.closed = True
-            super().close()
 
         def solved(self) -> bool:
             return outcome != "request_budget" and any(
@@ -1002,14 +1012,14 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
             )
         return planner
 
-    def get_toolkit(*args: Any, **kwargs: Any) -> FakeToolkit:
+    def open_robot_session(*args: Any, **kwargs: Any) -> FakeSession:
         nonlocal toolkit
-        calls["get_toolkit"] = (args, kwargs)
+        calls["open_robot_session"] = (args, kwargs)
         toolkit = FakeToolkit()
         toolkits.append(toolkit)
         toolkit._state = EnvState(kwargs["state_output_dir"])
         stores.append(toolkit.state)
-        return toolkit
+        return FakeSession(toolkit)
 
     def reject_memory_sync(*args: Any, **kwargs: Any) -> None:
         raise AssertionError(f"CPU-only smoke test tried to sync memory: {args!r}")
@@ -1018,7 +1028,7 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
     monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
     monkeypatch.setattr(cli, "get_robot_spec", lambda name: robot_spec)
     monkeypatch.setattr(cli, "build_planner", build_planner)
-    monkeypatch.setattr(cli, "get_toolkit", get_toolkit)
+    monkeypatch.setattr(cli, "open_robot_session", open_robot_session)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(
         "rpent.cli.tui.start_interactive_reader",
@@ -1082,9 +1092,9 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
         assert not list(tmp_path.glob("**/trajectories"))
     assert toolkit.closed is True
     assert daemon.stopped is True
-    assert calls["get_toolkit"][1]["runtime_kwargs"] == {"runtime": "simulated"}
-    assert calls["get_toolkit"][1]["mode"] == "exploration"
-    assert calls["get_toolkit"][1]["attempts_per_session"] == 2
+    assert calls["open_robot_session"][1]["runtime_kwargs"] == {"runtime": "simulated"}
+    assert calls["open_robot_session"][1]["mode"] == "exploration"
+    assert calls["open_robot_session"][1]["attempts_per_session"] == 2
     transcript = json.loads((tmp_path / "transcript_libero_s0.json").read_text())
     if outcome == "request_budget":
         assert calls["planner_count"] == 2
@@ -1198,8 +1208,17 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
         def solved(self) -> bool:
             return False
 
-        def close(self) -> None:
-            self.closed = True
+    class FakeSession:
+        def __init__(self, tk: FakeToolkit) -> None:
+            self.toolkit = tk
+            self.errors: tuple[Any, ...] = ()
+
+        def on_close(self, name: str, fn: Any) -> None:
+            del name, fn
+
+        def close(self) -> list[Any]:
+            self.toolkit.closed = True
+            return []
 
     class FakePlanner:
         def effective_system_prompt(self, base_prompt: str, toolkit: Any = None) -> str:
@@ -1294,7 +1313,9 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
     monkeypatch.setattr(cli, "enumerate_robots", lambda: ("testrobot",))
     monkeypatch.setattr(cli, "get_robot_spec", lambda name: robot_spec)
     monkeypatch.setattr(cli, "build_planner", lambda *args, **kwargs: FakePlanner())
-    monkeypatch.setattr(cli, "get_toolkit", lambda *args, **kwargs: robot_toolkit)
+    monkeypatch.setattr(
+        cli, "open_robot_session", lambda *args, **kwargs: FakeSession(robot_toolkit)
+    )
     monkeypatch.setattr(
         sys,
         "argv",
@@ -1367,7 +1388,7 @@ def test_full_cli_renders_code_prompt_with_the_robot_tool_api(
         """Inspect the scene."""
         return ToolResult(data={})
 
-    def make_toolkit(name, *, dashboard_events, config, runtime_kwargs):
+    def make_session(name, *, dashboard_events, config, runtime_kwargs):
         assert not config.use_memory
         assert runtime_kwargs == {"scene": "drawer"}
         toolkit = Toolkit(
@@ -1376,7 +1397,9 @@ def test_full_cli_renders_code_prompt_with_the_robot_tool_api(
             memory=None,
         )
         toolkit.add_tool(inspect_scene)
-        return toolkit
+        return SimpleNamespace(
+            toolkit=toolkit, errors=(), on_close=lambda *_: None, close=lambda: []
+        )
 
     def solve(*, system_prompt, toolkit, **kwargs):
         assert "Inspect the drawer." in system_prompt
@@ -1398,7 +1421,7 @@ def test_full_cli_renders_code_prompt_with_the_robot_tool_api(
     )
     monkeypatch.setattr(cli, "enumerate_robots", lambda: (spec.name,))
     monkeypatch.setattr(cli, "get_robot_spec", lambda name: spec)
-    monkeypatch.setattr(cli, "get_toolkit", make_toolkit)
+    monkeypatch.setattr(cli, "open_robot_session", make_session)
     monkeypatch.setattr(
         cli, "build_planner", lambda *a, **kw: SimpleNamespace(solve=solve)
     )
@@ -1558,8 +1581,9 @@ def test_main_cleans_up_daemons_clients_and_operator_on_await_first_prompt_inter
         ],
     )
 
-    with pytest.raises(KeyboardInterrupt, match="ctrl-c"):
-        cli.main()
+    import signal
+
+    assert cli.main() == 128 + signal.SIGINT
 
     assert order == ["client:wam", "daemon:second", "daemon:first"]
 
@@ -1657,13 +1681,13 @@ def test_cli_loads_mcp_config_and_merges_with_robot_servers(
             mcp_servers=(McpServerSpec(name="dock", url="http://127.0.0.1:8766/mcp"),),
         )
 
-    def fake_get_toolkit(name: str, **kwargs: Any) -> Any:
+    def fake_open_robot_session(name: str, **kwargs: Any) -> Any:
         del name
         captured_configs.append(kwargs["config"])
         raise RuntimeError("stop after toolkit capture")
 
     monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
-    monkeypatch.setattr(cli, "get_toolkit", fake_get_toolkit)
+    monkeypatch.setattr(cli, "open_robot_session", fake_open_robot_session)
     monkeypatch.setattr(
         cli,
         "get_robot_spec",
@@ -2000,9 +2024,17 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
     monkeypatch.setattr(cli, "build_planner", lambda *a, **kw: _FakePlanner())
     monkeypatch.setattr(
         cli,
-        "get_toolkit",
+        "open_robot_session",
         lambda *a, **kw: SimpleNamespace(
-            memory=None, state=object(), list_tools=lambda: (), close=lambda: None
+            toolkit=SimpleNamespace(
+                memory=None,
+                state=object(),
+                list_tools=lambda: (),
+                cancel_active_and_wait=lambda: None,
+            ),
+            errors=(),
+            on_close=lambda *_: None,
+            close=lambda: [],
         ),
     )
     monkeypatch.setattr(cli, "planner_policy", _planner_policy)

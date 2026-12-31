@@ -362,4 +362,4 @@ def planner_policy(
                 },
             )
         finally:
-            policy_tools.close()
+            policy_tools.stop_calls()

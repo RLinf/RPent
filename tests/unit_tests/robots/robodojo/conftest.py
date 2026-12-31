@@ -362,35 +362,42 @@ def policy_runtime():
 
 @pytest.fixture
 def policy_toolkit(monkeypatch, tmp_path):
-    from robots.robodojo.toolkit import RoboDojoToolkit
+    from robots.robodojo import robot_spec
     from rpent.dashboard.events import NullDashboardEventSink
-    from rpent.memory import MemoryManager
+    from rpent.robots.robot_spec import RunConfig
     from rpent.utils import logging
 
     monkeypatch.setattr(logging, "_output_dir", tmp_path)
-    instances = []
+    sessions = []
 
     def build(backend, limit=100, done_at=None, mode="evaluation", **kwargs):
         env = FakeEnv(limit, done_at, record_vpp2_history=backend == "vpp2")
         policy = VPP2Policy(env) if backend == "vpp2" else EpisodePolicy()
-        kit = RoboDojoToolkit(
-            primitives_kwargs={
+        state_dir = tmp_path / str(len(sessions))
+        session = robot_spec.open_session(
+            runtime_kwargs={
                 "env": env,
                 "vla_client": policy,
                 "vla_backend": backend,
                 **kwargs,
             },
             dashboard_events=NullDashboardEventSink(),
-            memory=MemoryManager(tmp_path / "memory"),
-            state_output_dir=tmp_path / str(len(instances)),
+            config=RunConfig(
+                recipe_tag="test",
+                output_dir=state_dir,
+                prompt_vars={"memory_dir": str(tmp_path / "memory")},
+                task_desc={"task": "test"},
+            ),
+            state_output_dir=state_dir,
             mode=mode,
         )
-        instances.append(kit)
-        return env, policy, kit
+        sessions.append(session)
+        return env, policy, session.toolkit
 
+    build.sessions = sessions
     yield build
-    for kit in instances:
-        kit.close()
+    for session in sessions:
+        session.close()
 
 
 @pytest.fixture

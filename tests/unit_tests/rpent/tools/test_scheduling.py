@@ -77,7 +77,7 @@ def scheduled(tmp_path):
             yield toolkit, pool
         finally:
             toolkit.release_all()
-    toolkit.close()
+    toolkit.stop_calls()
 
 
 def submit(pool, toolkit, label):
@@ -141,7 +141,9 @@ def test_cancel_drains_shared_and_queued_calls_then_requires_resume(scheduled, c
         assert toolkit.entered[label].wait(3)
     waiting = submit(pool, toolkit, "write1")
     wait_pending(toolkit, 1)
-    cancel = pool.submit(toolkit.close if close else toolkit.cancel_active_and_wait)
+    cancel = pool.submit(
+        toolkit.stop_calls if close else toolkit.cancel_active_and_wait
+    )
     assert waiting.result(timeout=3).data["code"] == "tool_cancelled"
     assert not cancel.done()
     with pytest.raises(RuntimeError, match="cleanup"):
@@ -162,7 +164,7 @@ def test_close_waits_for_final_capture(scheduled):
     assert toolkit.entered["write1"].wait(3)
     toolkit.release["write1"].set()
     assert toolkit.captured.wait(3)
-    closing = pool.submit(toolkit.close)
+    closing = pool.submit(toolkit.stop_calls)
     with toolkit._scheduler.condition:
         assert toolkit._scheduler.condition.wait_for(
             lambda: toolkit._scheduler.closed, timeout=3
@@ -240,7 +242,7 @@ def test_readonly_batch_operation_avoids_writer_deadlock_and_enforces_budget(
         finally:
             release_batch.set()
             toolkit.release_all()
-            toolkit.close()
+            toolkit.stop_calls()
 
     with pytest.raises(ValueError, match="non-negative integer"):
         with toolkit.readonly_batch_operation(-1):
@@ -313,7 +315,7 @@ def test_execute_readonly_batch_validation_partial_budget_and_cancellation() -> 
     assert kit.tool_calls_used == 2
 
     # Closed toolkit returns independent tool_cancelled results for valid entries.
-    kit.close()
+    kit.stop_calls()
     cancelled = kit.execute_readonly_batch(
         [("read", {"key": "x"}), ("read", {"key": "y"})]
     )
@@ -444,7 +446,7 @@ def test_readonly_batch_writer_priority_cancellation_and_exception_cleanup(
     finally:
         kit.write_release.set()
         call1_release.set()
-        kit.close()
+        kit.stop_calls()
 
 
 def test_cancel_guarded_guard_false_is_noop_and_callbacks_run_unlocked(tmp_path):

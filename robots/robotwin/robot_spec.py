@@ -21,6 +21,7 @@ import os
 import socket
 import sys
 import time
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,6 +51,7 @@ from rpent.robots.runtime import (
     try_spawn_server,
     try_wait_server,
 )
+from rpent.robots.session import RobotSession
 from rpent.utils.config import (
     add_cuda_device_arg,
     get_memory_dir,
@@ -181,7 +183,7 @@ def get_robot_spec() -> RobotSpec:
     )
 
 
-def get_toolkit(
+def open_session(
     *,
     runtime_kwargs: dict[str, Any],
     dashboard_events: DashboardEventSink,
@@ -189,8 +191,8 @@ def get_toolkit(
     mode: str = "evaluation",
     attempts_per_session: int = 0,
     state_output_dir: Path | str | None = None,
-):
-    """Return the RoboTwin toolkit for the current session."""
+) -> RobotSession:
+    """Open the RoboTwin session and register its video flush hook."""
     from robots.robotwin.toolkit import RoboTwinToolkit
 
     memory = None
@@ -200,7 +202,7 @@ def get_toolkit(
             memory_access="inbox_write" if mode == "exploration" else "read_only",
             inbox_cell_tag=config.recipe_tag if mode == "exploration" else None,
         )
-    return RoboTwinToolkit(
+    toolkit = RoboTwinToolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
         memory=memory,
@@ -209,6 +211,9 @@ def get_toolkit(
         attempts_per_session=attempts_per_session,
         state_output_dir=state_output_dir,
     )
+    session = RobotSession(toolkit, name="robotwin")
+    session.on_close("robotwin.episode_video", toolkit.save_episode_video)
+    return session
 
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
@@ -501,88 +506,100 @@ def _init_runtime(
     }
 
     owned_daemons: dict[str, ProcessDaemon] = {}
+    pending_rpcs: dict[str, Any] = {}
+    connected_rpcs: dict[str, Any] = {}
     env_pending: tuple[ProcessDaemon | None, Any] | None = None
     vla_pending: tuple[ProcessDaemon | None, tuple[str, int]] | None = None
     wam_pending = None
-
-    if "env" in selected:
-        env_pending = try_spawn_server(
-            owned_daemons,
-            dashboard_events,
-            "env",
-            lambda: _spawn_env_server(args, output_dir),
-        )
-
-    if "vla" in selected:
-        dashboard_events.emit(RuntimeStatusEvent("vla", "starting"))
-        try:
-            vla_pending = _spawn_vla_server(args, output_dir)
-            vla_daemon, _ = vla_pending
-            if vla_daemon is not None:
-                owned_daemons["vla"] = vla_daemon
-        except Exception as exc:
-            stop_owned_daemons(owned_daemons, dashboard_events)
-            dashboard_events.emit(RuntimeStatusEvent("vla", "failed", error=exc))
-            raise RuntimeError(f"[vla] spawn failed: {exc}") from exc
-
-    if "wam" in selected:
-        assert am is not None and am.is_wam
-        wam_pending = try_spawn_server(
-            owned_daemons,
-            dashboard_events,
-            "wam",
-            lambda: start_wam_service(am, output_dir),
-        )
-
     runtime_kwargs: dict[str, Any] = {}
 
-    if env_pending is not None:
-        env_daemon, env_rpc = env_pending
-        env_kwargs = try_wait_server(
-            owned_daemons,
-            dashboard_events,
-            "env",
-            env_rpc,
-            env_daemon,
-            900.0 if env_daemon is not None else 300.0,
-            post_fn=lambda: _build_env_runtime_kwargs(args, env_rpc),
-        )
-        runtime_kwargs.update(env_kwargs)
-
-    if vla_pending is not None:
-        vla_daemon, endpoint = vla_pending
-        host, port = endpoint
-        try:
-            _wait_for_tcp(
-                host,
-                port,
-                vla_daemon,
-                timeout_s=900.0 if vla_daemon is not None else 300.0,
+    try:
+        if "env" in selected:
+            env_pending = try_spawn_server(
+                owned_daemons,
+                dashboard_events,
+                "env",
+                lambda: _spawn_env_server(args, output_dir),
             )
-            vla_kwargs = _build_vla_runtime_kwargs(endpoint)
-        except Exception as exc:
-            stop_owned_daemons(owned_daemons, dashboard_events)
-            dashboard_events.emit(RuntimeStatusEvent("vla", "failed", error=exc))
-            raise RuntimeError(f"[vla] wait / client connect failed: {exc}") from exc
-        dashboard_events.emit(RuntimeStatusEvent("vla", "ready"))
-        runtime_kwargs.update(vla_kwargs)
+            pending_rpcs["env"] = env_pending[1]
 
-    if wam_pending is not None:
-        daemon, rpc = wam_pending
-
-        def connect_wam():
-            from components.sim.robotwin.wam_client import RoboTwinWAMClient
-
+        if "vla" in selected:
+            dashboard_events.emit(RuntimeStatusEvent("vla", "starting"))
             try:
+                vla_pending = _spawn_vla_server(args, output_dir)
+                vla_daemon, _ = vla_pending
+                if vla_daemon is not None:
+                    owned_daemons["vla"] = vla_daemon
+            except BaseException as exc:
+                stop_owned_daemons(owned_daemons, dashboard_events)
+                dashboard_events.emit(RuntimeStatusEvent("vla", "failed", error=exc))
+                if isinstance(exc, Exception):
+                    raise RuntimeError(f"[vla] spawn failed: {exc}") from exc
+                raise
+
+        if "wam" in selected:
+            assert am is not None and am.is_wam
+            wam_pending = try_spawn_server(
+                owned_daemons,
+                dashboard_events,
+                "wam",
+                lambda: start_wam_service(am, output_dir),
+            )
+            pending_rpcs["wam"] = wam_pending[1]
+
+        if env_pending is not None:
+            env_daemon, env_rpc = env_pending
+            pending_rpcs.pop("env", None)
+            env_kwargs = try_wait_server(
+                owned_daemons,
+                dashboard_events,
+                "env",
+                env_rpc,
+                env_daemon,
+                900.0 if env_daemon is not None else 300.0,
+                post_fn=lambda: _build_env_runtime_kwargs(args, env_rpc),
+            )
+            connected_rpcs["env"] = env_rpc
+            runtime_kwargs.update(env_kwargs)
+
+        if vla_pending is not None:
+            vla_daemon, endpoint = vla_pending
+            host, port = endpoint
+            try:
+                _wait_for_tcp(
+                    host,
+                    port,
+                    vla_daemon,
+                    timeout_s=900.0 if vla_daemon is not None else 300.0,
+                )
+                vla_kwargs = _build_vla_runtime_kwargs(endpoint)
+            except BaseException as exc:
+                stop_owned_daemons(owned_daemons, dashboard_events)
+                dashboard_events.emit(RuntimeStatusEvent("vla", "failed", error=exc))
+                if isinstance(exc, Exception):
+                    raise RuntimeError(
+                        f"[vla] wait / client connect failed: {exc}"
+                    ) from exc
+                raise
+            dashboard_events.emit(RuntimeStatusEvent("vla", "ready"))
+            runtime_kwargs.update(vla_kwargs)
+
+        if wam_pending is not None:
+            daemon, rpc = wam_pending
+            pending_rpcs.pop("wam", None)
+
+            def connect_wam():
+                from components.sim.robotwin.wam_client import RoboTwinWAMClient
+
                 client = RoboTwinWAMClient(rpc)
                 client.validate_robotwin()
-            except Exception:
-                rpc.close()
-                raise
-            return {"model": client, "policy_kind": "wam", "policy_backend": am.backend}
+                return {
+                    "model": client,
+                    "policy_kind": "wam",
+                    "policy_backend": am.backend,
+                }
 
-        runtime_kwargs.update(
-            try_wait_server(
+            wam_kwargs = try_wait_server(
                 owned_daemons,
                 dashboard_events,
                 "wam",
@@ -591,7 +608,14 @@ def _init_runtime(
                 900.0 if daemon else 300.0,
                 post_fn=connect_wam,
             )
-        )
+            connected_rpcs["wam"] = rpc
+            runtime_kwargs.update(wam_kwargs)
+    except BaseException:
+        for rpc in (*connected_rpcs.values(), *pending_rpcs.values()):
+            with suppress(Exception):
+                rpc.close()
+        stop_owned_daemons(owned_daemons, dashboard_events)
+        raise
 
     return list(owned_daemons.values()), runtime_kwargs
 

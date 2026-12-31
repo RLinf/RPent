@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -53,6 +54,46 @@ if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
 
 
+def validate_robodojo_options(
+    *,
+    primitives_kwargs: dict[str, Any],
+    eval_fair: bool,
+    mode: str,
+) -> None:
+    """Validate RoboDojo mode and environment compatibility before setup."""
+    if eval_fair and primitives_kwargs.get("vla_backend") == "awomo05":
+        raise ValueError("Stateful policy execution is not supported in eval-fair")
+    if mode not in {"evaluation", "exploration"}:
+        raise ValueError(f"unsupported mode: {mode}")
+    if eval_fair and mode == "exploration":
+        raise ValueError("eval-fair cannot enable exploration")
+    if eval_fair and not getattr(primitives_kwargs.get("env"), "eval_fair", False):
+        raise ValueError("eval-fair requires a mode-validated environment client")
+
+
+def build_robodojo_primitives(
+    *,
+    primitives_kwargs: dict[str, Any],
+    state: EnvState,
+    mode: str = "evaluation",
+    check_cancelled: Callable[[], None] = lambda: None,
+) -> RoboDojoPrimitives:
+    """Construct RoboDojo primitives bound to the session's capturing env client."""
+    env = primitives_kwargs["env"]
+    return RoboDojoPrimitives(
+        env=_CapturingRoboDojoEnvClient(
+            env,
+            state,
+            capture_call=partial(_capture_robodojo_call, env),
+        ),
+        sam3_client=primitives_kwargs.get("sam3_client"),
+        vla_client=primitives_kwargs.get("vla_client"),
+        vla_backend=primitives_kwargs.get("vla_backend", "vpp2"),
+        check_cancelled=check_cancelled,
+        exploration=mode == "exploration",
+    )
+
+
 class RoboDojoToolkit(Toolkit):
     """Toolkit for the RoboDojo (Isaac Sim) environment.
 
@@ -67,6 +108,8 @@ class RoboDojoToolkit(Toolkit):
         primitives_kwargs: dict[str, Any],
         dashboard_events: DashboardEventSink,
         memory: MemoryManager | None,
+        primitives: RoboDojoPrimitives | None = None,
+        state: EnvState | None = None,
         eval_fair: bool = False,
         mode: str = "evaluation",
         attempts_per_session: int = 5,
@@ -74,41 +117,46 @@ class RoboDojoToolkit(Toolkit):
     ) -> None:
         from robots.robodojo import tools as robodojo_tools
 
+        validate_robodojo_options(
+            primitives_kwargs=primitives_kwargs,
+            eval_fair=eval_fair,
+            mode=mode,
+        )
         self.eval_fair = eval_fair
-        if eval_fair and primitives_kwargs.get("vla_backend") == "awomo05":
-            raise ValueError("Stateful policy execution is not supported in eval-fair")
-
-        if mode not in {"evaluation", "exploration"}:
-            raise ValueError(f"unsupported mode: {mode}")
         self._attempt_budget = AttemptBudget(attempts_per_session)
-        if eval_fair and mode == "exploration":
-            raise ValueError("eval-fair cannot enable exploration")
         self._mode = mode
-        if eval_fair and not getattr(primitives_kwargs.get("env"), "eval_fair", False):
-            raise ValueError("eval-fair requires a mode-validated environment client")
-        state = EnvState(Path(state_output_dir or get_output_dir()))
+        if state is None:
+            state = EnvState(Path(state_output_dir or get_output_dir()))
         super().__init__(
             dashboard_events=dashboard_events,
             state=state,
             memory=memory,
             action_model_available=primitives_kwargs.get("vla_client") is not None,
         )
-        if self._mode == "exploration":
-            self.raise_if_cancelled()
-            primitives_kwargs["env"].reset()
-        self.init_primitives(primitives_kwargs=primitives_kwargs)
+        owns_primitives = primitives is None
+        if owns_primitives:
+            if self._mode == "exploration":
+                self.raise_if_cancelled()
+                primitives_kwargs["env"].reset()
+            self.init_primitives(primitives_kwargs=primitives_kwargs)
+        else:
+            self._pending_perception = []
+            primitives._check_cancelled = self.raise_if_cancelled
+            self._primitives = primitives
         try:
             self._register_robodojo_tools(primitives_kwargs.get("vla_backend", "vpp2"))
             self._publish_step(
                 robodojo_tools.dump_state(self._primitives, self._state, log=None)
             )
         except BaseException:
-            try:
-                self._primitives.close()
-            except Exception:
-                logger.warning(
-                    "Failed to release primitives after startup error", exc_info=True
-                )
+            if owns_primitives:
+                try:
+                    self._primitives.close()
+                except Exception:
+                    logger.warning(
+                        "Failed to close RoboDojo primitives after toolkit startup error",
+                        exc_info=True,
+                    )
             raise
 
     def flash_observation(self) -> dict:
@@ -125,18 +173,11 @@ class RoboDojoToolkit(Toolkit):
         """Start a new trace from the runtime-owned environment."""
         self._pending_perception = []
         self._state.reset()
-        env = primitives_kwargs["env"]
-        self._primitives = RoboDojoPrimitives(
-            env=_CapturingRoboDojoEnvClient(
-                env,
-                self._state,
-                capture_call=partial(_capture_robodojo_call, env),
-            ),
-            sam3_client=primitives_kwargs.get("sam3_client"),
-            vla_client=primitives_kwargs.get("vla_client"),
-            vla_backend=primitives_kwargs.get("vla_backend", "vpp2"),
+        self._primitives = build_robodojo_primitives(
+            primitives_kwargs=primitives_kwargs,
+            state=self._state,
+            mode=self._mode,
             check_cancelled=self.raise_if_cancelled,
-            exploration=self._mode == "exploration",
         )
 
     def solved(self) -> bool:
@@ -299,17 +340,12 @@ class RoboDojoToolkit(Toolkit):
         self._pending_perception = []
         return robodojo_tools.view_env_state(record.step_idx, state=self._state)
 
-    def _on_close(self) -> None:
-        """Release primitives; the runtime owns the environment across planner sessions."""
-        self._primitives.close()
-
-    def cancel_active_and_wait(self) -> None:
-        super().cancel_active_and_wait()
+    def _cancel_and_wait(self, *, permanent: bool) -> None:
+        super()._cancel_and_wait(permanent=permanent)
         self._primitives.env.pause_execution()
 
-    def resume_calls(self) -> None:
+    def _on_calls_resumed(self) -> None:
         self._primitives.env.resume_execution()
-        super().resume_calls()
 
     def _call_robodojo_tool(self, definition, **kwargs):
         name = definition.name

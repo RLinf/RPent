@@ -82,7 +82,7 @@ def test_toolkit_falls_back_to_memory_root(
     monkeypatch.setattr(
         toolkit,
         "RoboCasaToolkit",
-        lambda **kwargs: SimpleNamespace(**kwargs),
+        lambda **kwargs: SimpleNamespace(**kwargs, save_episode_video=lambda: None),
     )
     config = RunConfig(
         recipe_tag="cell-s0",
@@ -91,11 +91,11 @@ def test_toolkit_falls_back_to_memory_root(
         task_desc={"task_name": "OpenDrawer"},
     )
 
-    robot_toolkit = robot_spec.get_toolkit(
+    robot_toolkit = robot_spec.open_session(
         runtime_kwargs={},
         dashboard_events=NullDashboardEventSink(),
         config=config,
-    )
+    ).toolkit
 
     assert robot_toolkit.memory.root == memory_dir.resolve()
 

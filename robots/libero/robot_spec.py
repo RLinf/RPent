@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from contextlib import suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -41,9 +42,11 @@ from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
+    stop_owned_daemons,
     try_spawn_server,
     try_wait_server,
 )
+from rpent.robots.session import RobotSession
 from rpent.utils.config import (
     add_cuda_device_arg,
     get_memory_dir,
@@ -154,7 +157,7 @@ def get_robot_spec() -> RobotSpec:
     """Return the LIBERO robot identity, prompt bundle, and runner hooks.
 
     Tool schemas, handlers, server lifecycle, and the MCP allowlist live on
-    the LIBERO toolkit (see :func:`get_toolkit`).
+    the LIBERO toolkit (see :func:`open_session`).
     """
     from robots.libero.memory import prepare_memory, validate_options
     from robots.libero.result import finalize_libero_result
@@ -180,7 +183,7 @@ def get_robot_spec() -> RobotSpec:
     )
 
 
-def get_toolkit(
+def open_session(
     *,
     runtime_kwargs: dict[str, Any],
     dashboard_events: DashboardEventSink,
@@ -188,8 +191,8 @@ def get_toolkit(
     mode: str = "evaluation",
     attempts_per_session: int = 0,
     state_output_dir: Path | str | None = None,
-):
-    """Return the LIBERO toolkit for the current session."""
+) -> RobotSession:
+    """Open the LIBERO session and register its video flush hook."""
     from robots.libero.toolkit import LiberoToolkit
 
     explore = mode == "exploration"
@@ -205,7 +208,7 @@ def get_toolkit(
     primitive_kwargs = dict(runtime_kwargs)
     geometry_grounder = primitive_kwargs.pop("geometry_grounder", None)
 
-    return LiberoToolkit(
+    toolkit = LiberoToolkit(
         runtime_kwargs=primitive_kwargs,
         generic_tools=config.prompt_vars.get("generic_tools", False),
         geometry_grounder=geometry_grounder,
@@ -217,6 +220,9 @@ def get_toolkit(
         state_output_dir=state_output_dir,
         policy_kind=config.task_desc.get("policy_kind", "vla"),
     )
+    session = RobotSession(toolkit, name="libero")
+    session.on_close("libero.episode_video", toolkit.save_episode_video)
+    return session
 
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
@@ -515,12 +521,8 @@ def _make_model_client(rpc: RpcClient, wam: AMConfig | None) -> Any:
     if wam is not None:
         from components.sim.libero.wam_client import LiberoWAMClient
 
-        try:
-            client = LiberoWAMClient(rpc)
-            client.validate_libero()
-        except Exception:
-            rpc.close()
-            raise
+        client = LiberoWAMClient(rpc)
+        client.validate_libero()
         return client
     from components.models.openpi.client import Pi05VLAClient
 
@@ -675,28 +677,37 @@ def _init_runtime(
         wait_order.append(policy_kind)
 
     pending: dict[str, tuple[ProcessDaemon | None, RpcClient]] = {}
+    connected: dict[str, tuple[ProcessDaemon | None, RpcClient]] = {}
     owned_daemons: dict[str, ProcessDaemon] = {}
-    for component, starter in starters.items():
-        if component in selected:
-            pending[component] = try_spawn_server(
+    runtime_kwargs: dict[str, Any] = {}
+    try:
+        for component, starter in starters.items():
+            if component in selected:
+                pending[component] = try_spawn_server(
+                    owned_daemons,
+                    dashboard_events,
+                    component,
+                    starter,
+                )
+
+        for component in (name for name in wait_order if name in pending):
+            daemon, rpc = pending.pop(component)
+            component_kwargs = try_wait_server(
                 owned_daemons,
                 dashboard_events,
                 component,
-                starter,
+                rpc,
+                daemon,
+                300.0,
+                post_fn=partial(connectors[component], rpc),
             )
-
-    runtime_kwargs: dict[str, Any] = {}
-    for component in (name for name in wait_order if name in pending):
-        daemon, rpc = pending[component]
-        component_kwargs = try_wait_server(
-            owned_daemons,
-            dashboard_events,
-            component,
-            rpc,
-            daemon,
-            300.0,
-            post_fn=partial(connectors[component], rpc),
-        )
-        runtime_kwargs.update(component_kwargs)
+            connected[component] = (daemon, rpc)
+            runtime_kwargs.update(component_kwargs)
+    except BaseException:
+        for _, rpc in (*connected.values(), *pending.values()):
+            with suppress(Exception):
+                rpc.close()
+        stop_owned_daemons(owned_daemons, dashboard_events)
+        raise
 
     return list(owned_daemons.values()), runtime_kwargs

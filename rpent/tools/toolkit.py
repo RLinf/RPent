@@ -12,19 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Composable agent tool bus with provider mounting, freezing, and lock-group scheduling.
+"""Composable agent tool registry and call concurrency controller.
 
 ``Toolkit`` is the agent-facing tool container. Composed robots mount
 :class:`ToolProvider` instances via :meth:`Toolkit.mount` (and legacy subclasses
 can register bound methods via :meth:`Toolkit.add_tool`); planners discover
 declarations through :meth:`Toolkit.list_tools` and dispatch through
 :meth:`Toolkit.execute_tool` or :meth:`Toolkit.execute_readonly_batch`.
+Resource lifecycle ownership belongs to ``RobotSession`` in
+``rpent.robots.session``, not to ``Toolkit``.
 """
 
 from __future__ import annotations
 
 import json
-import threading
 import time
 import traceback
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
@@ -32,10 +33,7 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from itertools import groupby
 from pathlib import Path
-from types import TracebackType
-from typing import TYPE_CHECKING, Any, Literal, TypedDict, TypeVar
-
-from typing_extensions import Unpack
+from typing import TYPE_CHECKING, Any
 
 from rpent.dashboard.events import (
     DashboardEventSink,
@@ -75,8 +73,6 @@ from rpent.utils.templates import substitute
 
 logger = get_logger("toolkit")
 
-_ToolkitT = TypeVar("_ToolkitT", bound="Toolkit")
-
 _image_delivery_override_var: ContextVar[ImageDeliveryPolicy | None] = ContextVar(
     "rpent_image_delivery_override", default=None
 )
@@ -108,24 +104,16 @@ def _validate_name_filter(names: Collection[str], *, param: str) -> frozenset[st
     return frozenset(result)
 
 
-class _ToolkitInitKwargs(TypedDict, total=False):
-    dashboard_events: DashboardEventSink | None
-    state: EnvState | None
-    memory: MemoryManager | None
-    action_model_available: bool
-    include_common_tools: bool
-    image_delivery: ImageDeliveryPolicy
-    hooks: EpisodeHooks | None
-
-
 class Toolkit:
-    """Composable agent tool bus supporting providers and backward-compatible subclasses.
+    """Composable agent tool registry and call concurrency controller.
 
     Callers can compose toolkits via :meth:`mount` (:class:`ToolProvider`), or
     subclass ``Toolkit`` and register tools with :meth:`add_tool`. Top-level
-    assembly entrypoints (such as :func:`rpent.robots.base.get_toolkit` after
+    session entrypoints (such as :func:`rpent.robots.base.open_robot_session` after
     attaching external MCP servers) call :meth:`freeze` to lock the tool
     manifest before rendering prompts or wrapping in :class:`CodePolicyTools`.
+    Resource lifecycle (opening/closing clients and backends) belongs to
+    ``RobotSession``, not to ``Toolkit``.
     """
 
     _capture_observations = True
@@ -147,12 +135,6 @@ class Toolkit:
         self._provider_mounted_orig_names: dict[int, set[str]] = {}
         self._hooks = hooks
         self._frozen = False
-        self._closing_providers = False
-        self._closing_providers_thread_id: int | None = None
-        self._providers_closed = False
-        self._running_on_close = False
-        self._running_on_close_thread_id: int | None = None
-        self._on_close_done = False
         self._dashboard_events: DashboardEventSink = (
             NullDashboardEventSink() if dashboard_events is None else dashboard_events
         )
@@ -226,37 +208,6 @@ class Toolkit:
                     f"Tool already registered: {name!r} (conflicts with {existing!r})"
                 )
 
-    @classmethod
-    @contextmanager
-    def assemble(
-        cls: type[_ToolkitT], **init_kwargs: Unpack[_ToolkitInitKwargs]
-    ) -> Iterator[_ToolkitT]:
-        """Construct a toolkit and close it if the caller's body raises."""
-        toolkit = cls(**init_kwargs)
-        try:
-            yield toolkit
-        except BaseException:
-            try:
-                toolkit.close()
-            except Exception:
-                logger.warning(
-                    "Toolkit close() failed while unwinding assemble()",
-                    exc_info=True,
-                )
-            raise
-
-    def __enter__(self: _ToolkitT) -> _ToolkitT:
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> Literal[False]:
-        self.close()
-        return False
-
     def mount(
         self,
         provider: ToolProvider,
@@ -266,29 +217,48 @@ class Toolkit:
         include: Collection[str] | None = None,
         exclude: Collection[str] | None = None,
         replace: bool = False,
-        close_on_error: bool = False,
     ) -> tuple[str, ...]:
         """Atomically mount a :class:`ToolProvider` with optional prefix and filtering."""
-        try:
-            return self._mount_impl(
-                provider,
-                prefix=prefix,
-                sep=sep,
-                include=include,
-                exclude=exclude,
-                replace=replace,
+        provider_name = provider.name
+        if not isinstance(provider_name, str) or not provider_name.strip():
+            raise ValueError(
+                f"provider.name must be a non-empty string, got {provider_name!r}"
             )
-        except BaseException:
-            if close_on_error:
-                try:
-                    provider.close()
-                except Exception:
-                    logger.warning(
-                        "Failed to close provider %s after mount error",
-                        type(provider).__name__,
-                        exc_info=True,
-                    )
-            raise
+        if prefix is not None and (not isinstance(prefix, str) or not prefix.strip()):
+            raise ValueError(f"prefix must be a non-empty string, got {prefix!r}")
+        if not isinstance(sep, str):
+            raise TypeError(f"sep must be a string, got {type(sep).__name__}")
+        cleaned_prefix = prefix.strip() if prefix is not None else None
+
+        with self._scheduler.condition:
+            self._ensure_mutable_locked()
+
+        selected = self._resolve_mount_selection(
+            provider, include=include, exclude=exclude
+        )
+        candidates = self._prepare_mount_candidates(
+            provider_name, selected, prefix=cleaned_prefix, sep=sep
+        )
+
+        with self._scheduler.condition:
+            self._ensure_mutable_locked()
+            for declaration, _ in candidates:
+                self._check_casefold_collision_locked(declaration.name, replace=replace)
+
+            provider_map = self._provider_tool_names.setdefault(id(provider), {})
+            mounted_orig = self._provider_mounted_orig_names.setdefault(
+                id(provider), set()
+            )
+            for declaration, original_name in candidates:
+                self._tools[declaration.name] = declaration
+                for other_id, other_map in self._provider_tool_names.items():
+                    if other_id != id(provider):
+                        other_map.pop(declaration.name, None)
+                provider_map[declaration.name] = original_name
+                mounted_orig.add(original_name)
+            if not any(existing is provider for existing in self._providers):
+                self._providers.append(provider)
+        return tuple(declaration.name for declaration, _ in candidates)
 
     def _resolve_mount_selection(
         self,
@@ -359,57 +329,6 @@ class Toolkit:
             seen_fold.add(folded)
             candidates.append((declaration, original_name))
         return candidates
-
-    def _mount_impl(
-        self,
-        provider: ToolProvider,
-        *,
-        prefix: str | None,
-        sep: str,
-        include: Collection[str] | None,
-        exclude: Collection[str] | None,
-        replace: bool,
-    ) -> tuple[str, ...]:
-        provider_name = provider.name
-        if not isinstance(provider_name, str) or not provider_name.strip():
-            raise ValueError(
-                f"provider.name must be a non-empty string, got {provider_name!r}"
-            )
-        if prefix is not None and (not isinstance(prefix, str) or not prefix.strip()):
-            raise ValueError(f"prefix must be a non-empty string, got {prefix!r}")
-        if not isinstance(sep, str):
-            raise TypeError(f"sep must be a string, got {type(sep).__name__}")
-        cleaned_prefix = prefix.strip() if prefix is not None else None
-
-        with self._scheduler.condition:
-            self._ensure_mutable_locked()
-
-        selected = self._resolve_mount_selection(
-            provider, include=include, exclude=exclude
-        )
-        candidates = self._prepare_mount_candidates(
-            provider_name, selected, prefix=cleaned_prefix, sep=sep
-        )
-
-        with self._scheduler.condition:
-            self._ensure_mutable_locked()
-            for declaration, _ in candidates:
-                self._check_casefold_collision_locked(declaration.name, replace=replace)
-
-            provider_map = self._provider_tool_names.setdefault(id(provider), {})
-            mounted_orig = self._provider_mounted_orig_names.setdefault(
-                id(provider), set()
-            )
-            for declaration, original_name in candidates:
-                self._tools[declaration.name] = declaration
-                for other_id, other_map in self._provider_tool_names.items():
-                    if other_id != id(provider):
-                        other_map.pop(declaration.name, None)
-                provider_map[declaration.name] = original_name
-                mounted_orig.add(original_name)
-            if not any(existing is provider for existing in self._providers):
-                self._providers.append(provider)
-        return tuple(declaration.name for declaration, _ in candidates)
 
     def add_tool(self, tool: Tool, *, replace: bool = False) -> None:
         """Register a bound declaration, explicitly opting into replacement.
@@ -504,7 +423,7 @@ class Toolkit:
         Servers already registered explicitly via :meth:`add_mcp_tools` or a
         mounted :class:`~rpent.tools.mcp_tools.McpToolProvider` are skipped so
         a robot can customize specific servers without duplicating them when
-        ``get_toolkit`` attaches remaining ``RunConfig.mcp_servers``.
+        ``open_robot_session`` attaches remaining ``RunConfig.mcp_servers``.
 
         Args:
             servers: Validated MCP server specs, usually ``RunConfig.mcp_servers``.
@@ -1386,16 +1305,37 @@ class Toolkit:
         raise NotImplementedError
 
     # ------------------------------------------------------------------
-    # Server lifecycle hooks (providers + backward-compatible subclasses)
+    # Call concurrency and cancellation controls
     # ------------------------------------------------------------------
 
     def cancel_active_and_wait(self) -> None:
-        """Pause admission, cancel queued and active calls, and wait for cleanup."""
-        self._scheduler.wait(self._scheduler.cancel())
+        """Cancel in-flight tool calls and wait for them to finish."""
+        self._cancel_and_wait(permanent=False)
+
+    def stop_calls(self) -> None:
+        """Permanently stop future tool calls, cancel in-flight calls, and wait."""
+        self._cancel_and_wait(permanent=True)
+
+    def _cancel_and_wait(self, *, permanent: bool) -> None:
+        outcome = self._scheduler.cancel_guarded(close=permanent)
+        try:
+            self._on_calls_cancelled(had_active=outcome.had_active)
+        finally:
+            self._scheduler.wait(outcome.calls)
+
+    def _on_calls_cancelled(self, *, had_active: bool) -> None:
+        """Hook called after cancelling calls and before waiting for them to drain."""
 
     def resume_calls(self) -> None:
         """Reopen admission after interrupted calls and their workers have drained."""
         self._scheduler.resume()
+        with self._scheduler.condition:
+            closed = self._scheduler.closed
+        if not closed:
+            self._on_calls_resumed()
+
+    def _on_calls_resumed(self) -> None:
+        """Hook called after resuming calls (skipped when permanently closed)."""
 
     def raise_if_cancelled(self) -> None:
         """Raise at an environment-defined safe cancellation boundary."""
@@ -1409,135 +1349,6 @@ class Toolkit:
                 or any(call.cancel_event.is_set() for call in self._scheduler.active)
             ):
                 raise ToolCancelled("tool operation interrupted")
-
-    def _close_providers(self) -> None:
-        """Close all mounted providers in reverse order, safe against concurrency and BaseException."""
-        with self._scheduler.condition:
-            if (
-                self._closing_providers
-                and self._closing_providers_thread_id == threading.get_ident()
-            ):
-                return
-            while self._closing_providers:
-                self._scheduler.condition.wait()
-            if self._providers_closed:
-                return
-            self._closing_providers = True
-            self._closing_providers_thread_id = threading.get_ident()
-
-        first_base_exc: BaseException | None = None
-        interrupt_count = 0
-        try:
-            while True:
-                with self._scheduler.condition:
-                    if not self._providers:
-                        self._provider_tool_names.clear()
-                        self._provider_mounted_orig_names.clear()
-                        self._providers_closed = True
-                        break
-                    provider = self._providers.pop()
-                    self._provider_tool_names.pop(id(provider), None)
-                    self._provider_mounted_orig_names.pop(id(provider), None)
-                try:
-                    provider.close()
-                except Exception:
-                    logger.warning(
-                        "Provider %s close() failed", provider.name, exc_info=True
-                    )
-                except BaseException as exc:
-                    logger.warning(
-                        "Provider %s close() interrupted by %s",
-                        provider.name,
-                        type(exc).__name__,
-                        exc_info=True,
-                    )
-                    if first_base_exc is None:
-                        first_base_exc = exc
-                    if isinstance(exc, KeyboardInterrupt):
-                        interrupt_count += 1
-                        if interrupt_count >= 2:
-                            break
-        finally:
-            with self._scheduler.condition:
-                self._closing_providers = False
-                self._closing_providers_thread_id = None
-                self._scheduler.condition.notify_all()
-        if first_base_exc is not None:
-            raise first_base_exc
-
-    def _on_close(self) -> None:
-        """Subclass hook executed during :meth:`close` after providers drain."""
-
-    def _is_reentrant_close_locked(self) -> bool:
-        """True when ``close()`` is re-entered by the thread already draining providers or running ``_on_close``."""
-        tid = threading.get_ident()
-        return (
-            self._closing_providers and self._closing_providers_thread_id == tid
-        ) or (self._running_on_close and self._running_on_close_thread_id == tid)
-
-    def _run_on_close(self) -> None:
-        """Run the ``_on_close`` hook at most once, serialized across threads."""
-        with self._scheduler.condition:
-            if (
-                self._running_on_close
-                and self._running_on_close_thread_id == threading.get_ident()
-            ):
-                return
-            # Wait for any in-flight hook owned by another thread.
-            while self._running_on_close:
-                self._scheduler.condition.wait()
-            if self._on_close_done:
-                return
-            self._running_on_close = True
-            self._running_on_close_thread_id = threading.get_ident()
-        try:
-            self._on_close()
-        finally:
-            # Mark done even on failure: the hook is one-shot by contract.
-            with self._scheduler.condition:
-                self._running_on_close = False
-                self._on_close_done = True
-                self._running_on_close_thread_id = None
-                self._scheduler.condition.notify_all()
-
-    def close(self) -> None:
-        """Idempotently drain active calls, close providers, and run ``_on_close``."""
-        with self._scheduler.condition:
-            if self._is_reentrant_close_locked():
-                return
-        calls = self._scheduler.cancel(close=True)
-        first_error: BaseException | None = None
-
-        def _record(step: str, exc: BaseException) -> None:
-            nonlocal first_error
-            if first_error is None:
-                first_error = exc
-            else:
-                logger.warning(
-                    "Toolkit %s failed after earlier close error",
-                    step,
-                    exc_info=True,
-                )
-
-        try:
-            self.cancel_active_and_wait()
-        except BaseException as exc:
-            _record("cancel_active_and_wait()", exc)
-        finally:
-            try:
-                self._scheduler.wait(calls)
-            except BaseException as exc:
-                _record("wait()", exc)
-            try:
-                self._close_providers()
-            except BaseException as exc:
-                _record("_close_providers()", exc)
-            try:
-                self._run_on_close()
-            except BaseException as exc:
-                _record("_on_close()", exc)
-        if first_error is not None:
-            raise first_error
 
     def exploration_continuation(self, *, explicit: bool = False) -> str | None:
         """Return a rule-checked continuation at an idle planner boundary."""

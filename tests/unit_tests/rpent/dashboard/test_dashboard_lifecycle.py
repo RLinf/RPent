@@ -40,7 +40,7 @@ from rpent.robots.robot_spec import RunFinalizer
 from rpent.robots.runtime import Owned, RobotRuntime, ServiceSpec, start_services
 from rpent.tools import Toolkit
 from rpent.utils.daemon import ProcessDaemon
-from rpent.utils.teardown import GracefulTermination
+from rpent.utils.teardown import CleanupError, GracefulTermination
 
 _DASHBOARD_SPEC = {
     "task": {
@@ -140,6 +140,47 @@ def _make_args(
     return args
 
 
+class _FakeSession:
+    def __init__(
+        self,
+        toolkit: _FakeToolkit,
+        events: list[str],
+        *,
+        fail_close: bool = False,
+    ) -> None:
+        self.toolkit = toolkit
+        self._events = events
+        self._fail_close = fail_close
+        self._errors: tuple[CleanupError, ...] = ()
+        self.closed = False
+
+    @property
+    def errors(self) -> tuple[CleanupError, ...]:
+        return self._errors
+
+    def on_close(self, name: str, fn: Callable[[], None]) -> None:
+        del name, fn
+
+    def close(self) -> list[CleanupError]:
+        if self.closed:
+            return list(self._errors)
+        self.closed = True
+        self._events.append("session.close")
+        if self._fail_close:
+            self._errors = (CleanupError("toolkit", RuntimeError("close boom")),)
+        return list(self._errors)
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: object,
+    ) -> bool:
+        del exc_type, exc, tb
+        self.close()
+        return False
+
+
 class _FakeToolkit:
     memory = None
     direct_verdict_requested = False
@@ -149,11 +190,9 @@ class _FakeToolkit:
         events: list[str],
         *,
         fail_drain: bool = False,
-        fail_close: bool = False,
     ) -> None:
         self._events = events
         self._fail_drain = fail_drain
-        self._fail_close = fail_close
         self.drain_calls = 0
 
     def cancel_active_and_wait(self) -> None:
@@ -170,11 +209,6 @@ class _FakeToolkit:
         del success
         self._events.append("toolkit.metrics")
         return {}
-
-    def close(self) -> None:
-        self._events.append("toolkit.close")
-        if self._fail_close:
-            raise RuntimeError("close boom")
 
 
 class _FakeOperator:
@@ -272,8 +306,8 @@ def test_dashboard_skips_solved_and_metrics_when_bind_exit_fails(
     args = _make_args(tmp_path, spec)
     toolkit = _FakeToolkit(events, fail_drain=True)
 
-    def _fake_get_toolkit(*_args: object, **_kwargs: object) -> _FakeToolkit:
-        return toolkit
+    def _fake_open_session(*_args: object, **_kwargs: object) -> _FakeSession:
+        return _FakeSession(toolkit, events)
 
     def _fake_build_planner(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(
@@ -281,7 +315,7 @@ def test_dashboard_skips_solved_and_metrics_when_bind_exit_fails(
             effective_system_prompt=lambda p, toolkit=None: p,
         )
 
-    monkeypatch.setattr(dashboard_cli, "get_toolkit", _fake_get_toolkit)
+    monkeypatch.setattr(dashboard_cli, "open_robot_session", _fake_open_session)
     monkeypatch.setattr(dashboard_cli, "build_planner", _fake_build_planner)
 
     error = dashboard_cli._run_dashboard_task(
@@ -297,7 +331,7 @@ def test_dashboard_skips_solved_and_metrics_when_bind_exit_fails(
     assert toolkit.drain_calls == 1
     assert "toolkit.solved" not in events
     assert "toolkit.metrics" not in events
-    assert "toolkit.close" in events
+    assert "session.close" in events
     assert finalized[0].stop_info["cleanup_complete"] is False
 
 
@@ -328,8 +362,8 @@ def test_dashboard_policy_cleanup_error_preserves_primary_error(
     )
     args = _make_args(tmp_path, spec)
 
-    def _fake_get_toolkit(*_args: object, **_kwargs: object) -> _FakeToolkit:
-        return _FakeToolkit(events)
+    def _fake_open_session(*_args: object, **_kwargs: object) -> _FakeSession:
+        return _FakeSession(_FakeToolkit(events), events)
 
     def _fake_build_planner(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(
@@ -338,7 +372,7 @@ def test_dashboard_policy_cleanup_error_preserves_primary_error(
         )
 
     monkeypatch.setattr(dashboard_cli, "planner_policy", failing_policy)
-    monkeypatch.setattr(dashboard_cli, "get_toolkit", _fake_get_toolkit)
+    monkeypatch.setattr(dashboard_cli, "open_robot_session", _fake_open_session)
     monkeypatch.setattr(dashboard_cli, "build_planner", _fake_build_planner)
 
     error = dashboard_cli._run_dashboard_task(
@@ -383,7 +417,7 @@ def test_dashboard_discards_operator_when_toolkit_creation_fails(
         supports_human_interactive_exploration=True,
     )
     args = _make_args(tmp_path, spec, explore=True)
-    monkeypatch.setattr(dashboard_cli, "get_toolkit", _raise_toolkit_boom)
+    monkeypatch.setattr(dashboard_cli, "open_robot_session", _raise_toolkit_boom)
 
     error = dashboard_cli._run_dashboard_task(
         args=args,
@@ -504,8 +538,8 @@ def test_dashboard_task_sigterm_not_mislabeled_as_operator(
     args = _make_args(tmp_path, spec)
     events: list[str] = []
 
-    def _fake_get_toolkit(*_args: object, **_kwargs: object) -> _FakeToolkit:
-        return _FakeToolkit(events)
+    def _fake_open_session(*_args: object, **_kwargs: object) -> _FakeSession:
+        return _FakeSession(_FakeToolkit(events), events)
 
     def _fake_build_planner(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(
@@ -513,7 +547,7 @@ def test_dashboard_task_sigterm_not_mislabeled_as_operator(
             effective_system_prompt=lambda p, toolkit=None: p,
         )
 
-    monkeypatch.setattr(dashboard_cli, "get_toolkit", _fake_get_toolkit)
+    monkeypatch.setattr(dashboard_cli, "open_robot_session", _fake_open_session)
     monkeypatch.setattr(dashboard_cli, "build_planner", _fake_build_planner)
 
     error = dashboard_cli._run_dashboard_task(
@@ -560,8 +594,10 @@ def test_dashboard_task_sigterm_not_masked_by_cleanup_exception(
     )
     args = _make_args(tmp_path, spec)
 
-    def _fake_get_toolkit(*_args: object, **_kwargs: object) -> _FakeToolkit:
-        return _FakeToolkit(events, fail_close=(fail_target == "close"))
+    def _fake_open_session(*_args: object, **_kwargs: object) -> _FakeSession:
+        return _FakeSession(
+            _FakeToolkit(events), events, fail_close=(fail_target == "close")
+        )
 
     def _fake_build_planner(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(
@@ -570,7 +606,7 @@ def test_dashboard_task_sigterm_not_masked_by_cleanup_exception(
         )
 
     monkeypatch.setattr(dashboard_cli, "planner_policy", maybe_failing_policy)
-    monkeypatch.setattr(dashboard_cli, "get_toolkit", _fake_get_toolkit)
+    monkeypatch.setattr(dashboard_cli, "open_robot_session", _fake_open_session)
     monkeypatch.setattr(dashboard_cli, "build_planner", _fake_build_planner)
 
     shutdown_calls: list[bool] = []
@@ -623,3 +659,269 @@ def test_dashboard_session_sigterm_during_server_stop_returns_143(
     )
     assert rc == 128 + signal.SIGTERM
     assert stopped == ["stop"]
+
+
+def test_dashboard_server_stop_normal_and_idempotent(tmp_path: Path) -> None:
+    """Verify real DashboardServer.stop() signals shutdown, exits server, and joins."""
+    import threading
+
+    state = _make_state(tmp_path)
+    shutdown_calls: list[str] = []
+    orig_shutdown = state.request_shutdown
+
+    def track_shutdown() -> None:
+        shutdown_calls.append("shutdown")
+        orig_shutdown()
+
+    state.request_shutdown = track_shutdown  # type: ignore[method-assign]
+    server = DashboardServer(state=state)
+    fake_uvicorn = SimpleNamespace(should_exit=False)
+    entered = threading.Event()
+    released = threading.Event()
+
+    def _run() -> None:
+        entered.set()
+        while not fake_uvicorn.should_exit:
+            released.wait(timeout=0.05)
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    assert entered.wait(timeout=2.0)
+    server._server = fake_uvicorn  # type: ignore[assignment]
+    server._thread = thread
+
+    server.stop(timeout=2.0)
+    assert server._stopping.is_set()
+    assert fake_uvicorn.should_exit is True
+    assert not thread.is_alive()
+    assert shutdown_calls == ["shutdown"]
+
+    # Second stop() is a safe no-op even after thread exit.
+    server.stop(timeout=2.0)
+    assert server._stopping.is_set()
+    assert not thread.is_alive()
+
+
+def test_dashboard_server_stop_shuts_down_server_when_request_shutdown_raises(
+    tmp_path: Path,
+) -> None:
+    """Verify finally block still signals uvicorn exit and joins on shutdown error."""
+    import threading
+
+    state = _make_state(tmp_path)
+
+    def _boom() -> None:
+        raise RuntimeError("shutdown boom")
+
+    state.request_shutdown = _boom  # type: ignore[method-assign]
+    server = DashboardServer(state=state)
+    fake_uvicorn = SimpleNamespace(should_exit=False)
+    entered = threading.Event()
+
+    def _run() -> None:
+        entered.set()
+        while not fake_uvicorn.should_exit:
+            threading.Event().wait(timeout=0.02)
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    assert entered.wait(timeout=2.0)
+    server._server = fake_uvicorn  # type: ignore[assignment]
+    server._thread = thread
+
+    with pytest.raises(RuntimeError, match="shutdown boom"):
+        server.stop(timeout=2.0)
+
+    assert server._stopping.is_set()
+    assert fake_uvicorn.should_exit is True
+    assert not thread.is_alive()
+
+
+def test_dashboard_server_ensure_not_stopping_and_abort_start(tmp_path: Path) -> None:
+    """Verify _ensure_not_stopping() and _abort_start() enforce stopped state directly."""
+    import threading
+
+    server = DashboardServer(state=_make_state(tmp_path))
+    server._ensure_not_stopping()
+
+    fake_uvicorn = SimpleNamespace(should_exit=False)
+    entered = threading.Event()
+
+    def _run() -> None:
+        entered.set()
+        while not fake_uvicorn.should_exit:
+            threading.Event().wait(timeout=0.02)
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    assert entered.wait(timeout=2.0)
+
+    server._abort_start(fake_uvicorn, thread)  # type: ignore[arg-type]
+    assert server._stopping.is_set()
+    assert fake_uvicorn.should_exit is True
+    assert not thread.is_alive()
+
+    with pytest.raises(RuntimeError, match="stopped before start"):
+        server._ensure_not_stopping()
+
+
+def test_dashboard_closes_session_and_operator_when_handoff_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify pre-run_bound_session failure closes both session and operator."""
+    import rpent.tools.human_in_the_loop as hil
+
+    events: list[str] = []
+    state = _make_state(tmp_path)
+    state.shared_services_ready()
+    state.request_task({"task_id": 1})
+    claimed = state.wait_for_task(0)
+    assert claimed is not None
+
+    class _BadToolkitSession:
+        @property
+        def toolkit(self) -> NoReturn:
+            raise RuntimeError("toolkit attr boom")
+
+        def close(self) -> list[CleanupError]:
+            events.append("session.close")
+            return []
+
+        def __exit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            tb: object,
+        ) -> bool:
+            del exc_type, exc, tb
+            self.close()
+            return False
+
+    def _fake_hil(
+        *,
+        interactive: bool,
+        on_change: Callable[[], None] | None = None,
+    ) -> _FakeOperator:
+        del interactive, on_change
+        return _FakeOperator(events)
+
+    monkeypatch.setattr(hil, "HumanInTheLoopInput", _fake_hil)
+    monkeypatch.setattr(
+        dashboard_cli, "open_robot_session", lambda *a, **kw: _BadToolkitSession()
+    )
+    spec = _make_robot_spec(
+        tmp_path,
+        is_real_robot=True,
+        supports_human_interactive_exploration=True,
+    )
+    args = _make_args(tmp_path, spec, explore=True)
+
+    error = dashboard_cli._run_dashboard_task(
+        args=args,
+        robot_spec=spec,
+        state=state,
+        claimed=claimed,
+        shared_runtime_kwargs={},
+        unique_components=set(),
+        session_root=tmp_path,
+    )
+    assert error == "RuntimeError: toolkit attr boom"
+    assert events == ["session.close", "operator.close"]
+    assert state.operator is None
+
+
+def test_bind_dashboard_session_defers_operator_exploration_until_enter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_bind_dashboard_session must not mutate operator_exploration before bind_session enters."""
+    events: list[str] = []
+    state = _make_state(tmp_path)
+    toolkit = _FakeToolkit(events)
+    observed: dict[str, bool] = {}
+
+    @contextmanager
+    def _failing_bind_session(
+        _toolkit: object, *, operator: object = None
+    ) -> Iterator[None]:
+        del operator
+        observed["during_enter"] = state.operator_exploration
+        raise RuntimeError("bind enter boom")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(state, "bind_session", _failing_bind_session)
+    with pytest.raises(RuntimeError, match="bind enter boom"):
+        with dashboard_cli._bind_dashboard_session(
+            state,
+            toolkit,  # type: ignore[arg-type]
+            operator=None,
+            operator_exploration=True,
+        ):
+            raise AssertionError("should not enter body")
+
+    assert observed["during_enter"] is False
+    assert state.operator_exploration is False
+
+
+def test_dashboard_pre_handoff_operator_close_failure_does_not_mask_primary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """operator.close() raising Exception during pre-handoff cleanup must not mask primary error."""
+    import rpent.tools.human_in_the_loop as hil
+
+    events: list[str] = []
+    state = _make_state(tmp_path)
+    state.shared_services_ready()
+    state.request_task({"task_id": 1})
+    claimed = state.wait_for_task(0)
+    assert claimed is not None
+
+    class _BadToolkitSession:
+        @property
+        def toolkit(self) -> NoReturn:
+            raise RuntimeError("toolkit attr boom")
+
+        def close(self) -> list[CleanupError]:
+            events.append("session.close")
+            return []
+
+        def __exit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            tb: object,
+        ) -> bool:
+            del exc_type, exc, tb
+            self.close()
+            return False
+
+    def _fake_hil(
+        *,
+        interactive: bool,
+        on_change: Callable[[], None] | None = None,
+    ) -> _FakeOperator:
+        del interactive, on_change
+        return _FakeOperator(events, fail_close=True)
+
+    monkeypatch.setattr(hil, "HumanInTheLoopInput", _fake_hil)
+    monkeypatch.setattr(
+        dashboard_cli, "open_robot_session", lambda *a, **kw: _BadToolkitSession()
+    )
+    spec = _make_robot_spec(
+        tmp_path,
+        is_real_robot=True,
+        supports_human_interactive_exploration=True,
+    )
+    args = _make_args(tmp_path, spec, explore=True)
+
+    error = dashboard_cli._run_dashboard_task(
+        args=args,
+        robot_spec=spec,
+        state=state,
+        claimed=claimed,
+        shared_runtime_kwargs={},
+        unique_components=set(),
+        session_root=tmp_path,
+    )
+    assert error == "RuntimeError: toolkit attr boom"
+    assert events == ["session.close", "operator.close"]
+    assert state.operator is None

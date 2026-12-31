@@ -192,6 +192,7 @@ def test_two_episodes_clear_history_targets_and_use_actual_layout(
                 assert "Official public task details." not in kwargs[key]
                 assert "Public scoring rules." not in kwargs[key]
             toolkit = kwargs["toolkit"]
+            assert toolkit.is_frozen
             env = toolkit._primitives.env
             assert env._history_step == env._inference_index == 0
             assert toolkit._primitives.env._client.held is None
@@ -409,7 +410,10 @@ def test_terminal_status_waits_for_cleanup(tmp_path, monkeypatch, reason):
         def __init__(self, **kwargs):
             pass
 
-        def close(self):
+        def freeze(self):
+            pass
+
+        def stop_calls(self):
             closing.set()
             assert finish_cleanup.wait(5)
 
@@ -474,6 +478,9 @@ def test_reset_cancels_planner_waiting_for_provider(tmp_path, monkeypatch):
         def __init__(self, **kwargs):
             pass
 
+        def freeze(self):
+            pass
+
         def set_tool_budget(self, budget):
             pass
 
@@ -502,6 +509,119 @@ def test_reset_cancels_planner_waiting_for_provider(tmp_path, monkeypatch):
         json.loads((output / "report.json").read_text())["stop_reason"] == "cancelled"
     )
     assert model.episode_report()["status"] == "waiting"
+
+
+def test_model_cleanup_preserves_session_error_when_env_close_raises(
+    tmp_path, monkeypatch
+):
+    from robots.robodojo.xpolicylab import model as module
+    from rpent.planner.base import PlannerResult
+
+    closed: list[str] = []
+
+    class FakeSession:
+        def close(self):
+            closed.append("session")
+            raise RuntimeError("session close boom")
+
+    class FakeEnv:
+        history_step = 0
+        inference_count = 0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def close(self):
+            closed.append("env")
+            raise RuntimeError("env close boom")
+
+    monkeypatch.setattr(module, "RoboDojoEnvClient", FakeEnv)
+    monkeypatch.setattr(
+        module,
+        "build_xpolicylab_session",
+        lambda **kwargs: (
+            FakeSession(),
+            lambda: PlannerResult(
+                finish_result={"_finish": True}, stop_reason="finish"
+            ),
+        ),
+    )
+    model = module.Model(
+        {
+            "output_dir": str(tmp_path),
+            "memory_dir": str(tmp_path / "memory"),
+            "am_endpoint": "socket://127.0.0.1:1",
+        }
+    )
+    model.reset()
+    model.update_obs(observed())
+    model.worker.join(5)
+    assert closed == ["session", "env"]
+    report = json.loads((model.output / "report.json").read_text())
+    assert report["status"] == "failed"
+    assert report["cleanup_error"] == "session close boom"
+
+
+def test_model_cleanup_does_not_swallow_session_interrupt_when_env_close_raises(
+    tmp_path, monkeypatch
+):
+    from robots.robodojo.xpolicylab import model as module
+    from rpent.planner.base import PlannerResult
+    from rpent.utils.teardown import GracefulTermination
+
+    closed: list[str] = []
+    thread_exc: list[BaseException] = []
+
+    class FakeSession:
+        def close(self):
+            closed.append("session")
+            raise GracefulTermination(15)
+
+    class FakeEnv:
+        history_step = 0
+        inference_count = 0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def close(self):
+            closed.append("env")
+            raise RuntimeError("env close boom")
+
+    monkeypatch.setattr(module, "RoboDojoEnvClient", FakeEnv)
+    monkeypatch.setattr(
+        module,
+        "build_xpolicylab_session",
+        lambda **kwargs: (
+            FakeSession(),
+            lambda: PlannerResult(
+                finish_result={"_finish": True}, stop_reason="finish"
+            ),
+        ),
+    )
+    model = module.Model(
+        {
+            "output_dir": str(tmp_path),
+            "memory_dir": str(tmp_path / "memory"),
+            "am_endpoint": "socket://127.0.0.1:1",
+        }
+    )
+    model.reset()
+    model.bridge.observe(observed())
+    model.context = {"task": "stack_blocks", "seed": 1, "layout": 0}
+    model.output = tmp_path / "episodes" / "sync_interrupt"
+    model.output.mkdir(parents=True)
+    model.report = {"status": "running", "episode": model.context}
+    try:
+        model._run_episode()
+    except BaseException as exc:
+        thread_exc.append(exc)
+    assert closed == ["session", "env"]
+    assert len(thread_exc) == 1
+    assert isinstance(thread_exc[0], GracefulTermination)
+    report = json.loads((model.output / "report.json").read_text())
+    assert report["status"] == "failed"
+    assert "GracefulTermination" in report["cleanup_error"]
 
 
 def test_single_result_checks_layout_native_instruction_and_score(
@@ -989,12 +1109,17 @@ def test_model_clean_stop_after_native_end_and_capture_close_order(
         def list_tools(self):
             return ()
 
+    class FakeSession:
+        def __init__(self, toolkit):
+            self.toolkit = toolkit
+
         def close(self):
-            events.append("toolkit.close")
+            events.append("session.close")
 
     def fake_build_session(*, config, episode, output, env, cancellation):
         (output / "system_prompt.txt").write_text("Use the RoboDojo tools.")
         toolkit = FakeToolkit()
+        session = FakeSession(toolkit)
 
         def solve():
             task = toolkit.state.get_task()
@@ -1009,7 +1134,7 @@ def test_model_clean_stop_after_native_end_and_capture_close_order(
                 stats={"turns": 1},
             )
 
-        return toolkit, solve
+        return session, solve
 
     monkeypatch.setattr(
         model_mod, "MotionPlanner", lambda _root: SimpleNamespace(plan_arm_path=None)
@@ -1052,7 +1177,138 @@ def test_model_clean_stop_after_native_end_and_capture_close_order(
     assert model.report["status"] == "completed"
     assert model.report["history_steps"] == 3
     assert model.report["inference_count"] == 1
-    assert events == ["solve", "toolkit.close", "env.close", "capture.end"]
+    assert events == ["solve", "session.close", "env.close", "capture.end"]
+
+
+def test_build_xpolicylab_session_closes_rpc_and_primitives_lifo(tmp_path, monkeypatch):
+    from robots.robodojo.xpolicylab import session as session_mod
+
+    events = []
+
+    class FakeRpc:
+        def __init__(self, endpoint):
+            self.endpoint = endpoint
+
+        def close(self):
+            events.append(f"close:{self.endpoint}")
+
+    class FakePrimitives:
+        def __init__(self):
+            self._check_cancelled = lambda: None
+
+        def close(self):
+            events.append("close:primitives")
+
+    class FakePolicyToolkit:
+        def __init__(self, *, primitives, **_kwargs):
+            self._primitives = primitives
+
+        def freeze(self):
+            events.append("freeze")
+
+        def stop_calls(self):
+            events.append("stop_calls")
+
+    monkeypatch.setattr(session_mod, "make_rpc_client", FakeRpc)
+    monkeypatch.setitem(
+        sys.modules,
+        "components.models.vpp2.client",
+        SimpleNamespace(VPP2Client=lambda rpc: rpc),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "components.models.sam3.client",
+        SimpleNamespace(Sam3Client=lambda rpc: rpc),
+    )
+    monkeypatch.setattr(
+        session_mod, "build_robodojo_primitives", lambda **_kw: FakePrimitives()
+    )
+    monkeypatch.setattr(session_mod, "PolicyToolkit", FakePolicyToolkit)
+    session, _solve = session_mod.build_xpolicylab_session(
+        config={
+            "memory_dir": str(tmp_path / "memory"),
+            "am_endpoint": "socket://vpp2",
+            "sam3_endpoint": "socket://sam3",
+            "planner": "api",
+            "model": "m",
+            "reasoning_effort": "low",
+            "timeout": 10,
+            "max_turns": 1,
+        },
+        episode={"task": "stack_bowls", "seed": 0, "layout": 0},
+        output=tmp_path,
+        env=SimpleNamespace(get_obs=lambda: {}),
+        cancellation=SimpleNamespace(),
+    )
+    session.close()
+    assert events == [
+        "freeze",
+        "stop_calls",
+        "close:primitives",
+        "close:socket://sam3",
+        "close:socket://vpp2",
+    ]
+
+
+def test_build_xpolicylab_session_cleans_opened_resources_on_init_failure(
+    tmp_path, monkeypatch
+):
+    from robots.robodojo.xpolicylab import session as session_mod
+
+    events = []
+
+    class FakeRpc:
+        def __init__(self, endpoint):
+            self.endpoint = endpoint
+
+        def close(self):
+            events.append(f"close:{self.endpoint}")
+
+    class FakePrimitives:
+        def close(self):
+            events.append("close:primitives")
+
+    def fail_toolkit(**_kwargs):
+        raise RuntimeError("toolkit init boom")
+
+    monkeypatch.setattr(session_mod, "make_rpc_client", FakeRpc)
+    monkeypatch.setitem(
+        sys.modules,
+        "components.models.vpp2.client",
+        SimpleNamespace(VPP2Client=lambda rpc: rpc),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "components.models.sam3.client",
+        SimpleNamespace(Sam3Client=lambda rpc: rpc),
+    )
+    monkeypatch.setattr(
+        session_mod, "build_robodojo_primitives", lambda **_kw: FakePrimitives()
+    )
+    monkeypatch.setattr(session_mod, "PolicyToolkit", fail_toolkit)
+
+    with pytest.raises(RuntimeError, match="toolkit init boom"):
+        session_mod.build_xpolicylab_session(
+            config={
+                "memory_dir": str(tmp_path / "memory"),
+                "am_endpoint": "socket://vpp2",
+                "sam3_endpoint": "socket://sam3",
+                "planner": "api",
+                "model": "m",
+                "reasoning_effort": "low",
+                "timeout": 10,
+                "max_turns": 1,
+            },
+            episode={"task": "stack_bowls", "seed": 0, "layout": 0},
+            output=tmp_path,
+            env=SimpleNamespace(get_obs=lambda: {}),
+            cancellation=SimpleNamespace(),
+        )
+    assert events == [
+        "close:primitives",
+        "close:socket://sam3",
+        "close:socket://vpp2",
+    ]
 
 
 def test_run_batch_checks_runtime_before_creating_output_dir(tmp_path, monkeypatch):

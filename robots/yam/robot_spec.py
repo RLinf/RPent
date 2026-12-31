@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -31,6 +32,7 @@ from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import select_runtime_components, try_wait_server
+from rpent.robots.session import RobotSession
 from rpent.utils.config import get_memory_dir, get_repo_root
 from rpent.utils.rpc import make_rpc_client
 
@@ -96,7 +98,16 @@ def get_robot_spec() -> RobotSpec:
     )
 
 
-def get_toolkit(
+def _request_yam_stop(env: Any) -> None:
+    try:
+        env.request_stop()
+    except Exception as err:
+        raise RuntimeError(
+            "Could not deliver YAM stop request during session exit"
+        ) from err
+
+
+def open_session(
     *,
     runtime_kwargs: dict[str, Any],
     dashboard_events: DashboardEventSink,
@@ -104,7 +115,7 @@ def get_toolkit(
     mode: str = "evaluation",
     attempts_per_session: int = 0,
     state_output_dir: Path | str | None = None,
-):
+) -> RobotSession:
     from robots.yam.toolkit import YamToolkit
 
     explore = mode == "exploration"
@@ -119,7 +130,7 @@ def get_toolkit(
         runtime_kwargs = {
             key: value for key, value in runtime_kwargs.items() if key != "model"
         }
-    return YamToolkit(
+    toolkit = YamToolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
         memory=memory,
@@ -130,6 +141,11 @@ def get_toolkit(
         operator_config_path=config.prompt_vars.get("operator_config_path"),
         dashboard_language=config.prompt_vars.get("dashboard_language", "en"),
     )
+    env = toolkit.env
+    session = RobotSession(toolkit, name="yam")
+    session.on_close("yam.episode_video", toolkit.save_episode_video)
+    session.on_close("yam.request_stop", lambda: _request_yam_stop(env))
+    return session
 
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
@@ -260,34 +276,48 @@ def _init_runtime(
         raise ValueError("--am-endpoint or --without-vla is required for YAM")
 
     owned_daemons: dict[str, ProcessDaemon] = {}
+    pending: dict[str, Any] = {}
+    connected: dict[str, Any] = {}
     primitives_kwargs: dict[str, Any] = {}
-    if "env" in selected:
-        env_rpc = make_rpc_client(args.env_endpoint)
-        primitives_kwargs.update(
-            try_wait_server(
-                owned_daemons,
-                dashboard_events,
-                "env",
-                env_rpc,
-                None,
-                5.0 if getattr(args, "dashboard", False) else 300.0,
-                post_fn=lambda: _build_env_runtime_kwargs(args, env_rpc),
+    try:
+        if "env" in selected:
+            pending["env"] = make_rpc_client(args.env_endpoint)
+        if "vla" in selected:
+            assert am is not None
+            pending["vla"] = make_rpc_client(am.endpoint)
+        if "env" in selected:
+            env_rpc = pending.pop("env")
+            primitives_kwargs.update(
+                try_wait_server(
+                    owned_daemons,
+                    dashboard_events,
+                    "env",
+                    env_rpc,
+                    None,
+                    5.0 if getattr(args, "dashboard", False) else 300.0,
+                    post_fn=lambda: _build_env_runtime_kwargs(args, env_rpc),
+                )
             )
-        )
-    if "vla" in selected:
-        assert am is not None
-        vla_rpc = make_rpc_client(am.endpoint)
-        primitives_kwargs.update(
-            try_wait_server(
-                owned_daemons,
-                dashboard_events,
-                "vla",
-                vla_rpc,
-                None,
-                300.0,
-                post_fn=lambda: _build_vla_runtime_kwargs(vla_rpc),
+            connected["env"] = env_rpc
+        if "vla" in selected:
+            vla_rpc = pending.pop("vla")
+            primitives_kwargs.update(
+                try_wait_server(
+                    owned_daemons,
+                    dashboard_events,
+                    "vla",
+                    vla_rpc,
+                    None,
+                    300.0,
+                    post_fn=lambda: _build_vla_runtime_kwargs(vla_rpc),
+                )
             )
-        )
+            connected["vla"] = vla_rpc
+    except BaseException:
+        for rpc in (*connected.values(), *pending.values()):
+            with suppress(Exception):
+                rpc.close()
+        raise
     return list(owned_daemons.values()), primitives_kwargs
 
 

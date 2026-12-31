@@ -347,7 +347,7 @@ def test_headless_toolkit_and_code_policy_empty_code_rejection(tmp_path: Path) -
         assert empty.is_error
         assert "bad arguments for python" in empty.data["error"]
     finally:
-        policy.close()
+        policy.stop_calls()
 
 
 def test_parallel_batchable_declaration_validation_and_wrap() -> None:
@@ -398,4 +398,4 @@ def test_parallel_batchable_declaration_validation_and_wrap() -> None:
     assert tk.argument_hints == {}
     assert tk.initial_observation() is None
     assert tk.episode_status() is None
-    tk.close()
+    tk.stop_calls()

@@ -36,7 +36,7 @@ from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import Owned, RobotRuntime, ServiceSpec, start_services
-from rpent.tools.toolkit import Toolkit
+from rpent.robots.session import RobotSession
 from rpent.utils.config import (
     add_cuda_device_arg,
     get_memory_dir,
@@ -282,7 +282,7 @@ def get_robot_spec() -> RobotSpec:
     )
 
 
-def get_toolkit(
+def open_session(
     *,
     runtime_kwargs: dict[str, Any],
     dashboard_events: DashboardEventSink,
@@ -291,13 +291,13 @@ def get_toolkit(
     attempts_per_session: int = 0,
     state_output_dir: Path | str | None = None,
     **kwargs: Any,
-) -> Toolkit:
-    """Build a composed visual toolkit for one fixed episode."""
+) -> RobotSession:
+    """Open a MetaWorld session for one fixed episode."""
     from robots.metaworld.adapter import build_metaworld_toolkit
 
     if mode != "evaluation":
         raise ValueError("MetaWorld currently supports fixed evaluation episodes only")
-    return build_metaworld_toolkit(
+    toolkit = build_metaworld_toolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
         memory=(
@@ -309,3 +309,4 @@ def get_toolkit(
         in_memory=bool(kwargs.get("in_memory", False)),
         image_delivery=kwargs.get("image_delivery", "all"),
     )
+    return RobotSession(toolkit, name="metaworld")

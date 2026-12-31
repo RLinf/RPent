@@ -291,8 +291,8 @@ class LiberoToolkit(Toolkit):
         self._primitives = primitives
         self._publish_step(record)
 
-    def _on_close(self) -> None:
-        """Save the episode video on close."""
+    def save_episode_video(self) -> None:
+        """Save the episode video on session close."""
         if self._video is not None:
             self._video.save_episode_video()
 

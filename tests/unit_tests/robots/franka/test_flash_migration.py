@@ -16,7 +16,6 @@
 
 import json
 import sys
-from contextlib import closing
 from types import SimpleNamespace
 
 import numpy as np
@@ -195,7 +194,8 @@ def test_regeneration_recomputes_offset_and_replay_reaches_recorded_target(
     assert {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()} == original
 
     env = ReplayEnv(depth, franka_recording.load("camera_meta.json"))
-    with closing(_toolkit(env, tmp_path)) as toolkit:
+    toolkit = _toolkit(env, tmp_path)
+    try:
         answers = iter(["start", "success"])
         outcome = replay(
             toolkit,
@@ -209,6 +209,8 @@ def test_regeneration_recomputes_offset_and_replay_reaches_recorded_target(
         assert env.moves[0] == pytest.approx([0, 0, 0.05])
         assert env.pose[:3] == pytest.approx([0, 0, 0.65])
         assert toolkit.state.latest_record().command["action"] == "move_delta"
+    finally:
+        toolkit.stop_calls()
 
 
 @pytest.mark.parametrize("source_col,live_col", [(7, 6), (6, 7)])
@@ -243,7 +245,8 @@ def test_flash_depth_edge_switch_requires_reselection(
 
     workspace = {"ee_pose_limit_min": [-1, -1, 0], "ee_pose_limit_max": [1, 1, 1]}
     env = ReplayEnv(depth, franka_recording.load("camera_meta.json"))
-    with closing(_toolkit(env, tmp_path)) as toolkit:
+    toolkit = _toolkit(env, tmp_path)
+    try:
         with pytest.raises(GroundingError, match="foreground"):
             replay(
                 toolkit, card, selector(live_col), workspace, human=lambda *a: "start"
@@ -263,6 +266,8 @@ def test_flash_depth_edge_switch_requires_reselection(
         )
         assert len(env.moves) == 1
         assert env.moves[0][2] == pytest.approx(-0.01)
+    finally:
+        toolkit.stop_calls()
 
 
 @pytest.mark.parametrize("flag", ["aborted", "interrupted"])
@@ -287,7 +292,8 @@ def test_gripper_interruption_stops_flash_before_next_command(
         return {flag: True, "status": flag}
 
     env.set_gripper = stop
-    with closing(_toolkit(env, tmp_path)) as toolkit:
+    toolkit = _toolkit(env, tmp_path)
+    try:
         with pytest.raises(RuntimeError, match=flag):
             replay(toolkit, card, None, {}, human=lambda *a: "start")
         assert commands == [True]
@@ -297,6 +303,8 @@ def test_gripper_interruption_stops_flash_before_next_command(
             "error": f"Franka gripper command was {flag}",
         }
         assert not toolkit.solved()
+    finally:
+        toolkit.stop_calls()
 
 
 def test_flash_wrist_anchor_uses_ee_but_motion_uses_actual_tcp(

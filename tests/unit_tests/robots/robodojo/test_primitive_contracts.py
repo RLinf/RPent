@@ -480,7 +480,7 @@ def test_cancel_during_move_to_keeps_native_outcome_and_pauses(
         assert native.get("error") == error
         assert result.execution_uncertain is uncertain
     finally:
-        toolkit.close()
+        toolkit.stop_calls()
 
 
 @pytest.mark.parametrize(
@@ -508,7 +508,7 @@ def test_ambiguous_mutation_preserves_toolkit_execution_provenance(
         assert native["executed_steps"] == 0 and native["error"] == "reply lost"
         assert len(env.updates) == 1
     finally:
-        toolkit.close()
+        toolkit.stop_calls()
 
 
 @pytest.mark.parametrize("mode", ["evaluation", "exploration"])
@@ -547,7 +547,7 @@ def test_observations_and_motion_report_budget_at_capture_time(toolkit_factory, 
             toolkit.execute_tool("view_env_state", {"step": 4}).data["episode_status"]
             == budget
         )
-    toolkit.close()
+    toolkit.stop_calls()
 
 
 def test_queries_and_segmentation_use_requested_saved_frame(toolkit_factory):
@@ -688,7 +688,7 @@ def test_reset_attempt_budget_and_history_are_runtime_enforced(toolkit_factory):
     assert toolkit.execute_tool(
         "finish", {"status": "failure", "summary": "done"}
     ).data["_finish"]
-    toolkit.close()
+    toolkit.stop_calls()
     # No env.close: the same runtime serves the next planner session.
 
 
@@ -795,7 +795,7 @@ def test_recipe_preserves_sam3_call_order_and_excludes_failed_attempts(
             **final,
         },
     ]
-    toolkit.close()
+    toolkit.stop_calls()
 
 
 def test_failed_reset_does_not_consume_an_attempt(toolkit_factory):
@@ -927,7 +927,7 @@ def test_exploration_memory_can_be_published_and_read_by_evaluation(
         task_desc={"task": "general_pickup", "seed": 0, "layout": 0},
     )
     env = MotionEnv()
-    toolkit = robot_spec.get_toolkit(
+    session = robot_spec.open_session(
         runtime_kwargs={"env": env},
         dashboard_events=NullDashboardEventSink(),
         config=config,
@@ -935,6 +935,7 @@ def test_exploration_memory_can_be_published_and_read_by_evaluation(
         attempts_per_session=2,
         state_output_dir=tmp_path / "sessions" / "session_001",
     )
+    toolkit = session.toolkit
     proposal = root / "_internal" / "inbox" / tag / "task-family_draft.md"
     content = (
         "---\nscope: task-family\nsuite: robodojo\nregime: arx_x5\n"
@@ -964,14 +965,15 @@ def test_exploration_memory_can_be_published_and_read_by_evaluation(
     )
     assert merged["task-family"] == 1 and merged["task"] == 1
     assert toolkit.memory.validate() == []
-    toolkit.close()
+    session.close()
 
-    evaluation = robot_spec.get_toolkit(
+    eval_session = robot_spec.open_session(
         runtime_kwargs={"env": MotionEnv()},
         dashboard_events=NullDashboardEventSink(),
         config=config,
         state_output_dir=tmp_path / "evaluation",
     )
+    evaluation = eval_session.toolkit
     leaf = next((root / "task-family").glob("*.md"))
     result = evaluation.execute_tool("read_text_file", {"path": str(leaf)})
     assert "Re-localize" in result.data["content"]
@@ -979,7 +981,7 @@ def test_exploration_memory_can_be_published_and_read_by_evaluation(
         "write_text_file", {"path": str(proposal), "content": content}
     ).is_error
     assert "reset" not in {tool.name for tool in evaluation.list_tools()}
-    evaluation.close()
+    eval_session.close()
 
 
 @pytest.mark.parametrize(

@@ -291,7 +291,7 @@ def test_code_policy_finish_ends_api_conversation(
             max_turns=3,
         )
     finally:
-        toolkit.close()
+        toolkit.stop_calls()
 
     assert result.error is None
     assert result.finish_result == {"_finish": True, **FINISH_ARGS}
@@ -477,7 +477,7 @@ def test_read_image_returns_saved_artifact_and_records_call(
         "tool_call",
         "tool_result",
     ]
-    toolkit.close()
+    toolkit.stop_calls()
     image_state.end_task(status="completed", stop_reason=result.stop_reason)
     root = image_state.save_planner_trajectory()
     saved = [
@@ -2105,7 +2105,7 @@ def test_capture_keeps_original_tool_result_and_actual_multimodal_feedback(
     assert "raw_result" not in call.missing and "feedback" not in call.missing
     assert toolkit.state.action_records() == []
 
-    toolkit.close()
+    toolkit.stop_calls()
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
@@ -2126,7 +2126,7 @@ def test_capture_saves_nonfinite_raw_results_and_serializable_feedback(tmp_path,
 
     result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), toolkit)
     assert result.error is None
-    toolkit.close()
+    toolkit.stop_calls()
     toolkit.state.end_task(
         status="completed",
         stop_reason=result.stop_reason,

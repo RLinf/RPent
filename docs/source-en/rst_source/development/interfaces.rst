@@ -13,12 +13,12 @@ functions implemented in ``robot_spec.py`` for ``main.py`` to call:
 .. code-block:: python
 
    def get_robot_spec() -> RobotSpec: ...
-   def get_toolkit(
+   def open_session(
        *,
        runtime_kwargs,
        dashboard_events: DashboardEventSink,
        config: RunConfig,
-   ): ...
+   ) -> RobotSession: ...
 
 ``get_robot_spec`` returns a ``RobotSpec``. You supply:
 
@@ -50,26 +50,31 @@ functions implemented in ``robot_spec.py`` for ``main.py`` to call:
        :func:`~rpent.robots.runtime.start_services`.
    * - ``init_runtime``
      - Compatibility hook returning ``(daemons, runtime_kwargs)`` for robots
-       that do not define ``open_runtime``. Hosts call
+       that do not define ``open_runtime``. The runner calls
        :func:`~rpent.robots.runtime.open_robot_runtime`, which prefers
        ``open_runtime`` and otherwise wraps ``init_runtime`` via
-       ``RobotRuntime.from_init_runtime``. Both hooks accept an optional
-       component selection (the normal CLI passes ``None``; the Dashboard
-       passes explicit shared and unique subsets derived from its spec) and
-       report status to ``DashboardEventSink``.
+       ``RobotRuntime.from_init_runtime``.
    * - ``open_episode``
      - Optional programmatic episode entry point yielding a standard
        ``Toolkit``, typically wired lazily via ``episode_provider(__package__)``
        and backed by ``SceneCache`` (``rpent/components/env/scene.py``) to reuse
        simulator scenes across sequential episodes.
 
-``get_toolkit`` usually passes ``runtime_kwargs`` into your robot subclass;
-``dashboard_events`` and ``config`` are supplied by the active runner. Standard
-robot runs construct a :class:`~rpent.memory.MemoryManager` (rooted at
+Both ``open_runtime`` and ``init_runtime`` accept an optional component
+selection (the normal CLI passes ``None``; the Dashboard passes explicit
+shared and unique subsets derived from its spec) and report status to
+``DashboardEventSink``.
+
+Each robot's ``open_session`` usually passes ``runtime_kwargs`` into its
+unfrozen robot toolkit subclass, creates ``session = RobotSession(toolkit, name=...)``,
+registers any session-scoped teardown callbacks with
+``session.on_close(name, fn)``, and returns ``session``; ``dashboard_events``
+and ``config`` are supplied by the active runner. Standard robot runs construct
+a :class:`~rpent.memory.MemoryManager` (rooted at
 ``config.prompt_vars["memory_dir"]``, falling back to
-``get_memory_dir(robot_name)`` when unset) and pass it to the toolkit.
-Memory access permissions are configured on the manager. Robots that need
-extra toolkit arguments may declare them as keyword-only parameters; LIBERO
+``get_memory_dir(robot_name)`` when unset) and pass it to the toolkit. Memory
+access permissions are configured on the manager. Robots that need extra
+session arguments may declare them as keyword-only parameters; LIBERO
 additionally uses ``mode``, ``attempts_per_session``, and ``state_output_dir``.
 
 Reference: ``robots/libero/robot_spec.py``.
@@ -188,11 +193,12 @@ bytes.
 Compose toolkits with ``ToolProvider`` via ``Toolkit.mount()`` or subclass
 ``Toolkit`` in ``robots/<robot>/toolkit.py`` and register tools with
 ``add_tool``, ``add_tools``, ``replace_tool``, or ``remove_tool``. Top-level
-assembly entrypoints (such as ``rpent.robots.base.get_toolkit`` after attaching
-configured external MCP servers) call ``freeze()`` to lock the tool manifest
-before rendering prompts or wrapping in ``CodePolicyTools``; robot
-``get_toolkit()`` implementations should return an unfrozen toolkit so external
-MCP servers can still be mounted:
+assembly entrypoints (such as :func:`~rpent.robots.base.open_robot_session`
+after attaching configured external MCP servers) call ``freeze()`` to lock the
+tool manifest before rendering prompts or wrapping in ``CodePolicyTools``;
+robot ``open_session()`` implementations should wrap an unfrozen toolkit in
+``RobotSession`` and return that ``session`` so external MCP servers can still
+be mounted:
 
 .. code-block:: python
 
@@ -210,16 +216,33 @@ skips registering ``finish`` and memory file tools. Composed robots mount
 their providers explicitly (for example ``ObservationToolProvider``,
 ``MotionToolProvider``, ``PerceptionToolProvider``, and any robot-specific
 action-model provider, as in ``robots/metaworld/adapter.py``) and call
-``capture_initial_state()`` to record step 0. Use
-``with Toolkit.assemble(...) as toolkit:`` and
-``toolkit.mount(provider, close_on_error=True)`` so partial assembly failures
-close mounted providers and the failing provider automatically; callers may
-also manage a finished toolkit with ``with toolkit:``. Providers borrow
-injected RPC clients; runtime entrypoints using ``open_runtime`` tear down
-:class:`~rpent.robots.runtime.Owned` handles, RPC transports, and daemons in
-LIFO order on ``RobotRuntime.close()``, while the ``init_runtime`` fallback
-closes clients via ``close_runtime_clients`` through
-``RobotRuntime.from_init_runtime`` before stopping owned daemons.
+``capture_initial_state()`` to record step 0.
+
+Ownership is split into three scopes:
+
+- :class:`~rpent.robots.runtime.RobotRuntime` owns runtime-level services,
+  :class:`~rpent.robots.runtime.Owned` handles, RPC transports, and daemons,
+  tearing them down in LIFO order on ``RobotRuntime.close()`` (the
+  ``init_runtime`` fallback closes clients via ``close_runtime_clients``
+  through ``RobotRuntime.from_init_runtime`` before stopping owned daemons).
+- :class:`~rpent.robots.session.RobotSession` owns session-level teardown. On
+  ``session.close()``, it always calls ``toolkit.stop_calls()`` first and then
+  runs callbacks registered with ``session.on_close(name, fn)`` in LIFO order,
+  collecting failures in ``session.errors``.
+- ``Toolkit`` itself carries zero resource lifecycle (scheduling, cancellation,
+  and observation hooks only, with no ``close()`` or context-manager methods).
+  Providers borrow injected RPC clients and register any session-scoped
+  cleanup through ``session.on_close(...)``.
+
+:func:`~rpent.robots.base.open_robot_session` validates that
+``open_session(...)`` returns a ``RobotSession``, attaches configured external
+MCP servers, and calls ``session.toolkit.freeze()``. If ``add_mcp_servers()``
+or ``freeze()`` raises *after* ``open_session()`` returns,
+``open_robot_session()`` rolls back via ``session.__exit__()``. If
+``open_session()`` itself raises partway through constructing session-scoped
+resources before returning ``RobotSession``, ``open_session()`` is responsible
+for cleaning up its own partial resources (for example, via
+``try / except BaseException``).
 
 Scheduling and observation capture follow three orthogonal fields on
 ``ToolSpec``: ``readonly`` (whether the tool leaves external state unchanged),
@@ -245,13 +268,15 @@ lease with ``readonly_batch_operation()``. Programmatic rollout toolkits can
 also override ``initial_observation()``, ``episode_status()``, and
 ``argument_hints``.
 
-``cancel_active_and_wait()`` pauses new calls, signals queued and active calls,
-and waits for their cleanup. Long-running handlers check ``raise_if_cancelled()``
-at safe boundaries. After the planner drains its old requests,
-``resume_calls()`` accepts new calls. ``close()`` idempotently stops accepting calls, drains in-flight operations,
-and closes mounted providers in reverse mount order; subclasses call
-``super().close()`` before saving recordings or releasing subclass-owned
-resources.
+``cancel_active_and_wait()`` pauses new calls, signals queued and active calls
+(invoking ``_cancel_and_wait`` hooks), and waits for their cleanup.
+``stop_calls()`` permanently halts new calls, runs ``_on_calls_cancelled``
+hooks, and drains active calls without closing external resources.
+Long-running handlers check ``raise_if_cancelled()`` at safe boundaries. After
+the planner drains its old requests, ``resume_calls()`` accepts new calls.
+Session-scoped artifact saving and teardown callbacks run on
+``RobotSession.close()``: ``toolkit.stop_calls()`` executes first, then
+``on_close`` callbacks run in LIFO order.
 
 Inter-process Communication
 ---------------------------

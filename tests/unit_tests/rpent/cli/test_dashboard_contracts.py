@@ -178,8 +178,13 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     monkeypatch.setattr(dashboard, "build_planner", _fake_build_planner)
     monkeypatch.setattr(
         dashboard,
-        "get_toolkit",
-        lambda *args, **kwargs: _StubToolkit(tmp_path / "env"),
+        "open_robot_session",
+        lambda *args, **kwargs: SimpleNamespace(
+            toolkit=_StubToolkit(tmp_path / "env"),
+            errors=(),
+            on_close=lambda *_: None,
+            close=lambda: [],
+        ),
     )
 
     def _parse_config(a):

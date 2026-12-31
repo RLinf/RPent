@@ -59,7 +59,7 @@ def test_evaluation_toolkit_factories_use_configured_read_only_memory(
 
     def fake_toolkit(**kwargs: Any) -> SimpleNamespace:
         captured.update(kwargs)
-        return SimpleNamespace(**kwargs)
+        return SimpleNamespace(**kwargs, save_episode_video=lambda: None)
 
     monkeypatch.setattr(toolkit_module, toolkit_name, fake_toolkit)
     resources_dir = tmp_path / robot_spec.__name__
@@ -72,11 +72,12 @@ def test_evaluation_toolkit_factories_use_configured_read_only_memory(
         config.output_dir.mkdir(parents=True)
         config.task_desc["task_name"] = "OpenDrawer"
 
-    toolkit = robot_spec.get_toolkit(
+    session = robot_spec.open_session(
         runtime_kwargs={"env": "offline"},
         dashboard_events=NullDashboardEventSink(),
         config=config,
     )
+    toolkit = session.toolkit
 
     assert toolkit.memory.root == memory_dir.resolve()
     write = CommonTools(memory=toolkit.memory).write_text_file
@@ -111,7 +112,7 @@ def test_toolkit_factories_fall_back_to_each_robot_memory_root(
     monkeypatch.setattr(
         toolkit_module,
         toolkit_name,
-        lambda **kwargs: SimpleNamespace(**kwargs),
+        lambda **kwargs: SimpleNamespace(**kwargs, save_episode_video=lambda: None),
     )
     config = RunConfig(
         recipe_tag="cell-s0",
@@ -120,10 +121,11 @@ def test_toolkit_factories_fall_back_to_each_robot_memory_root(
         task_desc={},
     )
 
-    toolkit = robot_spec.get_toolkit(
+    session = robot_spec.open_session(
         runtime_kwargs={},
         dashboard_events=NullDashboardEventSink(),
         config=config,
     )
+    toolkit = session.toolkit
 
     assert toolkit.memory.root == default_memory.resolve()

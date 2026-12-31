@@ -173,4 +173,4 @@ def test_validate_tool_calls_batch_rules_strict_schema_and_guard() -> None:
             readonly_tools=readonly,
             tool_guard=guard,
         )
-    kit.close()
+    kit.stop_calls()

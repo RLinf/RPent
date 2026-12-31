@@ -33,7 +33,7 @@ from rpent.planner.base import PlannerResult
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, get_robot_spec
 from rpent.utils.mcp_servers import McpServerSpec, merge_mcp_servers
-from rpent.utils.teardown import CleanupError, GracefulTermination
+from rpent.utils.teardown import CleanupError, merge_interrupt
 
 if TYPE_CHECKING:
     from rpent.cli.policy import ResolvedPolicyConfig
@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from rpent.planner.base import Planner
     from rpent.robots.robot_spec import RobotSpec
     from rpent.robots.runtime import RobotRuntime
+    from rpent.robots.session import RobotSession
     from rpent.session.base import EnvState
     from rpent.tools.human_in_the_loop import HumanInTheLoopInput
     from rpent.tools.toolkit import Toolkit
@@ -283,9 +284,9 @@ class TaskRunOutcome:
         )
 
 
-def build_session_toolkit(
+def build_robot_session(
     *,
-    get_toolkit_fn: Callable[..., Toolkit],
+    open_robot_session_fn: Callable[..., RobotSession],
     robot_name: str,
     robot_spec: RobotSpec,
     runtime_kwargs: Mapping[str, Any],
@@ -295,8 +296,8 @@ def build_session_toolkit(
     explore: bool,
     attempts_per_session: int,
     operator: HumanInTheLoopInput | None,
-) -> Toolkit:
-    """Construct the per-session toolkit for either CLI or Dashboard runs."""
+) -> RobotSession:
+    """Open the per-session :class:`RobotSession` for either CLI or Dashboard runs."""
     kwargs: dict[str, Any] = {
         "runtime_kwargs": runtime_kwargs,
         "dashboard_events": dashboard_events,
@@ -308,27 +309,15 @@ def build_session_toolkit(
         kwargs["state_output_dir"] = state_output_dir
         if operator is not None:
             kwargs["operator_input"] = operator
-    return get_toolkit_fn(robot_name, **kwargs)
-
-
-def merge_interrupt(
-    current: KeyboardInterrupt | None, incoming: KeyboardInterrupt
-) -> KeyboardInterrupt:
-    """Prefer ``GracefulTermination`` over plain ``KeyboardInterrupt``."""
-    if current is None or (
-        isinstance(incoming, GracefulTermination)
-        and not isinstance(current, GracefulTermination)
-    ):
-        return incoming
-    return current
+    return open_robot_session_fn(robot_name, **kwargs)
 
 
 def exit_cm_safely(
     cm: AbstractContextManager[object],
     exc_info: ExcInfo,
     outcome: TaskRunOutcome,
-    interrupt: KeyboardInterrupt | None,
-) -> tuple[KeyboardInterrupt | None, bool]:
+    interrupt: BaseException | None,
+) -> tuple[BaseException | None, bool]:
     """Exit ``cm`` without letting cleanup exceptions mask interrupts or failures.
 
     Returns ``(interrupt, exited_cleanly)``.
@@ -342,6 +331,8 @@ def exit_cm_safely(
         # so they never mask an active interrupt or task failure.
         outcome.record_failure(exc, cleanup=True)
         return interrupt, False
+    except BaseException as exc:
+        return merge_interrupt(interrupt, exc), False
     return interrupt, True
 
 
@@ -401,6 +392,7 @@ def collect_toolkit_outcome(
     if (
         robot_spec.supports_human_interactive_exploration
         and toolkit.direct_verdict_requested
+        and outcome.task_exception is None
     ):
         try:
             outcome.finish_result = toolkit.finalize_direct_verdict()
@@ -411,23 +403,32 @@ def collect_toolkit_outcome(
         except Exception as exc:
             outcome.record_failure(exc, cleanup=False)
 
-    if robot_spec.supports_exploration:
+    cached_solved: bool | None = None
+    if robot_spec.supports_exploration or robot_spec.finalize_run is not None:
         try:
-            outcome.solved = bool(toolkit.solved())
-            outcome.environment_success = outcome.solved
-            if policy_mode == "tools" and outcome.solved:
-                outcome.recipe_path = (
-                    toolkit.write_recipe(recipe_tag) or outcome.recipe_path
-                )
+            cached_solved = bool(toolkit.solved())
+            outcome.solved = cached_solved
+            outcome.environment_success = cached_solved
         except Exception as exc:
             outcome.record_failure(exc, cleanup=False)
 
-    if robot_spec.finalize_run is not None:
+    if (
+        robot_spec.supports_exploration
+        and policy_mode == "tools"
+        and cached_solved
+        and outcome.task_exception is None
+    ):
         try:
-            outcome.environment_success = bool(toolkit.solved())
-            outcome.solved = outcome.environment_success
+            outcome.recipe_path = (
+                toolkit.write_recipe(recipe_tag) or outcome.recipe_path
+            )
+        except Exception as exc:
+            outcome.record_failure(exc, cleanup=False)
+
+    if robot_spec.finalize_run is not None and cached_solved is not None:
+        try:
             outcome.environment_metrics = toolkit.evaluation_metrics(
-                success=outcome.environment_success
+                success=cached_solved
             )
         except Exception as exc:
             outcome.record_failure(exc, cleanup=False)
@@ -439,7 +440,7 @@ def run_bound_session(
     robot_spec: RobotSpec,
     run_config: RunConfig,
     resolved_policy: ResolvedPolicyConfig,
-    toolkit: Toolkit,
+    session: RobotSession,
     planner: Planner,
     session_message: str,
     outcome: TaskRunOutcome,
@@ -451,8 +452,11 @@ def run_bound_session(
     dashboard_interaction: DashboardState | None = None,
     on_direct_verdict_error: Callable[[str], None] | None = None,
 ) -> KeyboardInterrupt | None:
-    """Run one planner session with strict LIFO binding, policy, and toolkit teardown."""
+    """Run one planner session with strict LIFO binding, policy, and session teardown."""
+    toolkit = session.toolkit
     interrupt: KeyboardInterrupt | None = None
+    unwinding_base_exc: BaseException | None = None
+    pending_base_exc: BaseException | None = None
     bind_clean = False
     active_bind: AbstractContextManager[object] | None = bind_cm
     bind_exc: ExcInfo = (None, None, None)
@@ -467,6 +471,10 @@ def run_bound_session(
         except Exception as exc:
             outcome.record_failure(exc, cleanup=False)
             active_bind = None
+        except BaseException as exc:
+            unwinding_base_exc = exc
+            active_bind = None
+            raise
 
         if active_bind is not None:
             policy_entered = False
@@ -507,16 +515,39 @@ def run_bound_session(
             except Exception as exc:
                 outcome.record_failure(exc, cleanup=False)
                 bind_exc = policy_exc = (type(exc), exc, exc.__traceback__)
+            except BaseException as exc:
+                unwinding_base_exc = exc
+                bind_exc = policy_exc = (type(exc), exc, exc.__traceback__)
+                raise
             finally:
-                if policy_entered and policy_cm is not None:
-                    interrupt, _ = exit_cm_safely(
-                        policy_cm, policy_exc, outcome, interrupt
-                    )
-                interrupt, bind_clean = exit_cm_safely(
-                    active_bind, bind_exc, outcome, interrupt
-                )
 
-        if bind_clean and interrupt is None:
+                def _absorb_exit(
+                    cm: AbstractContextManager[object],
+                    exc_info: ExcInfo,
+                ) -> bool:
+                    nonlocal interrupt, pending_base_exc
+                    merged, clean = exit_cm_safely(
+                        cm,
+                        exc_info,
+                        outcome,
+                        merge_interrupt(
+                            interrupt,
+                            merge_interrupt(unwinding_base_exc, pending_base_exc),
+                        ),
+                    )
+                    if isinstance(merged, KeyboardInterrupt):
+                        interrupt = merged
+                    elif merged is not None and merged is not unwinding_base_exc:
+                        pending_base_exc = merge_interrupt(pending_base_exc, merged)
+                    return clean
+
+                try:
+                    if policy_entered and policy_cm is not None:
+                        _absorb_exit(policy_cm, policy_exc)
+                finally:
+                    bind_clean = _absorb_exit(active_bind, bind_exc)
+
+        if bind_clean and interrupt is None and pending_base_exc is None:
             try:
                 collect_toolkit_outcome(
                     toolkit,
@@ -528,14 +559,39 @@ def run_bound_session(
                 )
             except KeyboardInterrupt as exc:
                 interrupt = exc
+            except BaseException as exc:
+                unwinding_base_exc = exc
+                raise
     finally:
+        close_exc: BaseException | None = None
         try:
-            toolkit.close()
-        except KeyboardInterrupt as exc:
-            interrupt = merge_interrupt(interrupt, exc)
-        except Exception as exc:
-            # Best-effort cleanup: record failure without masking interrupts or primary errors.
-            outcome.record_failure(exc, cleanup=True)
+            session.close()
+        except BaseException as exc:
+            close_exc = exc
+        for cleanup_err in session.errors:
+            outcome.record_cleanup_error(cleanup_err)
+        base_close_exc: BaseException | None = None
+        if close_exc is not None:
+            if isinstance(close_exc, Exception):
+                if all(ce.error is not close_exc for ce in session.errors):
+                    outcome.record_failure(close_exc, cleanup=True)
+            else:
+                base_close_exc = close_exc
+
+        active_base = merge_interrupt(unwinding_base_exc, pending_base_exc)
+        active = merge_interrupt(interrupt, active_base)
+        preferred = merge_interrupt(active, base_close_exc)
+
+        if isinstance(preferred, KeyboardInterrupt):
+            if unwinding_base_exc is not None:
+                raise preferred
+            interrupt = preferred
+        elif preferred is not None:
+            if unwinding_base_exc is not None:
+                if preferred is not unwinding_base_exc:
+                    raise preferred
+            else:
+                raise preferred
     return interrupt
 
 

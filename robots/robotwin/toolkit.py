@@ -286,7 +286,7 @@ class RoboTwinToolkit(Toolkit):
         )
         return tools.view_env_state(record.step_idx, state=self._state)
 
-    def _on_close(self) -> None:
+    def save_episode_video(self) -> None:
         """Flush the per-step frame buffer into ``episode.mp4`` (LIBERO parity)."""
         if self._video is not None:
             self._video.save_episode_video()

@@ -17,7 +17,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 1. CLI 读取共享参数，按 ``--robot`` 加载环境，再注册该环境的参数并完成校验。
 2. ``parse_config`` 生成 ``RunConfig``，确定任务、输出目录和提示词变量。
 3. 运行器按记忆配置同步或使用本地数据，构造规划器并渲染提示词。
-4. ``init_runtime`` 启动或连接服务，返回运行参数和本次运行拥有的进程；``get_toolkit`` 创建工具集与记忆管理器。
+4. ``open_robot_runtime`` 启动或连接服务并返回管理运行时级进程与客户端的 :class:`~rpent.robots.runtime.RobotRuntime`；``open_robot_session`` 创建 :class:`~rpent.robots.session.RobotSession`，封装无生命周期的 ``Toolkit``、记忆管理器和会话级 ``on_close`` 清理回调。
 5. 规划器通过 ``list_tools`` 获取工具定义，通过 ``execute_tool`` 执行调用，再读取工具返回的文本和图像，继续规划。
 6. 动作工具调用 VLA 或程序化动作，环境执行后记录状态和观测，供下一轮规划使用。
 7. 规划器调用 ``finish``、达到运行限制或发生错误时结束。运行器保存对话，完成录像及清理；需要评测产物的环境通过结束钩子输出结果。
@@ -113,9 +113,9 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 
    def get_robot_spec() -> RobotSpec: ...
 
-   def get_toolkit(*, runtime_kwargs, dashboard_events, config): ...
+   def open_session(*, runtime_kwargs, dashboard_events, config) -> RobotSession: ...
 
-``RobotSpec`` 声明提示词、CLI 参数、运行配置、服务启动逻辑及可选的 Dashboard 与探索能力。``get_toolkit`` 接收运行配置，创建对应工具集；部分环境还接收模式或状态目录参数。完整契约见 :doc:`interfaces`，接入步骤见 :doc:`add_robot`。
+``RobotSpec`` 声明提示词、CLI 参数、运行配置、服务启动逻辑及可选的 Dashboard 与探索能力。``open_session`` 在未冻结且无生命周期的 ``Toolkit`` 上注册工具，封装为 ``RobotSession``，通过 ``session.on_close(...)`` 注册会话级清理回调，并返回该 ``session``；部分环境还接收模式或状态目录参数。``RobotRuntime`` 负责运行时级服务与守护进程，``RobotSession`` 负责会话级清理（先调用 ``toolkit.stop_calls()``，再按 LIFO 逆序执行 ``on_close`` 回调）。完整契约见 :doc:`interfaces`，接入步骤见 :doc:`add_robot`。
 
 Dashboard 会话
 ----------------

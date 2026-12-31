@@ -212,7 +212,7 @@ class RoboCasaToolkit(Toolkit):
         self._primitives = primitives
         self._publish_step(record)
 
-    def _on_close(self) -> None:
+    def save_episode_video(self) -> None:
         """Flush the agent-side video buffer through ``EnvState``."""
         if self._video is not None:
             self._video.save_episode_video()

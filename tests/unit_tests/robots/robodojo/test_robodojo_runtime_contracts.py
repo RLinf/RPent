@@ -500,7 +500,7 @@ def test_toolkit_exposes_new_primitives_without_legacy_actions(
     from robots.robodojo import toolkit as module
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.memory import MemoryManager
-    from rpent.robots.base import get_toolkit
+    from rpent.robots.base import open_robot_session
     from rpent.robots.robot_spec import RunConfig
     from rpent.utils import logging
 
@@ -510,7 +510,7 @@ def test_toolkit_exposes_new_primitives_without_legacy_actions(
     env.get_obs = lambda: {"vision": {}, "state": {}}
     env.get_task_language = lambda: "instruction"
     env.get_reward_details = lambda: {"score": 100}
-    toolkit = get_toolkit(
+    session = open_robot_session(
         "robodojo",
         runtime_kwargs={"env": env, "task": task},
         dashboard_events=NullDashboardEventSink(),
@@ -521,6 +521,7 @@ def test_toolkit_exposes_new_primitives_without_legacy_actions(
             task_desc={"task": task},
         ),
     )
+    toolkit = session.toolkit
     assert isinstance(toolkit, module.RoboDojoToolkit)
     assert isinstance(toolkit.memory, MemoryManager)
     assert toolkit.memory.root == tmp_path / "memory"
@@ -565,22 +566,22 @@ def test_toolkit_exposes_new_primitives_without_legacy_actions(
 
 
 @pytest.mark.parametrize("missing", ["runtime_kwargs", "dashboard_events", "config"])
-def test_registry_toolkit_factory_requires_cli_arguments(missing):
-    from rpent.robots.base import get_toolkit
+def test_registry_session_factory_requires_cli_arguments(missing):
+    from rpent.robots.base import open_robot_session
 
     kwargs = {"runtime_kwargs": {}, "dashboard_events": None, "config": None}
     del kwargs[missing]
     with pytest.raises(TypeError, match=f"required keyword-only argument: '{missing}'"):
-        get_toolkit("robodojo", **kwargs)
+        open_robot_session("robodojo", **kwargs)
 
 
-def test_registry_toolkit_factory_rejects_unknown_arguments():
-    from rpent.robots.base import get_toolkit
+def test_registry_session_factory_rejects_unknown_arguments():
+    from rpent.robots.base import open_robot_session
 
     with pytest.raises(
         TypeError, match="unexpected keyword argument 'primitives_kwargs'"
     ):
-        get_toolkit(
+        open_robot_session(
             "robodojo",
             runtime_kwargs={},
             dashboard_events=None,
@@ -1091,3 +1092,28 @@ def test_robodojo_backends_start_the_same_shared_services(
     spec = replace(robot_spec.get_robot_spec(), init_runtime=init_runtime)
     assert dashboard.run_dashboard_session(args, spec, parser=parser) == 0
     assert started == [{"vla", "sam3"}]
+
+
+def test_init_runtime_stops_daemons_on_exception_outside_helpers(monkeypatch, tmp_path):
+    events: list[str] = []
+    daemon = SimpleNamespace(stop=lambda: events.append("stop:env"))
+    rpc = SimpleNamespace(close=lambda: events.append("close:env_rpc"))
+
+    def fake_spawn(daemons, dash, component, starter):
+        daemons[component] = daemon
+        return daemon, rpc
+
+    def fake_wait(daemons, dash, component, _rpc, _daemon, timeout, post_fn):
+        raise RuntimeError("boom outside helper cleanup")
+
+    monkeypatch.setattr(robot_spec, "try_spawn_server", fake_spawn)
+    monkeypatch.setattr(robot_spec, "try_wait_server", fake_wait)
+
+    with pytest.raises(RuntimeError, match="boom outside helper cleanup"):
+        robot_spec._init_runtime(
+            _args("--env-endpoint", "socket://localhost:1234"),
+            tmp_path,
+            SimpleNamespace(emit=lambda event: None),
+            {"env"},
+        )
+    assert events == ["stop:env"]

@@ -174,8 +174,17 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
             assert success is False
             return {}
 
+    class Session:
+        def __init__(self, tk):
+            self.toolkit = tk
+            self.errors = ()
+
+        def on_close(self, name, fn):
+            del name, fn
+
         def close(self):
-            self.closed = True
+            self.toolkit.closed = True
+            return []
 
     toolkit = Toolkit()
 
@@ -237,7 +246,7 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
             effective_system_prompt=lambda base_prompt, toolkit=None: base_prompt,
         ),
     )
-    monkeypatch.setattr(runner, "get_toolkit", lambda *a, **kw: toolkit)
+    monkeypatch.setattr(runner, "open_robot_session", lambda *a, **kw: Session(toolkit))
     native = outcome.stop_reason or outcome.stats.get("stop_reason")
     reason = (outcome.stats.get("stop_info") or {}).get("reason") or native
     expected_error = None
@@ -423,11 +432,6 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
                 raise RuntimeError("metrics failed")
             return {}
 
-        def close(self):
-            self.closed = True
-            if event in ("close", "legacy_close", "planner_and_close"):
-                raise RuntimeError("close failed")
-
         def request_direct_verdict(self, verdict):
             self.direct_verdict_requested = True
             return True
@@ -438,6 +442,22 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
                 "operator_verdict": event,
                 "operator_aborted": event == "abort",
             }
+
+    class Session:
+        def __init__(self, tk):
+            self.toolkit = tk
+            self.errors = ()
+
+        def on_close(self, name, fn):
+            del name, fn
+
+        def close(self):
+            from rpent.utils.teardown import CleanupError
+
+            self.toolkit.closed = True
+            if event in ("close", "legacy_close", "planner_and_close"):
+                self.errors = (CleanupError("toolkit", RuntimeError("close failed")),)
+            return list(self.errors)
 
     toolkit = Toolkit()
     if event == "interrupt":
@@ -551,7 +571,7 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
         )
 
     monkeypatch.setattr(runner, "build_planner", build)
-    monkeypatch.setattr(runner, "get_toolkit", lambda *a, **kw: toolkit)
+    monkeypatch.setattr(runner, "open_robot_session", lambda *a, **kw: Session(toolkit))
     if entrypoint == "cli":
         monkeypatch.setattr(cli, "get_robot_spec", lambda name: spec)
         monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))

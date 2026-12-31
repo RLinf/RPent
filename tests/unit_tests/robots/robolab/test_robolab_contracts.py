@@ -366,11 +366,12 @@ def test_code_policy_builds_robolab_toolkit_without_memory(tmp_path):
         RunConfig("test", tmp_path, {"memory_dir": tmp_path / "memory"}, {}),
         argparse.Namespace(policy_mode="code", no_am=False),
     )
-    toolkit = robolab_spec.get_toolkit(
+    session = robolab_spec.open_session(
         runtime_kwargs={"env": _FakeEnv(), "model": _FakeModel()},
         dashboard_events=NullDashboardEventSink(),
         config=config,
     )
+    toolkit = session.toolkit
     assert toolkit.memory is None
     assert {item.name for item in toolkit.list_tools()} >= {
         "finish",

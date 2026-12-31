@@ -48,8 +48,8 @@ def _provider_ctx(
     try:
         yield provider
     finally:
-        provider.close()
-        robot.close()
+        provider.stop_calls()
+        robot.stop_calls()
 
 
 def _cell_json(root: Path, cell_id: int) -> dict:

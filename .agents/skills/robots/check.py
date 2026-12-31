@@ -98,7 +98,7 @@ def _install_scope(root: Path | None = None) -> tuple[tuple[str, ...], frozenset
 
 
 def check_exports(robot_dir: str, root: Path | None = None) -> list[route.Finding]:
-    """Check that ``robots/<name>/__init__.py`` exposes ``get_robot_spec`` and ``get_toolkit``."""
+    """Check that ``robots/<name>/__init__.py`` exposes ``get_robot_spec`` and ``open_session``."""
     return _to_findings(
         _static_checks.check_exports(robot_dir, root or route.REPO_ROOT)
     )

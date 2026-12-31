@@ -610,7 +610,7 @@ def runtime_toolkit(tmp_path):
     try:
         yield toolkit
     finally:
-        toolkit.close()
+        toolkit.stop_calls()
 
 
 @pytest.fixture

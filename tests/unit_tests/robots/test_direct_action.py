@@ -174,11 +174,12 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
         "robotwin": {"env": primitive.env, "model": client},
         "robocasa": {"vla_client": client},
     }.get(robot, {})
-    toolkit = spec.get_toolkit(
+    session = spec.open_session(
         runtime_kwargs=runtime,
         dashboard_events=NullDashboardEventSink(),
         config=config,
     )
+    toolkit = session.toolkit
     names = {definition.name for definition in toolkit.list_tools()}
     assert ("execute_action" in names) == enabled
     assert "move_to" in names

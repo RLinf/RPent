@@ -141,9 +141,9 @@ pull in optional simulator or model packages. Export the factories through
    from typing import TYPE_CHECKING, Any
 
    if TYPE_CHECKING:
-       from robots.myrobot.robot_spec import get_robot_spec, get_toolkit
+       from robots.myrobot.robot_spec import get_robot_spec, open_session
 
-   __all__ = ["get_robot_spec", "get_toolkit"]
+   __all__ = ["get_robot_spec", "open_session"]
 
 
    def __getattr__(name: str) -> Any:
@@ -163,6 +163,7 @@ and calls these two functions:
    from rpent.memory import MemoryManager
    from rpent.robots.robot_spec import RobotSpec, RunConfig
    from rpent.robots.prompt_bundle import PromptBundle
+   from rpent.robots.session import RobotSession
    from rpent.utils.config import get_memory_dir
    from robots.myrobot.prompt_bundle import system_prompt, user_prompt
 
@@ -178,23 +179,26 @@ and calls these two functions:
            resolve_dashboard=lambda args: MYROBOT_DASHBOARD_SPEC,
        )
 
-   def get_toolkit(
+   def open_session(
        *,
        runtime_kwargs,
        dashboard_events: DashboardEventSink,
        config: RunConfig,
-   ):
+   ) -> RobotSession:
        from robots.myrobot.toolkit import MyRobotToolkit
        memory = None
        if config.use_memory:
            memory = MemoryManager(
                root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
            )
-       return MyRobotToolkit(
+       toolkit = MyRobotToolkit(
            runtime_kwargs=runtime_kwargs,
            dashboard_events=dashboard_events,
            memory=memory,
        )
+       session = RobotSession(toolkit, name="myrobot")
+       session.on_close("myrobot.cleanup", toolkit.save_artifacts)
+       return session
 
    def _add_cli_args(parser, use_dashboard) -> None:
        """Register robot flags on the shared parser. See §4."""
@@ -233,12 +237,14 @@ spec as in the example above. Physical environment checks and Dashboard startup
 both call ``resolve_dashboard(args)``.
 
 ``prepare_prompt_vars`` is an optional hook that refines prompt variables after
-``init_runtime`` has connected to the task, for example to list the tools the
-connected service actually registers. The returned mapping is merged over
-``RunConfig.prompt_vars`` for both the user- and system-prompt renders; the
-interactive CLI keeps its earlier user render as the editable default of the
-first prompt. If ``get_toolkit`` reads one of these values, derive it from the
-same runtime source so the prompt and the toolkit describe one tool set.
+``open_runtime`` (or the legacy ``init_runtime`` fallback) has connected to the
+task via :func:`~rpent.robots.runtime.open_robot_runtime`, for example to list
+the tools the connected service actually registers. The returned mapping is
+merged over ``RunConfig.prompt_vars`` for both the user- and system-prompt
+renders; the interactive CLI keeps its earlier user render as the editable
+default of the first prompt. If ``open_session`` reads one of these values,
+derive it from the same runtime source so the prompt and the toolkit describe
+one tool set.
 
 That's the entire registration step — ``_resolve_robot(name)`` does an
 ``importlib.import_module(f"robots.{name}")``, so dropping the package under
@@ -522,10 +528,12 @@ filenames rather than maintaining a parallel observation index.
 - register bound tools with ``self.add_tools(iter_tools(self._primitives))``
   or ``self.add_tool(definition)``. Use ``definition.with_handler(...)`` to
   bind internal resources or execution guards; Toolkit captures post-action state,
-- override ``close()`` to save remaining agent-side artifacts through
-  ``EnvState`` (for example ``state.save("episode.mp4", frames, step=None)``).
+- register session-scoped cleanup (such as saving remaining agent-side
+  artifacts via ``EnvState``, e.g. ``state.save("episode.mp4", frames, step=None)``)
+  with ``session.on_close(name, fn)`` inside ``open_session`` instead of
+  overriding a ``close()`` method on ``Toolkit``.
 
-``runtime_kwargs`` (forwarded from ``robot_spec.py:get_toolkit``) is the dict
+``runtime_kwargs`` (forwarded from ``robot_spec.py:open_session``) is the dict
 the toolkit passes verbatim to your primitives' ``__init__`` — typically
 ``{"env": MyEnvClient(...), "model": VLAClient(...), ...}``.
 
@@ -701,20 +709,22 @@ Dashboard clips and ``episode.mp4``. Your primitives class must expose
 ``start_recording``, ``recorded_frame_count``, ``frame_slice``, and
 ``stop_recording``. On the recorder, call ``start`` after initializing
 primitives, ``take_clip_start`` before and ``save_action_clip`` after each
-step's state capture, and ``save_episode_video`` in ``close``.
+step's state capture, and register ``save_episode_video`` via
+``session.on_close(...)`` in ``open_session``.
 
 Customizing External MCP Registration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 By default, RPent registers every server from ``--mcp-config`` (a YAML file
-path) and ``RunConfig.mcp_servers`` automatically after ``get_toolkit`` returns,
+path) and ``RunConfig.mcp_servers`` automatically after ``open_session`` returns,
 so most robots need no extra code (see :ref:`external-mcp-servers`). To
 restrict a server to specific tools or force ``sync_with_robot=True``, call
-``Toolkit.add_mcp_tools`` before returning from ``get_toolkit``:
+``Toolkit.add_mcp_tools`` before wrapping the toolkit in ``RobotSession`` and
+returning it from ``open_session``:
 
 .. code-block:: python
 
-   def get_toolkit(*, runtime_kwargs, dashboard_events, config):
+   def open_session(*, runtime_kwargs, dashboard_events, config) -> RobotSession:
        memory = None
        if config.use_memory:
            memory = MemoryManager(
@@ -731,7 +741,7 @@ restrict a server to specific tools or force ``sync_with_robot=True``, call
                tools={"dock": ["set_charging_dock", "read_battery"]},
                sync_with_robot=True,
            )
-       return toolkit
+       return RobotSession(toolkit, name="myrobot")
 
 Automatic attachment skips any server already registered through
 ``add_mcp_tools`` so tools are never duplicated. Calling ``add_mcp_tools`` for
@@ -815,7 +825,14 @@ validates those fields and returns a
 5. Runtime Initialization Hook
 ------------------------------
 
-``init_runtime`` returns ``(owned_daemons, runtime_kwargs)``:
+Prefer ``open_runtime`` returning a
+:class:`~rpent.robots.runtime.RobotRuntime` built via
+:func:`~rpent.robots.runtime.start_services` for new robots. Runners invoke
+:func:`~rpent.robots.runtime.open_robot_runtime`, which prefers
+``open_runtime`` and wraps the legacy ``init_runtime`` hook via
+``RobotRuntime.from_init_runtime`` when ``open_runtime`` is not defined.
+
+The legacy ``init_runtime`` returns ``(owned_daemons, runtime_kwargs)``:
 
 - ``owned_daemons: list[ProcessDaemon]`` contains only subprocesses started
   by this process. The active runner stops them during cleanup. A client for an
@@ -855,7 +872,7 @@ Save a Run Result (Optional)
 If your benchmark needs a result file for each run, register a callback with
 ``RobotSpec.finalize_run``. The CLI and Dashboard runners call it after
 cleanup. Its ``RunFinalizationContext`` contains the environment verdict
-captured before the toolkit closed and the reasons the run stopped.
+captured before the session closed and the reasons the run stopped.
 
 Choose which fields to write. Read the environment verdict from
 ``context.environment_success``, the planner's reason from ``context.stop_reason``,

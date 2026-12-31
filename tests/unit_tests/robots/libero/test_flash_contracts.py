@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import json
-from contextlib import closing
 from types import SimpleNamespace
 
 import numpy as np
@@ -152,9 +151,10 @@ def test_manual_recipe_replays_through_flash_without_provenance_arguments(
         assert "Anchored waypoints: 0/0" in trace
     finally:
         dashboard.unbind_toolkit(recording)
-        recording.close()
+        recording.stop_calls()
 
-    with closing(RecordingToolkit(tmp_path / "replay", dashboard, memory)) as player:
+    player = RecordingToolkit(tmp_path / "replay", dashboard, memory)
+    try:
         player.env.finish_on_open = True
         result = run_flash(player, tag)
         assert result["done"] and result["anchors"] == 0
@@ -166,13 +166,18 @@ def test_manual_recipe_replays_through_flash_without_provenance_arguments(
         assert all(step.result["reached"] for step in records[:2])
         np.testing.assert_allclose(player.env.xyz, [0.03, 0, 0])
         assert (rotation * player.env.rotation.inv()).magnitude() < 0.05
+    finally:
+        player.stop_calls()
 
 
 @pytest.fixture
 def motion_toolkit(tmp_path, monkeypatch):
     monkeypatch.setattr("rpent.utils.logging._output_dir", tmp_path)
-    with closing(RecordingToolkit(tmp_path / "state", NullDashboardEventSink())) as tk:
+    tk = RecordingToolkit(tmp_path / "state", NullDashboardEventSink())
+    try:
         yield tk
+    finally:
+        tk.stop_calls()
 
 
 @pytest.mark.parametrize(

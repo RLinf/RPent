@@ -93,3 +93,89 @@ def test_uniwam_preserves_exploration_and_memory(explore):
     assert config.prompt_vars["policy_backend"] == "uniwam"
     assert config.prompt_vars["mode"] == ("explore" if explore else "eval")
     assert config.prompt_vars["memory_profile"] == args.memory_profile
+
+
+def test_vla_wait_keyboard_interrupt_stops_daemons_and_closes_env_rpc(
+    monkeypatch, tmp_path
+):
+    events: list[str] = []
+    env_daemon = SimpleNamespace(stop=lambda: events.append("stop:env"))
+    vla_daemon = SimpleNamespace(stop=lambda: events.append("stop:vla"))
+    env_rpc = SimpleNamespace(close=lambda: events.append("close:env_rpc"))
+    monkeypatch.setattr(
+        robot_spec, "_spawn_env_server", lambda *a: (env_daemon, env_rpc)
+    )
+    monkeypatch.setattr(
+        robot_spec, "_spawn_vla_server", lambda *a: (vla_daemon, ("127.0.0.1", 9999))
+    )
+    monkeypatch.setattr(
+        robot_spec,
+        "try_wait_server",
+        lambda daemons, dash, comp, rpc, daemon, timeout, post_fn: post_fn(),
+    )
+    monkeypatch.setattr(
+        robot_spec, "_build_env_runtime_kwargs", lambda args, rpc: {"env": "ok"}
+    )
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt("SIGINT during vla wait")
+
+    monkeypatch.setattr(robot_spec, "_wait_for_tcp", interrupt)
+    with pytest.raises(KeyboardInterrupt, match="SIGINT during vla wait"):
+        robot_spec._init_runtime(
+            arguments("--am-backend", "lingbot"),
+            tmp_path,
+            NullDashboardEventSink(),
+            {"env", "vla"},
+        )
+    assert "stop:vla" in events
+    assert "stop:env" in events
+    assert "close:env_rpc" in events
+    assert events.index("stop:vla") < events.index("stop:env")
+
+
+@pytest.mark.parametrize("status", ["starting", "ready"])
+@pytest.mark.parametrize("exc_cls", [KeyboardInterrupt, RuntimeError])
+def test_vla_emit_failure_stops_daemons_and_closes_env_rpc(
+    monkeypatch, tmp_path, status, exc_cls
+):
+    events: list[str] = []
+    env_daemon = SimpleNamespace(stop=lambda: events.append("stop:env"))
+    vla_daemon = SimpleNamespace(stop=lambda: events.append("stop:vla"))
+    env_rpc = SimpleNamespace(close=lambda: events.append("close:env_rpc"))
+    monkeypatch.setattr(
+        robot_spec, "_spawn_env_server", lambda *a: (env_daemon, env_rpc)
+    )
+    monkeypatch.setattr(
+        robot_spec, "_spawn_vla_server", lambda *a: (vla_daemon, ("127.0.0.1", 9999))
+    )
+    monkeypatch.setattr(
+        robot_spec,
+        "try_wait_server",
+        lambda daemons, dash, comp, rpc, daemon, timeout, post_fn: post_fn(),
+    )
+    monkeypatch.setattr(
+        robot_spec, "_build_env_runtime_kwargs", lambda args, rpc: {"env": "ok"}
+    )
+    monkeypatch.setattr(robot_spec, "_wait_for_tcp", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        robot_spec, "_build_vla_runtime_kwargs", lambda endpoint: {"model": "ok"}
+    )
+
+    class FailingSink:
+        def emit(self, event):
+            if event.component == "vla" and event.status == status:
+                raise exc_cls(f"emit {status} failed")
+
+    with pytest.raises(exc_cls, match=f"emit {status} failed"):
+        robot_spec._init_runtime(
+            arguments("--am-backend", "lingbot"),
+            tmp_path,
+            FailingSink(),
+            {"env", "vla"},
+        )
+    assert "close:env_rpc" in events
+    assert "stop:env" in events
+    if status == "ready":
+        assert "stop:vla" in events
+        assert events.index("stop:vla") < events.index("stop:env")

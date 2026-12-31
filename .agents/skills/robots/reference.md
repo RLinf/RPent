@@ -4,7 +4,7 @@ Concrete shapes for [SKILL.md](SKILL.md). Always verify against the current sour
 
 ## 1. Lazy package exports (`robots/<robot>/__init__.py`)
 
-Export `get_robot_spec` and `get_toolkit` lazily via `__getattr__` with `if TYPE_CHECKING:` mirrors so `import robots.<robot>` and `enumerate_robots()` never import heavyweight dependencies (`tests/tooling/layout.py` enforces this):
+Export `get_robot_spec` and `open_session` lazily via `__getattr__` with `if TYPE_CHECKING:` mirrors so `import robots.<robot>` and `enumerate_robots()` never import heavyweight dependencies (`tests/tooling/layout.py` enforces this):
 
 ```python
 from __future__ import annotations
@@ -12,9 +12,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from robots.my_robot.robot_spec import get_robot_spec, get_toolkit
+    from robots.my_robot.robot_spec import get_robot_spec, open_session
 
-__all__ = ["get_robot_spec", "get_toolkit"]
+__all__ = ["get_robot_spec", "open_session"]
 
 
 def __getattr__(name: str) -> Any:

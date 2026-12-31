@@ -46,13 +46,27 @@ from rpent.dashboard.spec import RuntimeComponentSpec
 from rpent.utils.daemon import ProcessDaemon
 from rpent.utils.logging import get_logger
 from rpent.utils.rpc import wait_for_ready
-from rpent.utils.teardown import CleanupError, TeardownStack
+from rpent.utils.teardown import CleanupError, TeardownStack, merge_interrupt
 
 if TYPE_CHECKING:
     from rpent.robots.robot_spec import RobotSpec
     from rpent.utils.rpc import RpcClient
 
+__all__ = [
+    "Owned",
+    "RobotRuntime",
+    "ServiceSpec",
+    "close_runtime_clients",
+    "open_robot_runtime",
+    "select_runtime_components",
+    "start_services",
+    "stop_owned_daemons",
+    "try_spawn_server",
+    "try_wait_server",
+]
+
 logger = get_logger(__name__)
+_TEARDOWN_LOGGER = get_logger("teardown")
 
 T = TypeVar("T")
 
@@ -130,11 +144,15 @@ class RobotRuntime:
         resources: Mapping[str, Any],
         daemons: Sequence[ProcessDaemon] = (),
         _stack: TeardownStack | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         self.resources: dict[str, Any] = dict(resources)
         self.daemons: tuple[ProcessDaemon, ...] = tuple(daemons)
+        self._logger: logging.Logger = _TEARDOWN_LOGGER if logger is None else logger
         self._stack: TeardownStack = (
-            TeardownStack("robot.runtime") if _stack is None else _stack
+            TeardownStack("robot.runtime", logger=self._logger)
+            if _stack is None
+            else _stack
         )
 
     @property
@@ -184,6 +202,7 @@ class RobotRuntime:
             resources=dict(runtime_kwargs),
             daemons=tuple(unique_daemons),
             _stack=stack,
+            logger=logger,
         )
 
     def close(self) -> list[CleanupError]:
@@ -199,7 +218,24 @@ class RobotRuntime:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> Literal[False]:
-        self.close()
+        del tb
+        if exc_type is None:
+            self.close()
+            return False
+        try:
+            self.close()
+        except BaseException as close_exc:
+            preferred = merge_interrupt(exc, close_exc)
+            if preferred is exc:
+                self._logger.warning(
+                    "Suppressed %s during %s teardown because %s is already active",
+                    type(close_exc).__name__,
+                    self._stack.name,
+                    type(exc).__name__,
+                )
+                return False
+            assert preferred is not None
+            raise preferred
         return False
 
 
@@ -242,6 +278,7 @@ def _attach_service(
     dashboard_events: DashboardEventSink,
     resources: dict[str, Any],
     stack: TeardownStack,
+    failed_name_ref: list[str | None],
 ) -> None:
     if spec.attach is None:
         raise RuntimeError(
@@ -249,10 +286,16 @@ def _attach_service(
         )
     dashboard_events.emit(RuntimeStatusEvent(spec.name, "starting"))
     outputs = spec.attach()
+    # Emit "pending" for every attached service except the failing one so
+    # rolled-back services reset cleanly while the failing one keeps "failed".
     # Register "pending" before Owned resources so LIFO closes clients first.
     stack.callback(
         f"{spec.name}.pending",
-        lambda n=spec.name: dashboard_events.emit(RuntimeStatusEvent(n, "pending")),
+        lambda n=spec.name: (
+            dashboard_events.emit(RuntimeStatusEvent(n, "pending"))
+            if n != failed_name_ref[0]
+            else None
+        ),
     )
     _record_outputs(spec.name, outputs, resources, stack)
     dashboard_events.emit(RuntimeStatusEvent(spec.name, "ready"))
@@ -347,6 +390,7 @@ def start_services(
                     dashboard_events=dashboard_events,
                     resources=resources,
                     stack=stack,
+                    failed_name_ref=failed_name_ref,
                 )
                 active_name = None
             else:
@@ -380,6 +424,7 @@ def start_services(
                     dashboard_events=dashboard_events,
                     resources=resources,
                     stack=stack,
+                    failed_name_ref=failed_name_ref,
                 )
             else:
                 _connect_rpc_service(
@@ -392,19 +437,40 @@ def start_services(
             active_name = None
     except BaseException as exc:
         failed_name_ref[0] = active_name
+        rollback_logger = _TEARDOWN_LOGGER if logger is None else logger
+        primary_exc = (
+            _emit_failed_status(
+                dashboard_events,
+                active_name,
+                exc,
+                rollback_logger=rollback_logger,
+                context="rollback",
+            )
+            if active_name is not None
+            else exc
+        )
         try:
-            if active_name is not None:
-                dashboard_events.emit(
-                    RuntimeStatusEvent(active_name, "failed", error=exc)
-                )
-        finally:
             stack.close()
+        except BaseException as close_exc:
+            preferred = merge_interrupt(primary_exc, close_exc)
+            if preferred is not None and preferred is not primary_exc:
+                raise preferred from None
+            rollback_logger.warning(
+                "Suppressed %s during %s rollback because %s is already active",
+                type(close_exc).__name__,
+                stack.name,
+                type(primary_exc).__name__,
+            )
+        if primary_exc is not exc:
+            raise primary_exc from None
         if isinstance(exc, Exception) and not isinstance(exc, RuntimeError):
             label = active_name or "runtime"
             raise RuntimeError(f"[{label}] {exc}") from exc
         raise
 
-    return RobotRuntime(resources=resources, daemons=daemons, _stack=stack)
+    return RobotRuntime(
+        resources=resources, daemons=daemons, _stack=stack, logger=logger
+    )
 
 
 def open_robot_runtime(
@@ -513,15 +579,45 @@ def _close_rpc_quietly(rpc: RpcClient | None) -> None:
         )
 
 
+def _emit_failed_status(
+    dashboard_events: DashboardEventSink,
+    component: str,
+    exc: BaseException,
+    *,
+    rollback_logger: logging.Logger,
+    context: str = "rollback",
+) -> BaseException:
+    try:
+        dashboard_events.emit(RuntimeStatusEvent(component, "failed", error=exc))
+    except Exception:
+        rollback_logger.warning(
+            "Failed to emit 'failed' status for %s during %s",
+            component,
+            context,
+            exc_info=True,
+        )
+    except BaseException as emit_exc:
+        preferred = merge_interrupt(exc, emit_exc)
+        if preferred is not None and preferred is not exc:
+            return preferred
+        rollback_logger.warning(
+            "Suppressed %s from %s failure status emit because %s is already active",
+            type(emit_exc).__name__,
+            component,
+            type(exc).__name__,
+        )
+    return exc
+
+
 def try_spawn_server(
     daemons: dict[str, ProcessDaemon],
     dashboard_events: DashboardEventSink,
     component: str,
     spawn_fn: Callable[[], tuple[ProcessDaemon | None, RpcClient]],
 ) -> tuple[ProcessDaemon | None, RpcClient]:
-    dashboard_events.emit(RuntimeStatusEvent(component, "starting"))
     rpc: RpcClient | None = None
     try:
+        dashboard_events.emit(RuntimeStatusEvent(component, "starting"))
         daemon, rpc = spawn_fn()
         if daemon is not None:
             daemons[component] = daemon
@@ -529,7 +625,15 @@ def try_spawn_server(
     except BaseException as exc:
         _close_rpc_quietly(rpc)
         stop_owned_daemons(daemons, dashboard_events)
-        dashboard_events.emit(RuntimeStatusEvent(component, "failed", error=exc))
+        primary_exc = _emit_failed_status(
+            dashboard_events,
+            component,
+            exc,
+            rollback_logger=logger,
+            context="spawn rollback",
+        )
+        if primary_exc is not exc:
+            raise primary_exc from None
         if isinstance(exc, Exception) and not isinstance(exc, RuntimeError):
             raise RuntimeError(f"[{component}] spawn failed: {exc}") from exc
         raise
@@ -550,13 +654,22 @@ def try_wait_server(
         result = None
         if post_fn is not None:
             result = post_fn()
+        dashboard_events.emit(RuntimeStatusEvent(component, "ready"))
+        return result
     except BaseException as exc:
+        _close_rpc_quietly(rpc)
         stop_owned_daemons(daemons, dashboard_events)
-        dashboard_events.emit(RuntimeStatusEvent(component, "failed", error=exc))
+        primary_exc = _emit_failed_status(
+            dashboard_events,
+            component,
+            exc,
+            rollback_logger=logger,
+            context="wait rollback",
+        )
+        if primary_exc is not exc:
+            raise primary_exc from None
         if isinstance(exc, Exception) and not isinstance(exc, RuntimeError):
             raise RuntimeError(
                 f"[{component}] wait / client connect failed: {exc}"
             ) from exc
         raise
-    dashboard_events.emit(RuntimeStatusEvent(component, "ready"))
-    return result

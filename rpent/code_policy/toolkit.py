@@ -63,6 +63,7 @@ from rpent.tools.toolkit import (
     current_tool_operation,
 )
 from rpent.utils.logging import get_logger
+from rpent.utils.teardown import merge_interrupt
 
 logger = get_logger("code_policy.toolkit")
 
@@ -177,6 +178,7 @@ class CodePolicyTools(Toolkit):
         self._finish_result: dict[str, Any] | None = None
         self._execution_uncertain: bool = False
         self._paused_underlying: bool = False
+        self._draining_underlying: int = 0
         super().__init__(
             dashboard_events=NullDashboardEventSink(),
             state=toolkit.optional_state,
@@ -886,22 +888,31 @@ class CodePolicyTools(Toolkit):
             )
             if not already_finished:
                 self._paused_underlying = True
-        calls = self._scheduler.cancel()
+                self._draining_underlying += 1
         if already_finished:
+            self._scheduler.cancel()
             return
+        calls: list[Any] = []
         try:
+            calls = self._scheduler.cancel()
             self._toolkit.cancel_active_and_wait()
         except BaseException:
             with self._scheduler.condition:
                 self._execution_uncertain = True
             raise
         finally:
-            self._scheduler.wait(calls)
+            try:
+                self._scheduler.wait(calls)
+            finally:
+                with self._scheduler.condition:
+                    self._draining_underlying -= 1
+                    self._scheduler.condition.notify_all()
 
     def resume_calls(self) -> None:
         """Wait for active calls, resume underlying if paused by us, then reopen admission."""
         self.wait_for_calls()
         with self._scheduler.condition:
+            self._scheduler.condition.wait_for(lambda: self._draining_underlying == 0)
             if self._scheduler.closed:
                 return
             should_resume_underlying = self._paused_underlying
@@ -911,41 +922,58 @@ class CodePolicyTools(Toolkit):
                 self._paused_underlying = False
         super().resume_calls()
 
-    def close(self) -> None:
-        """Close admission, drain active calls, close own providers, and restore underlying."""
+    def stop_calls(self) -> None:
+        """Permanently stop admission, drain active calls, and restore underlying."""
         calls = self._scheduler.cancel(close=True)
         need_drain = bool(calls)
         with self._scheduler.condition:
             if need_drain:
                 self._paused_underlying = True
+                self._draining_underlying += 1
             need_resume = self._paused_underlying or need_drain
-        try:
-            if need_drain:
-                try:
-                    self._toolkit.cancel_active_and_wait()
-                except BaseException:
-                    with self._scheduler.condition:
-                        self._execution_uncertain = True
-                    raise
-                finally:
-                    self._scheduler.wait(calls)
-        finally:
+        primary_exc: BaseException | None = None
+        if need_drain:
             try:
-                self._close_providers()
+                self._toolkit.cancel_active_and_wait()
+            except BaseException as exc:
+                primary_exc = exc
+                with self._scheduler.condition:
+                    self._execution_uncertain = True
             finally:
-                for _ in range(2):
+                try:
+                    self._scheduler.wait(calls)
+                except BaseException as exc:
+                    primary_exc = merge_interrupt(primary_exc, exc)
+                finally:
                     with self._scheduler.condition:
-                        if not (need_resume or self._paused_underlying):
-                            break
-                        need_resume = False
-                        self._paused_underlying = False
-                    try:
-                        self._toolkit.resume_calls()
-                    except Exception:
-                        with self._scheduler.condition:
-                            self._paused_underlying = True
-                        logger.warning(
-                            "Underlying toolkit resume_calls() raised during CodePolicyTools.close()",
-                            exc_info=True,
-                        )
+                        self._draining_underlying -= 1
+                        self._scheduler.condition.notify_all()
+        try:
+            for _ in range(2):
+                with self._scheduler.condition:
+                    self._scheduler.condition.wait_for(
+                        lambda: self._draining_underlying == 0
+                    )
+                    if not (need_resume or self._paused_underlying):
                         break
+                    need_resume = False
+                    self._paused_underlying = False
+                try:
+                    self._toolkit.resume_calls()
+                except Exception:
+                    with self._scheduler.condition:
+                        self._paused_underlying = True
+                    logger.warning(
+                        "Underlying toolkit resume_calls() raised during CodePolicyTools.stop_calls()",
+                        exc_info=True,
+                    )
+                    break
+                except BaseException as exc:
+                    with self._scheduler.condition:
+                        self._paused_underlying = True
+                    primary_exc = merge_interrupt(primary_exc, exc)
+                    break
+        except BaseException as exc:
+            primary_exc = merge_interrupt(primary_exc, exc)
+        if primary_exc is not None:
+            raise primary_exc

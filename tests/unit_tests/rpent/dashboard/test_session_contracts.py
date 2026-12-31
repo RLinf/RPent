@@ -257,13 +257,22 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         def write_recipe(self, recipe_tag: str) -> str:
             return str(tmp_path / f"{recipe_tag}_recipe.jsonl")
 
-        def close(self) -> None:
-            task = self.state.get_task()
+    class FakeSession:
+        def __init__(self, tk: FakeToolkit) -> None:
+            self.toolkit = tk
+            self.errors: tuple[Any, ...] = ()
+
+        def on_close(self, name: str, fn: Any) -> None:
+            del name, fn
+
+        def close(self) -> list[Any]:
+            task = self.toolkit.state.get_task()
             if record_trajectory:
                 assert task.status == "running"
             else:
                 assert task is None
-            self.closed = True
+            self.toolkit.closed = True
+            return []
 
     class FakeState:
         task_replacement_requested = False
@@ -372,7 +381,9 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
 
     monkeypatch.setattr(main_cli, "get_robot_spec", lambda name: robot_spec)
     monkeypatch.setattr(
-        dashboard_cli, "get_toolkit", lambda *args, **kwargs: FakeToolkit()
+        dashboard_cli,
+        "open_robot_session",
+        lambda *args, **kwargs: FakeSession(FakeToolkit()),
     )
     monkeypatch.setattr(
         dashboard_cli, "build_planner", lambda *args, **kwargs: FakePlanner()
@@ -531,7 +542,13 @@ def test_dashboard_task_executes_python_and_records_finish(tmp_path, monkeypatch
         assert not finish.is_error
         return PlannerResult(finish_result=finish.data, messages=[], stats={})
 
-    monkeypatch.setattr(dashboard_cli, "get_toolkit", lambda *a, **kw: robot)
+    monkeypatch.setattr(
+        dashboard_cli,
+        "open_robot_session",
+        lambda *a, **kw: SimpleNamespace(
+            toolkit=robot, errors=(), on_close=lambda *_: None, close=lambda: []
+        ),
+    )
     monkeypatch.setattr(
         dashboard_cli,
         "build_planner",

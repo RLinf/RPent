@@ -182,7 +182,7 @@ def test_http_mcp_readonly_calls_execute_concurrently(tmp_path, capture_enabled)
     try:
         asyncio.run(scenario(server.start()))
     finally:
-        toolkit.close()
+        toolkit.stop_calls()
         server.stop()
 
     calls = toolkit.state.tool_call_records()
@@ -208,7 +208,7 @@ def captured_toolkit(tmp_path):
     try:
         yield toolkit
     finally:
-        toolkit.close()
+        toolkit.stop_calls()
 
 
 def test_mcp_capture_preserves_arguments_feedback_and_environment(captured_toolkit):
@@ -400,7 +400,7 @@ def test_mcp_calls_work_without_environment_state(tmp_path):
     try:
         result = asyncio.run(scenario())
     finally:
-        toolkit.close()
+        toolkit.stop_calls()
     assert not result.isError
     assert json.loads(result.content[0].text) == {"observed": True}
 
@@ -454,5 +454,5 @@ def test_http_mcp_rejects_calls_only_after_accepted_finish(
         asyncio.run(scenario(server.start()))
         assert calls == ["finish", "move", "finish"]
     finally:
-        toolkit.close()
+        toolkit.stop_calls()
         server.stop()

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Robot registry: maps robot name to its ``get_robot_spec`` / ``get_toolkit`` factories.
+"""Robot registry: maps robot name to its ``get_robot_spec`` / ``open_session`` factories.
 
 Robot implementations live in the top-level ``robots/`` directory (a sibling of
 the ``rpent`` package); a robot is resolved by importing ``robots.<name>``. The
@@ -27,18 +27,11 @@ from __future__ import annotations
 import importlib
 import pkgutil
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from rpent.robots.robot_spec import RobotSpec
+from rpent.robots.session import RobotSession
 from rpent.utils.config import get_repo_root
-from rpent.utils.logging import get_logger
-
-logger = get_logger("robots")
-
-if TYPE_CHECKING:
-    # The toolkit lives in the planner layer, so discovery must import it only
-    # for type checking: a core-only environment still enumerates robots.
-    from rpent.tools.toolkit import Toolkit
 
 # Robot packages live under ``<repo>/robots/``, which is not part of the installed
 # ``rpent`` distribution. Ensure the repo root is importable so ``robots.<name>``
@@ -92,21 +85,20 @@ def get_robot_spec(name: str) -> RobotSpec:
     return _resolve_robot(name).get_robot_spec()
 
 
-def get_toolkit(name: str, **kwargs) -> Toolkit:
-    """Build the robot toolkit and attach configured external MCP servers."""
-    toolkit = _resolve_robot(name).get_toolkit(**kwargs)
+def open_robot_session(name: str, **kwargs: Any) -> RobotSession:
+    """Open a robot session and attach configured external MCP servers."""
+    session = _resolve_robot(name).open_session(**kwargs)
+    if not isinstance(session, RobotSession):
+        raise TypeError(
+            f"robots.{name.lower()}.open_session() must return a RobotSession, "
+            f"got {type(session).__name__}"
+        )
     config = kwargs.get("config")
     try:
         if config is not None and config.mcp_servers:
-            toolkit.add_mcp_servers(config.mcp_servers)
-        toolkit.freeze()
-    except BaseException:
-        try:
-            toolkit.close()
-        except Exception:
-            logger.warning(
-                "Failed to close toolkit after initialization error",
-                exc_info=True,
-            )
+            session.toolkit.add_mcp_servers(config.mcp_servers)
+        session.toolkit.freeze()
+    except BaseException as exc:
+        session.__exit__(type(exc), exc, exc.__traceback__)
         raise
-    return toolkit
+    return session

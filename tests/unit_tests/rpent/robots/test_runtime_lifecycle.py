@@ -17,22 +17,22 @@
 from __future__ import annotations
 
 import argparse
+import logging
+import signal
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal, NoReturn
+from typing import NoReturn
 from unittest.mock import Mock
 
 import pytest
 
 from components.models.molmo.client import MolmoClient
-from robots.metaworld import adapter as mw_adapter
 from robots.metaworld import robot_spec as mw_spec
 from rpent.components.env.client import BaseEnvClient
 from rpent.dashboard.events import (
     DashboardEvent,
     DashboardEventSink,
-    NullDashboardEventSink,
     RuntimeStatusEvent,
 )
 from rpent.robots.prompt_bundle import PromptBundle
@@ -47,9 +47,8 @@ from rpent.robots.runtime import (
     try_spawn_server,
     try_wait_server,
 )
-from rpent.tools.base import Tool
-from rpent.tools.toolkit import Toolkit
 from rpent.utils.daemon import ProcessDaemon
+from rpent.utils.teardown import GracefulTermination
 
 
 class _Events:
@@ -95,29 +94,6 @@ class _FakeDaemon:
 
     def stop(self) -> None:
         self._log.append(f"{self.name}.stop")
-
-
-class _RecordingProvider:
-    def __init__(self, name: str, closed: list[str]) -> None:
-        self.name = name
-        self._closed = closed
-
-    def tools(self) -> tuple[Tool, ...]:
-        return ()
-
-    def capture(self, **kwargs: object) -> None:
-        del kwargs
-
-    def solved(self) -> bool:
-        return False
-
-    def close(self) -> None:
-        self._closed.append(self.name)
-
-
-class _FailingToolsProvider(_RecordingProvider):
-    def tools(self) -> tuple[Tool, ...]:
-        raise KeyboardInterrupt("mount failed")
 
 
 def _raise(exc: BaseException) -> Callable[[], NoReturn]:
@@ -342,7 +318,9 @@ def test_start_services_phase1_failure_resets_starting_service_to_pending() -> N
     ]
 
 
-def test_start_services_closes_stack_if_emit_failed_raises() -> None:
+def test_start_services_closes_stack_if_emit_failed_raises(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     log: list[str] = []
     d_first = _FakeDaemon(log, "d_first")
     rpc_first = _FakeClosable(log, "rpc_first")
@@ -370,8 +348,9 @@ def test_start_services_closes_stack_if_emit_failed_raises() -> None:
         ),
     ]
 
-    with pytest.raises(RuntimeError, match="emit failed boom"):
-        start_services(specs, dashboard_events=_ExplodingFailedSink())
+    with caplog.at_level(logging.WARNING, logger="rpent.teardown"):
+        with pytest.raises(RuntimeError, match="second boom"):
+            start_services(specs, dashboard_events=_ExplodingFailedSink())
 
     assert log == ["rpc_first.close", "d_first.stop"]
     assert emitted == [
@@ -380,6 +359,96 @@ def test_start_services_closes_stack_if_emit_failed_raises() -> None:
         ("second", "failed"),
         ("first", "pending"),
     ]
+    assert "Failed to emit 'failed' status for second during rollback" in caplog.text
+
+
+def test_robot_runtime_exit_preserves_graceful_termination(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    gt = GracefulTermination(signal.SIGTERM)
+    ki = KeyboardInterrupt("plain")
+    runtime = RobotRuntime.empty()
+    monkeypatch.setattr(runtime, "close", Mock(side_effect=ki))
+
+    with caplog.at_level(logging.WARNING, logger="rpent.teardown"):
+        with pytest.raises(GracefulTermination) as exc_info:
+            with runtime:
+                raise gt
+
+    assert exc_info.value is gt
+    assert "Suppressed KeyboardInterrupt during robot.runtime.empty teardown" in (
+        caplog.text
+    )
+
+
+def test_start_services_rollback_preserves_graceful_termination_and_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    gt = GracefulTermination(signal.SIGTERM)
+    ki = KeyboardInterrupt("plain rollback interrupt")
+    log: list[str] = []
+    d_first = _FakeDaemon(log, "d_first")
+    rpc_first = _FakeClosable(log, "rpc_first")
+    owned_first = _FakeClosable(log, "owned_first")
+
+    class _ExplodingFailedSink:
+        enabled = False
+
+        def emit(self, event: DashboardEvent) -> None:
+            if isinstance(event, RuntimeStatusEvent) and event.status == "failed":
+                raise RuntimeError("emit failed during gt")
+
+    def _connect_first(_rpc: object, _daemon: object) -> dict[str, Owned[object]]:
+        return {
+            "failing": Owned(
+                object(),
+                close=lambda _v: (_ for _ in ()).throw(ki),
+            ),
+            "boom": Owned(_FakeClosable(log, "boom", fail=True)),
+            "ok": Owned(owned_first),
+        }
+
+    d_second = _FakeDaemon(log, "d_second")
+    rpc_second = _FakeClosable(log, "rpc_second")
+    specs = [
+        ServiceSpec(
+            name="first",
+            start=lambda: (d_first, rpc_first),
+            connect=_connect_first,
+        ),
+        ServiceSpec(
+            name="second",
+            start=lambda: (d_second, rpc_second),
+            connect=lambda _rpc, _daemon: (_ for _ in ()).throw(gt),
+        ),
+    ]
+
+    with caplog.at_level(logging.WARNING, logger="rpent.teardown"):
+        with pytest.raises(GracefulTermination) as exc_info:
+            start_services(specs, dashboard_events=_ExplodingFailedSink())
+
+    assert exc_info.value is gt
+    assert "owned_first.close" in log
+    assert "rpc_first.close" in log
+    assert "d_first.stop" in log
+    assert "Failed to emit 'failed' status for second during rollback" in caplog.text
+    assert "boom close boom" in caplog.text
+    assert "Suppressed KeyboardInterrupt during robot.runtime rollback" in caplog.text
+
+
+def test_robot_runtime_close_logs_failure_via_teardown_logger(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    log: list[str] = []
+    bad_client = _FakeClosable(log, "bad", fail=True)
+    runtime = RobotRuntime.from_init_runtime([], {"bad_client": bad_client})
+
+    with caplog.at_level(logging.WARNING, logger="rpent.teardown"):
+        errors = runtime.close()
+
+    assert len(errors) == 1
+    assert "runtime.clients.close failed" in caplog.text
 
 
 def test_start_services_rejects_duplicates_and_unknown_wait_order() -> None:
@@ -448,6 +517,131 @@ def test_close_runtime_clients_uses_close_transport_and_dedupes() -> None:
     assert log == ["wam.close", "env.close_transport"]
 
 
+def test_start_services_rollback_closes_stack_when_emit_failed_raises_keyboard_interrupt(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    gt = GracefulTermination(signal.SIGTERM)
+    ki = KeyboardInterrupt("emit failed interrupt")
+    log: list[str] = []
+    d_first = _FakeDaemon(log, "d_first")
+    rpc_first = _FakeClosable(log, "rpc_first")
+    owned_first = _FakeClosable(log, "owned_first")
+    d_second = _FakeDaemon(log, "d_second")
+    rpc_second = _FakeClosable(log, "rpc_second")
+    emitted: list[tuple[str, str]] = []
+
+    class _InterruptOnFailedSink:
+        enabled = False
+
+        def emit(self, event: DashboardEvent) -> None:
+            if isinstance(event, RuntimeStatusEvent):
+                emitted.append((event.component, event.status))
+                if event.status == "failed":
+                    raise ki
+
+    specs = [
+        ServiceSpec(
+            name="first",
+            start=lambda: (d_first, rpc_first),
+            connect=lambda _rpc, _daemon: {"ok": Owned(owned_first)},
+        ),
+        ServiceSpec(
+            name="second",
+            start=lambda: (d_second, rpc_second),
+            connect=lambda _rpc, _daemon: (_ for _ in ()).throw(gt),
+        ),
+    ]
+
+    with caplog.at_level(logging.WARNING, logger="rpent.teardown"):
+        with pytest.raises(GracefulTermination) as exc_info:
+            start_services(specs, dashboard_events=_InterruptOnFailedSink())
+
+    assert exc_info.value is gt
+    assert "owned_first.close" in log
+    assert "rpc_first.close" in log
+    assert "d_first.stop" in log
+    assert "rpc_second.close" in log
+    assert "d_second.stop" in log
+    assert (
+        "Suppressed KeyboardInterrupt from second failure status emit "
+        "because GracefulTermination is already active"
+    ) in caplog.text
+    assert emitted[-1] == ("first", "pending")
+
+
+def test_try_spawn_server_stops_daemons_when_emit_starting_raises() -> None:
+    log: list[str] = []
+    daemons = {"prev": _FakeDaemon(log, "prev")}
+    emitted: list[tuple[str, str]] = []
+
+    class _FailStartingSink:
+        enabled = False
+
+        def emit(self, event: DashboardEvent) -> None:
+            if isinstance(event, RuntimeStatusEvent):
+                emitted.append((event.component, event.status))
+                if event.component == "env" and event.status == "starting":
+                    raise ValueError("starting boom")
+
+    spawn_fn = Mock()
+    with pytest.raises(RuntimeError, match=r"\[env\] spawn failed: starting boom"):
+        try_spawn_server(daemons, _FailStartingSink(), "env", spawn_fn)
+
+    spawn_fn.assert_not_called()
+    assert log == ["prev.stop"]
+    assert daemons == {}
+    assert emitted == [
+        ("env", "starting"),
+        ("prev", "pending"),
+        ("env", "failed"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "ready_exc,expected_type,expected_match",
+    [
+        (
+            ValueError("ready boom"),
+            RuntimeError,
+            r"\[env\] wait / client connect failed: ready boom",
+        ),
+        (KeyboardInterrupt("ready ctrl-c"), KeyboardInterrupt, "ready ctrl-c"),
+    ],
+)
+def test_try_wait_server_closes_rpc_and_stops_daemons_when_emit_ready_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    ready_exc: BaseException,
+    expected_type: type[BaseException],
+    expected_match: str,
+) -> None:
+    log: list[str] = []
+    daemon = _FakeDaemon(log, "env")
+    daemons = {"env": daemon}
+    rpc = _FakeClosable(log, "rpc")
+    emitted: list[tuple[str, str]] = []
+
+    class _FailReadySink:
+        enabled = False
+
+        def emit(self, event: DashboardEvent) -> None:
+            if isinstance(event, RuntimeStatusEvent):
+                emitted.append((event.component, event.status))
+                if event.component == "env" and event.status == "ready":
+                    raise ready_exc
+
+    monkeypatch.setattr("rpent.robots.runtime.wait_for_ready", Mock())
+    with pytest.raises(expected_type, match=expected_match):
+        try_wait_server(daemons, _FailReadySink(), "env", rpc, daemon, 5.0)
+
+    assert log == ["rpc.close", "env.stop"]
+    assert daemons == {}
+    assert emitted == [
+        ("env", "ready"),
+        ("env", "pending"),
+        ("env", "failed"),
+    ]
+
+
 def test_try_spawn_server_stops_daemon_on_base_exception() -> None:
     events = _Events()
     log: list[str] = []
@@ -478,8 +672,64 @@ def test_try_wait_server_wraps_wait_failure(monkeypatch: pytest.MonkeyPatch) -> 
     )
     with pytest.raises(RuntimeError, match=r"\[env\] wait / client connect failed"):
         try_wait_server(daemons, events, "env", _FakeClosable(log, "rpc"), daemon, 5.0)
-    assert log == ["env.stop"]
+    assert log == ["rpc.close", "env.stop"]
     assert events.events == [("env", "pending"), ("env", "failed")]
+
+
+def test_try_wait_server_closes_rpc_on_post_fn_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = _Events()
+    log: list[str] = []
+    daemon = _FakeDaemon(log, "env")
+    daemons = {"env": daemon}
+    monkeypatch.setattr("rpent.robots.runtime.wait_for_ready", Mock())
+    with pytest.raises(RuntimeError, match=r"\[env\] wait / client connect failed"):
+        try_wait_server(
+            daemons,
+            events,
+            "env",
+            _FakeClosable(log, "rpc"),
+            daemon,
+            5.0,
+            post_fn=_raise(ValueError("handshake boom")),
+        )
+    assert log == ["rpc.close", "env.stop"]
+    assert events.events == [("env", "pending"), ("env", "failed")]
+
+
+def test_start_services_attach_failure_after_register_keeps_failed_status() -> None:
+    log: list[str] = []
+    owned_first = _FakeClosable(log, "owned_first")
+    owned_second = _FakeClosable(log, "owned_second")
+    emitted: list[tuple[str, str]] = []
+
+    class _FailSecondReadySink:
+        enabled = False
+
+        def emit(self, event: DashboardEvent) -> None:
+            if isinstance(event, RuntimeStatusEvent):
+                emitted.append((event.component, event.status))
+                if event.component == "second" and event.status == "ready":
+                    raise RuntimeError("ready sink boom")
+
+    specs = [
+        ServiceSpec(name="first", attach=lambda: {"a": Owned(owned_first)}),
+        ServiceSpec(name="second", attach=lambda: {"b": Owned(owned_second)}),
+    ]
+
+    with pytest.raises(RuntimeError, match="ready sink boom"):
+        start_services(specs, dashboard_events=_FailSecondReadySink())
+
+    assert log == ["owned_second.close", "owned_first.close"]
+    assert emitted == [
+        ("first", "starting"),
+        ("first", "ready"),
+        ("second", "starting"),
+        ("second", "ready"),
+        ("second", "failed"),
+        ("first", "pending"),
+    ]
 
 
 def test_metaworld_spawn_stops_daemon_if_make_rpc_client_fails(
@@ -571,67 +821,3 @@ def test_metaworld_open_runtime_rolls_back_on_wait_failure(
         ("env", "failed"),
         ("wam", "pending"),
     ]
-
-
-@pytest.mark.parametrize("failure_stage", ["mount_wam", "capture", "bind_cancel"])
-def test_metaworld_build_toolkit_rollback(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    failure_stage: Literal["mount_wam", "capture", "bind_cancel"],
-) -> None:
-    closed: list[str] = []
-    monkeypatch.setattr(
-        mw_adapter,
-        "ObservationToolProvider",
-        lambda *a, **kw: _RecordingProvider("obs", closed),
-    )
-    monkeypatch.setattr(
-        mw_adapter,
-        "MotionToolProvider",
-        lambda *a, **kw: _RecordingProvider("motion", closed),
-    )
-    monkeypatch.setattr(
-        mw_adapter,
-        "PerceptionToolProvider",
-        lambda *a, **kw: _RecordingProvider("perception", closed),
-    )
-    monkeypatch.setattr(
-        mw_adapter,
-        "MetaWorldWamProvider",
-        lambda *a, **kw: _RecordingProvider("wam", closed),
-    )
-
-    if failure_stage == "mount_wam":
-        monkeypatch.setattr(
-            mw_adapter,
-            "MetaWorldWamProvider",
-            lambda *a, **kw: _FailingToolsProvider("wam", closed),
-        )
-        expected_exc: type[BaseException] = KeyboardInterrupt
-        expected_closed = ["wam", "perception", "motion", "obs"]
-    elif failure_stage == "capture":
-        monkeypatch.setattr(
-            Toolkit,
-            "capture_initial_state",
-            Mock(side_effect=RuntimeError("capture boom")),
-        )
-        expected_exc = RuntimeError
-        expected_closed = ["wam", "perception", "motion", "obs"]
-    else:
-        monkeypatch.setattr(
-            mw_adapter.MetaWorldAdapter,
-            "bind_cancel",
-            Mock(side_effect=RuntimeError("bind boom")),
-        )
-        expected_exc = RuntimeError
-        expected_closed = ["obs"]
-
-    env = SimpleNamespace(last_obs={"gripper_opening": 1.0})
-    with pytest.raises(expected_exc):
-        mw_adapter.build_metaworld_toolkit(
-            runtime_kwargs={"env_client": env, "wam_client": Mock()},
-            dashboard_events=NullDashboardEventSink(),
-            memory=None,
-            state_output_dir=tmp_path,
-        )
-    assert closed == expected_closed

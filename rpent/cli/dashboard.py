@@ -37,7 +37,7 @@ from rpent.cli.policy import (
 from rpent.cli.runner import (
     ExplorationOptions,
     TaskRunOutcome,
-    build_session_toolkit,
+    build_robot_session,
     finalize_run_result,
     handoff_message,
     merge_exploration_memory,
@@ -50,16 +50,17 @@ from rpent.dashboard.events import RunStartedEvent
 from rpent.dashboard.session import DashboardSessionController, DashboardTaskCancelled
 from rpent.memory import MemoryManager
 from rpent.planner.base import build_planner, exploration_handoff
-from rpent.robots import get_toolkit
+from rpent.robots import open_robot_session
 from rpent.robots.runtime import open_robot_runtime, select_runtime_components
 from rpent.utils.config import get_memory_dir
 from rpent.utils.logging import get_logger, init_output_dir
-from rpent.utils.teardown import GracefulTermination, sigterm_guard
+from rpent.utils.teardown import GracefulTermination, merge_interrupt, sigterm_guard
 
 if TYPE_CHECKING:
     from rpent.dashboard.state import ClaimedTask, DashboardState
     from rpent.planner.base import Planner
     from rpent.robots.robot_spec import RobotSpec, RunConfig
+    from rpent.robots.session import RobotSession
     from rpent.tools.human_in_the_loop import HumanInTheLoopInput
     from rpent.tools.toolkit import Toolkit
     from rpent.utils.mcp_servers import McpServerSpec
@@ -109,12 +110,12 @@ def _bind_dashboard_session(
     operator_exploration: bool,
 ) -> Iterator[None]:
     """Bind dashboard state to ``toolkit`` and scope ``operator_exploration``."""
-    state.operator_exploration = operator_exploration
-    try:
-        with state.bind_session(toolkit, operator=operator):
+    with state.bind_session(toolkit, operator=operator):
+        state.operator_exploration = operator_exploration
+        try:
             yield
-    finally:
-        state.operator_exploration = False
+        finally:
+            state.operator_exploration = False
 
 
 def _run_dashboard_sessions(
@@ -187,16 +188,18 @@ def _run_dashboard_sessions(
                 )
 
             operator: HumanInTheLoopInput | None = None
-            if human_interactive_run:
-                from rpent.tools.human_in_the_loop import HumanInTheLoopInput
-
-                operator = HumanInTheLoopInput(
-                    interactive=True,
-                    on_change=state.operator_changed,
-                )
+            session: RobotSession | None = None
+            handed_off = False
             try:
-                toolkit = build_session_toolkit(
-                    get_toolkit_fn=get_toolkit,
+                if human_interactive_run:
+                    from rpent.tools.human_in_the_loop import HumanInTheLoopInput
+
+                    operator = HumanInTheLoopInput(
+                        interactive=True,
+                        on_change=state.operator_changed,
+                    )
+                session = build_robot_session(
+                    open_robot_session_fn=open_robot_session,
                     robot_name=robot_spec.name,
                     robot_spec=robot_spec,
                     runtime_kwargs=runtime_kwargs,
@@ -207,38 +210,82 @@ def _run_dashboard_sessions(
                     attempts_per_session=explore_opts.attempts_per_session,
                     operator=operator,
                 )
-            except BaseException:
-                if operator is not None:
-                    operator.close()
-                raise
-
-            outcome.memory_manager = toolkit.memory
-            interrupt = run_bound_session(
-                args=task_args,
-                robot_spec=robot_spec,
-                run_config=run_config,
-                resolved_policy=resolved_policy,
-                toolkit=toolkit,
-                planner=planner,
-                session_message=session_message,
-                outcome=outcome,
-                bind_cm=_bind_dashboard_session(
+                toolkit = session.toolkit
+                outcome.memory_manager = toolkit.memory
+                bind_cm = _bind_dashboard_session(
                     state,
                     toolkit,
                     operator=operator,
                     operator_exploration=bool(
                         explore_opts.explore and operator is not None
                     ),
-                ),
-                policy_cm_factory=lambda: planner_policy(
-                    toolkit,
-                    task_args,
-                    Path(state_output_dir),
-                    session_prompt_vars,
-                    policy=resolved_policy,
-                ),
-                dashboard_interaction=state,
-            )
+                )
+                session_output_path = Path(state_output_dir)
+
+                def _policy_cm_factory() -> Any:
+                    return planner_policy(
+                        toolkit,
+                        task_args,
+                        session_output_path,
+                        session_prompt_vars,
+                        policy=resolved_policy,
+                    )
+
+                handed_off = True
+                interrupt = run_bound_session(
+                    args=task_args,
+                    robot_spec=robot_spec,
+                    run_config=run_config,
+                    resolved_policy=resolved_policy,
+                    session=session,
+                    planner=planner,
+                    session_message=session_message,
+                    outcome=outcome,
+                    bind_cm=bind_cm,
+                    policy_cm_factory=_policy_cm_factory,
+                    dashboard_interaction=state,
+                )
+            except BaseException as exc:
+                if not handed_off:
+                    primary_exc: BaseException = exc
+                    try:
+                        if session is not None:
+                            session.__exit__(type(exc), exc, exc.__traceback__)
+                    except BaseException as session_exc:
+                        preferred = merge_interrupt(primary_exc, session_exc)
+                        if preferred is not None and preferred is not primary_exc:
+                            primary_exc = preferred
+                        else:
+                            logger.warning(
+                                "Suppressed %s from session cleanup because %s is already active",
+                                type(session_exc).__name__,
+                                type(primary_exc).__name__,
+                            )
+                    finally:
+                        if operator is not None:
+                            try:
+                                operator.close()
+                            except Exception:
+                                logger.warning(
+                                    "Failed to close operator during pre-handoff cleanup",
+                                    exc_info=True,
+                                )
+                            except BaseException as op_exc:
+                                preferred = merge_interrupt(primary_exc, op_exc)
+                                if (
+                                    preferred is not None
+                                    and preferred is not primary_exc
+                                ):
+                                    primary_exc = preferred
+                                else:
+                                    logger.warning(
+                                        "Suppressed %s from operator.close() because %s is already active",
+                                        type(op_exc).__name__,
+                                        type(primary_exc).__name__,
+                                    )
+                    if primary_exc is not exc:
+                        raise primary_exc from None
+                raise
 
             if interrupt is not None:
                 if isinstance(interrupt, GracefulTermination):

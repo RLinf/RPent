@@ -67,7 +67,7 @@ class RunConfig:
     enable_direct_action: bool = False
     #: External MCP servers available to this run. The robot contributes the
     #: ``mcp_servers`` section of its own config; the CLI merges in servers from
-    #: ``--mcp-config``, and ``get_toolkit`` registers them on the robot's
+    #: ``--mcp-config``, and ``open_robot_session`` registers them on the robot's
     #: :class:`~rpent.tools.toolkit.Toolkit`. Empty when no server is declared.
     mcp_servers: tuple["McpServerSpec", ...] = ()
     #: False builds toolkits without a memory corpus or file tools.
@@ -104,7 +104,7 @@ class RobotSpec:
     #: The returned values are merged over ``RunConfig.prompt_vars`` for both
     #: the user- and system-prompt renders; the interactive CLI keeps its
     #: earlier user render as the editable default of the first prompt. A robot
-    #: that also reads one of these values in ``get_toolkit`` must derive it
+    #: that also reads one of these values in ``open_session`` must derive it
     #: from the same connected-runtime facts.
     prepare_prompt_vars: (
         Callable[[argparse.Namespace, RunConfig, dict[str, Any]], dict[str, Any]] | None
@@ -119,7 +119,7 @@ class RobotSpec:
     #: extensions can opt into exploration with their own reset semantics.
     supports_exploration: bool = False
     #: Supports human-interactive exploration via the shared HIL input broker.
-    #: Requires supports_exploration, get_toolkit(operator_input=...), and toolkit
+    #: Requires supports_exploration, open_session(operator_input=...), and toolkit
     #: request_direct_verdict/finalize_direct_verdict/direct_verdict_requested.
     #: Operator success gates automatic memory publication for this capability.
     supports_human_interactive_exploration: bool = False

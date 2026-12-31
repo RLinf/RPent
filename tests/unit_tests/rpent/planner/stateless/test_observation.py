@@ -71,7 +71,7 @@ def test_collect_observation_live_observe_native_finish_and_cancel(
         assert robot.observe_calls == 1
         assert tools.tool_calls_used == 0
     finally:
-        tools.close()
+        tools.stop_calls()
 
     # 2. Native finish surfaced by observe.
     fin_robot = DummyRobotToolkit(
@@ -85,7 +85,7 @@ def test_collect_observation_live_observe_native_finish_and_cancel(
         assert snap.native_finish is not None
         assert snap.native_stop_reason == "native_task_success"
     finally:
-        fin_tools.close()
+        fin_tools.stop_calls()
 
     # 3. Cancelled observe tool.
     cancel_robot = DummyRobotToolkit(
@@ -98,7 +98,7 @@ def test_collect_observation_live_observe_native_finish_and_cancel(
         snap = collect_observation(cancel_tools)
         assert snap.cancelled is True
     finally:
-        cancel_tools.close()
+        cancel_tools.stop_calls()
 
 
 def test_collect_observation_falls_back_to_env_state_artifacts(
@@ -116,7 +116,7 @@ def test_collect_observation_falls_back_to_env_state_artifacts(
         assert snap.state is not None and snap.state["state"]["joints"] == [0.1, 0.2]
         assert len(snap.images) == 1 and "wrist" in snap.images[0].label
     finally:
-        tools.close()
+        tools.stop_calls()
 
     # No env_state and no observe tool -> informative placeholder snapshot.
     empty_robot = DummyRobotToolkit(state=None, with_observe=False)
@@ -125,7 +125,7 @@ def test_collect_observation_falls_back_to_env_state_artifacts(
         snap = collect_observation(empty_tools)
         assert snap.state is None and "No environment state" in snap.text
     finally:
-        empty_tools.close()
+        empty_tools.stop_calls()
 
     # Empty EnvState with readonly view_env_state skips calling view_env_state.
     blank_state = EnvState(unsandboxed_worker / "blank_state")
@@ -152,7 +152,7 @@ def test_collect_observation_falls_back_to_env_state_artifacts(
         assert blank_robot.view_called is False
         assert snap.state is None and "No observation steps recorded" in snap.text
     finally:
-        blank_tools.close()
+        blank_tools.stop_calls()
 
 
 def test_collect_observation_skips_non_readonly_observe(
@@ -188,7 +188,7 @@ def test_collect_observation_skips_non_readonly_observe(
         assert robot.observe_called is False
         assert snap.state is not None and snap.state["state"]["pose"] == [1, 2, 3]
     finally:
-        tools.close()
+        tools.stop_calls()
 
 
 def test_legacy_step_and_camera_survive_filtering(tmp_path: Path) -> None:
@@ -252,7 +252,7 @@ def test_recorded_views_reach_planner_without_positional_labels(
             assert (meta.artifact, meta.world_artifact) == (artifact, world)
             assert collect_observation(tools, no_images=True).images == ()
         finally:
-            tools.close()
+            tools.stop_calls()
 
 
 def test_code_cell_preserves_latest_image_identity(
@@ -278,7 +278,7 @@ def test_code_cell_preserves_latest_image_identity(
         assert capped.images == [TINY_PNG]
         assert capped.image_metadata == (images[0].metadata,)
     finally:
-        tools.close()
+        tools.stop_calls()
 
 
 def test_no_images_disables_artifact_fallback(unsandboxed_worker: Path) -> None:
@@ -290,7 +290,7 @@ def test_no_images_disables_artifact_fallback(unsandboxed_worker: Path) -> None:
     try:
         assert collect_observation(tools).images == ()
     finally:
-        tools.close()
+        tools.stop_calls()
 
 
 def test_legacy_images_never_fabricate_xy_pixel_order_and_keep_explicit_labels():

@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import queue
 import shlex
+import signal
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -54,7 +55,7 @@ from rpent.cli.policy import (
 from rpent.cli.runner import (
     ExplorationOptions,
     TaskRunOutcome,
-    build_session_toolkit,
+    build_robot_session,
     finalize_run_result,
     handoff_message,
     merge_exploration_memory,
@@ -84,7 +85,7 @@ from rpent.planner.context.strategy import (
     BUILTIN_CONTEXT_STRATEGIES,
     BaseContextStrategy,
 )
-from rpent.robots import enumerate_robots, get_robot_spec, get_toolkit
+from rpent.robots import enumerate_robots, get_robot_spec, open_robot_session
 from rpent.robots.runtime import open_robot_runtime
 from rpent.utils.logging import get_logger, init_output_dir
 from rpent.utils.mcp_servers import load_mcp_config
@@ -429,9 +430,8 @@ def _bind_cli_session(
     *,
     operator: HumanInTheLoopInput | None,
     input_queue: queue.Queue[str | None] | None,
-    finalize_on_exit: bool,
 ) -> Iterator[None]:
-    """Bind operator verdict routing for one session and drain on exit."""
+    """Bind operator verdict routing for one session and always drain on exit."""
     if operator is not None and input_queue is not None:
 
         def accept_verdict(verdict: str) -> bool:
@@ -454,8 +454,7 @@ def _bind_cli_session(
             if operator is not None and input_queue is not None:
                 operator.bind_verdict(None)
         finally:
-            if finalize_on_exit:
-                toolkit.cancel_active_and_wait()
+            toolkit.cancel_active_and_wait()
 
 
 def _run_cli_sessions(
@@ -511,8 +510,8 @@ def _run_cli_sessions(
                 if explore_opts.explore
                 else output_dir
             )
-            toolkit = build_session_toolkit(
-                get_toolkit_fn=get_toolkit,
+            session = build_robot_session(
+                open_robot_session_fn=open_robot_session,
                 robot_name=args.robot_name,
                 robot_spec=robot_spec,
                 runtime_kwargs=runtime_kwargs,
@@ -523,34 +522,48 @@ def _run_cli_sessions(
                 attempts_per_session=explore_opts.attempts_per_session,
                 operator=operator_input,
             )
-            outcome.memory_manager = toolkit.memory
-            interrupt = run_bound_session(
-                args=args,
-                robot_spec=robot_spec,
-                run_config=run_config,
-                resolved_policy=resolved_policy,
-                toolkit=toolkit,
-                planner=planner,
-                session_message=session_message,
-                outcome=outcome,
-                bind_cm=_bind_cli_session(
+            handed_off = False
+            try:
+                toolkit = session.toolkit
+                outcome.memory_manager = toolkit.memory
+                bind_cm = _bind_cli_session(
                     toolkit,
                     operator=operator_input,
                     input_queue=input_queue,
-                    finalize_on_exit=robot_spec.finalize_run is not None,
-                ),
-                policy_cm_factory=lambda: planner_policy(
-                    toolkit,
-                    args,
-                    Path(state_output_dir),
-                    session_prompt_vars,
-                    policy=resolved_policy,
-                ),
-                input_queue=input_queue,
-                on_direct_verdict_error=lambda err: logger.info(
-                    "Planner stopped after operator verdict: %s", err
-                ),
-            )
+                )
+                session_output_path = Path(state_output_dir)
+
+                def _policy_cm_factory() -> Any:
+                    return planner_policy(
+                        toolkit,
+                        args,
+                        session_output_path,
+                        session_prompt_vars,
+                        policy=resolved_policy,
+                    )
+
+                def _on_direct_verdict_error(err: str) -> None:
+                    logger.info("Planner stopped after operator verdict: %s", err)
+
+                handed_off = True
+                interrupt = run_bound_session(
+                    args=args,
+                    robot_spec=robot_spec,
+                    run_config=run_config,
+                    resolved_policy=resolved_policy,
+                    session=session,
+                    planner=planner,
+                    session_message=session_message,
+                    outcome=outcome,
+                    bind_cm=bind_cm,
+                    policy_cm_factory=_policy_cm_factory,
+                    input_queue=input_queue,
+                    on_direct_verdict_error=_on_direct_verdict_error,
+                )
+            except BaseException as exc:
+                if not handed_off:
+                    session.__exit__(type(exc), exc, exc.__traceback__)
+                raise
 
             if interrupt is not None:
                 if isinstance(interrupt, GracefulTermination):
@@ -952,6 +965,9 @@ def main() -> int:
             except GracefulTermination as exc:
                 outcome.record_signal(exc.signum)
                 logger.info("Received signal %d; shutting down gracefully.", exc.signum)
+            except KeyboardInterrupt:
+                outcome.record_signal(signal.SIGINT)
+                logger.info("Interrupted by operator; shutting down gracefully.")
 
             if received_signals and outcome.received_signal is None:
                 outcome.record_signal(received_signals[-1])
@@ -1013,6 +1029,9 @@ def main() -> int:
                 logger.info(
                     "Received signal %d during finalization; exiting.", exc.signum
                 )
+            except KeyboardInterrupt:
+                outcome.record_signal(signal.SIGINT)
+                logger.info("Interrupted by operator during finalization; exiting.")
     finally:
         if outcome.recipe_path:
             logger.info("recipe: %s", outcome.recipe_path)

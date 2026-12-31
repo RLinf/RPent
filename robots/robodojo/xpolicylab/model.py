@@ -34,6 +34,7 @@ from rpent.evaluation import write_json_atomic
 from rpent.planner.base import PlannerCancellation
 from rpent.planner.stop import resolve_stop_info
 from rpent.utils.logging import get_logger, init_output_dir
+from rpent.utils.teardown import merge_interrupt
 
 logger = get_logger(__name__)
 
@@ -132,7 +133,7 @@ class Model:
         started = time.monotonic()
         bridge = self.bridge
         env = None
-        toolkit = None
+        session = None
         capture = None
         result = None
         solve_error: BaseException | None = None
@@ -149,7 +150,7 @@ class Model:
                 ExternalEnvironment(bridge, self.motion.plan_arm_path),
                 expected_meta={"mode": "xpolicylab"},
             )
-            toolkit, solve = build_xpolicylab_session(
+            session, solve = build_xpolicylab_session(
                 config=self.cfg,
                 episode=self.context,
                 output=self.output,
@@ -160,10 +161,10 @@ class Model:
                 from rpent.session.planner_capture import start_planner_task
 
                 capture = start_planner_task(
-                    toolkit.state,
+                    session.toolkit.state,
                     instruction=instruction,
                     system_prompt=(self.output / "system_prompt.txt").read_text(),
-                    tools=toolkit.list_tools(),
+                    tools=session.toolkit.list_tools(),
                     config={
                         **self.context,
                         "planner": self.cfg["planner"],
@@ -220,15 +221,40 @@ class Model:
             logger.exception("XPolicyLab planner episode failed")
             report = dict(report, status="failed", error=f"{type(exc).__name__}: {exc}")
         finally:
-            try:
+            cleanup_exc: BaseException | None = None
+            if session is not None:
                 try:
-                    if toolkit is not None:
-                        toolkit.close()
-                finally:
-                    if env is not None:
-                        env.close()
-            except Exception as exc:
-                report = dict(report, status="failed", cleanup_error=str(exc))
+                    session.close()
+                except BaseException as exc:
+                    cleanup_exc = merge_interrupt(cleanup_exc, exc)
+                    if not isinstance(exc, Exception):
+                        logger.warning(
+                            "XPolicyLab session close interrupted",
+                            exc_info=True,
+                        )
+            if env is not None:
+                try:
+                    env.close()
+                except BaseException as exc:
+                    if cleanup_exc is not None and isinstance(exc, Exception):
+                        logger.warning(
+                            "Failed to close XPolicyLab env after session cleanup error",
+                            exc_info=True,
+                        )
+                    elif not isinstance(exc, Exception):
+                        logger.warning(
+                            "XPolicyLab env close interrupted",
+                            exc_info=True,
+                        )
+                    cleanup_exc = merge_interrupt(cleanup_exc, exc)
+            if isinstance(cleanup_exc, Exception):
+                report = dict(report, status="failed", cleanup_error=str(cleanup_exc))
+            elif cleanup_exc is not None:
+                report = dict(
+                    report,
+                    status="failed",
+                    cleanup_error=f"{type(cleanup_exc).__name__}: {cleanup_exc}",
+                )
             if capture is not None:
                 try:
                     from rpent.session.planner_capture import end_planner_task
@@ -253,3 +279,5 @@ class Model:
                 logger.exception("Failed to save episode report")
             self.report = report
             bridge.actions.put(None)
+            if cleanup_exc is not None and not isinstance(cleanup_exc, Exception):
+                raise cleanup_exc

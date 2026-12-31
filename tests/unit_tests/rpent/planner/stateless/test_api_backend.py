@@ -71,7 +71,7 @@ def test_api_backend_accepts_python_and_retries_invalid_syntax(
         backend = ApiBackend(model=FunctionModel(_model_fn), reasoning_effort="none")
         res = asyncio.run(backend.submit_turn(request=_simple_request(), tools=gate))
     finally:
-        tools.close()
+        tools.stop_calls()
 
     assert res.status == "completed"
     assert res.code == "robo.move(dx=0.1)"
@@ -154,7 +154,7 @@ def test_api_backend_handles_no_code_truncation_overflow_and_errors(
         )
         assert res5.status == "error" and res5.retryable is True
     finally:
-        tools.close()
+        tools.stop_calls()
 
 
 def test_api_backend_timeout_cancel_and_anthropic_thinking_tool_choice(
@@ -188,7 +188,7 @@ def test_api_backend_timeout_cancel_and_anthropic_thinking_tool_choice(
         )
         assert res_c.status == "cancelled"
     finally:
-        tools.close()
+        tools.stop_calls()
 
     # Anthropic with thinking enabled downgrades tool_choice to 'auto' and appends guidance.
     anth_model = AnthropicModel("claude-sonnet-4-5")
@@ -278,7 +278,7 @@ def test_api_backend_validation_capture_and_finish_reason_errors(
         assert len(records) == 1 and len(records[0].tool_calls) == 1
         assert records[0].tool_calls[0].status == "completed"
     finally:
-        tools.close()
+        tools.stop_calls()
 
 
 def test_external_cancel_propagates_on_python_310(
@@ -384,4 +384,4 @@ def test_external_cancel_propagates_on_python_310(
         )
         assert anthropic_backend._settings["max_tokens"] > 16384
     finally:
-        tools.close()
+        tools.stop_calls()

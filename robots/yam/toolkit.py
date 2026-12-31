@@ -26,12 +26,10 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.exploration import AttemptBudget, exploration_reset_refusal
-from rpent.utils.logging import get_logger, get_output_dir
+from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
-
-logger = get_logger(__name__)
 
 
 _RECIPE_ACTIONS = {
@@ -122,6 +120,11 @@ class YamToolkit(Toolkit):
         # Only adopting a live, continuable episode spends the first attempt.
         if classify_episode(self._latest_status)["can_continue"]:
             self._attempt_budget.advance()
+
+    @property
+    def env(self) -> Any:
+        """Return the underlying YAM environment client."""
+        return self._primitives.env
 
     def _register_yam_tools(self) -> None:
         self.add_tool(self.status)
@@ -302,7 +305,7 @@ class YamToolkit(Toolkit):
                 "notice": "Wait for a matching ready receipt. Do not poll reset; no attempt was spent.",
             }
             return ToolResult(data=payload)
-        self._save_episode_video()
+        self.save_episode_video()
         result = self._primitives.reset()
         # The initial ready/reset opens attempt 1 rather than bumping attempt.
         attempt = self._attempt_budget.advance()
@@ -400,13 +403,9 @@ class YamToolkit(Toolkit):
             )
         return captured
 
-    def cancel_active_and_wait(self) -> None:
-        outcome = self._scheduler.cancel_guarded()
-        try:
-            if outcome.had_active:
-                self._primitives.env.request_stop()
-        finally:
-            self._scheduler.wait(outcome.calls)
+    def _on_calls_cancelled(self, *, had_active: bool) -> None:
+        if had_active:
+            self._primitives.env.request_stop()
 
     @tool
     def render(self) -> ToolResult:
@@ -503,29 +502,7 @@ class YamToolkit(Toolkit):
         payload = getattr(self._primitives, name)(**kwargs)
         return ToolResult(data=payload)
 
-    def _on_close(self) -> None:
-        stop_error: BaseException | None = None
-        try:
-            self._primitives.env.request_stop()
-        except BaseException as error:
-            stop_error = error
-        try:
-            self._save_episode_video()
-        except Exception:
-            if stop_error is None:
-                raise
-            logger.warning(
-                "failed to save episode video after stop error",
-                exc_info=True,
-            )
-        if isinstance(stop_error, Exception):
-            raise RuntimeError(
-                "Could not deliver YAM stop request during toolkit close"
-            ) from stop_error
-        if stop_error is not None:
-            raise stop_error
-
-    def _save_episode_video(self) -> None:
+    def save_episode_video(self) -> None:
         frames = self._primitives.stop_recording()
         if frames:
             self._state.save(

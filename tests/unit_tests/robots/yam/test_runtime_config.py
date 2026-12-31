@@ -155,18 +155,19 @@ def test_task_zero_does_not_connect_or_expose_vla(env, receipt, tmp_path, monkey
     client = YamEnvClient(RPC(), expected_meta=metadata)
     receipt("ready")
     client.reset()
-    toolkit = robot_spec.get_toolkit(
+    session = robot_spec.open_session(
         runtime_kwargs={"env": client, "model": object()},
         dashboard_events=NullDashboardEventSink(),
         config=config,
         state_output_dir=tmp_path / "state",
     )
+    toolkit = session.toolkit
     try:
         names = {tool.name for tool in toolkit.list_tools()}
         assert "move_to" in names and "pi05_act" not in names
         assert not env._runtime.commands
     finally:
-        toolkit.close()
+        session.close()
 
 
 @pytest.mark.parametrize("joint", [None, float("nan"), 100.0])
