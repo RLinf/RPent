@@ -31,7 +31,7 @@ from rpent.utils.logging import get_logger, get_output_dir
 if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
 
-logger = get_logger("yam_toolkit")
+logger = get_logger(__name__)
 
 
 _RECIPE_ACTIONS = {
@@ -102,7 +102,7 @@ class YamToolkit(Toolkit):
         self._continuation_count = 0
         self._operator_waiting_episode: str | None = None
         self._latest_status: dict[str, Any] = {}
-        self._primitives = YamPrimitives(
+        self._primitives: YamPrimitives = YamPrimitives(
             check_cancelled=self.raise_if_cancelled,
             operator_supervised=tracking_hold_operator_supervised(
                 mode, operator_config_path
@@ -503,39 +503,30 @@ class YamToolkit(Toolkit):
         payload = getattr(self._primitives, name)(**kwargs)
         return ToolResult(data=payload)
 
-    def close(self) -> None:
-        drained = False
-        stop_error = None
+    def _on_close(self) -> None:
+        stop_error: BaseException | None = None
         try:
-            super().close()
-            drained = True
-        finally:
-            primitives = getattr(self, "_primitives", None)
-            if primitives is not None:
-                try:
-                    primitives.env.request_stop()
-                except Exception as error:
-                    stop_error = error
-                if drained and stop_error is None:
-                    self._save_episode_video()
-                else:
-                    try:
-                        self._save_episode_video()
-                    except Exception:
-                        logger.warning(
-                            "failed to save episode video during failed close",
-                            exc_info=True,
-                        )
-        if drained and stop_error:
+            self._primitives.env.request_stop()
+        except BaseException as error:
+            stop_error = error
+        try:
+            self._save_episode_video()
+        except Exception:
+            if stop_error is None:
+                raise
+            logger.warning(
+                "failed to save episode video after stop error",
+                exc_info=True,
+            )
+        if isinstance(stop_error, Exception):
             raise RuntimeError(
                 "Could not deliver YAM stop request during toolkit close"
             ) from stop_error
+        if stop_error is not None:
+            raise stop_error
 
     def _save_episode_video(self) -> None:
-        primitives = getattr(self, "_primitives", None)
-        if primitives is None:
-            return
-        frames = primitives.stop_recording()
+        frames = self._primitives.stop_recording()
         if frames:
             self._state.save(
                 f"episode_{self._attempt_budget.attempt:03d}.mp4",

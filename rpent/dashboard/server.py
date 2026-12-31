@@ -28,7 +28,8 @@ import json
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from types import TracebackType
+from typing import Any, Literal
 
 import uvicorn
 from fastapi import Body, FastAPI
@@ -105,11 +106,23 @@ class DashboardServer:
         ):
             thread.join(timeout=timeout)
 
-    def start(self) -> str:
-        """Launch uvicorn in a daemon thread; return the base URL once serving."""
+    def _ensure_not_stopping(self) -> None:
         with self._lifecycle_lock:
             if self._stopping.is_set():
                 raise RuntimeError("dashboard server was stopped before start")
+
+    def _abort_start(
+        self,
+        server: uvicorn.Server,
+        thread: threading.Thread,
+    ) -> None:
+        with self._lifecycle_lock:
+            self._stopping.set()
+        self._shutdown_server(server, thread, timeout=1.0)
+
+    def start(self) -> str:
+        """Launch uvicorn in a daemon thread; return the base URL once serving."""
+        self._ensure_not_stopping()
         port = self.port or pick_free_port(self.host)
         config = uvicorn.Config(
             self._app, host=self.host, port=port, log_level="warning"
@@ -137,14 +150,10 @@ class DashboardServer:
             ):
                 time.sleep(0.05)
         except BaseException:
-            with self._lifecycle_lock:
-                self._stopping.set()
-            self._shutdown_server(server, thread, timeout=1.0)
+            self._abort_start(server, thread)
             raise
         if self._stopping.is_set() or not server.started:
-            with self._lifecycle_lock:
-                self._stopping.set()
-            self._shutdown_server(server, thread, timeout=1.0)
+            self._abort_start(server, thread)
             raise RuntimeError(f"dashboard server did not start on {self.host}:{port}")
         self.port = port
         return f"http://{self.host}:{port}"
@@ -159,6 +168,18 @@ class DashboardServer:
             self._state.request_shutdown()
         finally:
             self._shutdown_server(server, thread, timeout=timeout)
+
+    def __enter__(self) -> DashboardServer:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> Literal[False]:
+        self.stop()
+        return False
 
     # -- routes ------------------------------------------------------------
 

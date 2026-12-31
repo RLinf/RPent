@@ -299,19 +299,9 @@ class RoboDojoToolkit(Toolkit):
         self._pending_perception = []
         return robodojo_tools.view_env_state(record.step_idx, state=self._state)
 
-    def close(self) -> None:
-        """Drain tools; the runtime owns the environment across planner sessions."""
-        drained = False
-        try:
-            super().close()
-            drained = True
-        finally:
-            try:
-                self._primitives.close()
-            except ExecutionSyncError:
-                if drained:
-                    raise
-                logger.exception("Failed to close execution after tool cleanup failed")
+    def _on_close(self) -> None:
+        """Release primitives; the runtime owns the environment across planner sessions."""
+        self._primitives.close()
 
     def cancel_active_and_wait(self) -> None:
         super().cancel_active_and_wait()

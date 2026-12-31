@@ -28,6 +28,7 @@ from rpent.dashboard.session import DashboardSessionController
 from rpent.dashboard.state import DashboardState
 from rpent.planner.base import PlannerResult
 from rpent.robots import PromptBundle, RobotSpec, RunConfig
+from rpent.robots.runtime import RobotRuntime
 from rpent.utils.mcp_servers import McpServerSpec
 
 _SAFE_STOP = {
@@ -288,7 +289,7 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
             )
 
         DashboardSessionController(
-            state=state, start_shared=lambda: ([], {}), run_task=run_task
+            state=state, start_shared=RobotRuntime.empty, run_task=run_task
         ).run()
         snapshot = state.snapshot()
         assert snapshot["error"] == expected_error
@@ -447,6 +448,7 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
         )
 
     class Daemon:
+        name = "fake"
         stopped = False
 
         def stop(self):
@@ -519,7 +521,9 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
         finalize_run=finalize,
         supports_exploration=True,
         is_real_robot=entrypoint == "dashboard",
-        supports_human_interactive_exploration=entrypoint == "dashboard",
+        supports_human_interactive_exploration=(
+            entrypoint == "dashboard" or event in ("success", "failure", "abort")
+        ),
     )
     argv = [
         "--robot",
@@ -586,7 +590,7 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
 
         monkeypatch.setattr(state, "wait_for_task", wait_for_task)
         DashboardSessionController(
-            state=state, start_shared=lambda: ([], {}), run_task=run_task
+            state=state, start_shared=RobotRuntime.empty, run_task=run_task
         ).run()
         snapshot = state.snapshot()
         error = snapshot["error"]

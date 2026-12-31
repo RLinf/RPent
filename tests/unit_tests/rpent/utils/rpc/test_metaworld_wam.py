@@ -107,7 +107,7 @@ def test_runtime_rejects_incompatible_worker_before_starting_env(
     with make_server_and_client(facade, transport) as rpc:
         args = _args("--am-endpoint", _endpoint(rpc, transport))
         with pytest.raises(RuntimeError, match="primary camera"):
-            robot_spec._init_runtime(args, tmp_path, events)
+            robot_spec._open_runtime(args, tmp_path, events)
     spawn.assert_not_called()
     assert events.events == [("wam", "starting"), ("wam", "failed")]
 
@@ -122,7 +122,7 @@ def test_runtime_releases_worker_session_when_env_fails(
     with make_server_and_client(facade, transport) as rpc:
         args = _args("--am-endpoint", _endpoint(rpc, transport))
         with pytest.raises(RuntimeError, match="no simulator"):
-            robot_spec._init_runtime(args, tmp_path, events)
+            robot_spec._open_runtime(args, tmp_path, events)
     assert len(facade.resets) == (2 if uses_sessions else 0)
     assert events.events == [
         ("wam", "starting"),
@@ -141,10 +141,12 @@ def test_dashboard_lists_wam_component_only_with_endpoint(endpoint, tmp_path):
     assert names == (["env", "wam"] if endpoint else ["env"])
     assert all(c["scope"] == "unique" for c in spec["runtime_components"])
     assert ("wam_act" in spec["primitives"]) == bool(endpoint)
-    assert robot_spec._init_runtime(args, tmp_path, _Events(), set()) == ([], {})
+    with robot_spec._open_runtime(args, tmp_path, _Events(), set()) as runtime:
+        assert runtime.daemons == ()
+        assert runtime.resources == {}
     if not endpoint:
         with pytest.raises(ValueError, match="wam"):
-            robot_spec._init_runtime(args, tmp_path, _Events(), {"wam"})
+            robot_spec._open_runtime(args, tmp_path, _Events(), {"wam"})
 
 
 def test_runtime_owner_releases_worker_when_toolkit_construction_fails(tmp_path):

@@ -76,6 +76,10 @@ class HttpRpcClient(RpcClient):
         self._call_target = f"{self._base_url}/call"
         self._same_host = _is_direct_url(self._base_url)
         self._lock = threading.Lock()
+        self._http_close_cond = threading.Condition(threading.Lock())
+        self._http_closing = False
+        self._http_closed = False
+        self._http_closing_thread_id: int | None = None
         self._use_msgpack = bool(prefer_msgpack)
         self._msgpack_confirmed = False
         self._httpx_client: Any = None
@@ -188,18 +192,40 @@ class HttpRpcClient(RpcClient):
 
     def close(self) -> None:
         """Close the RPC session (if any) and tear down the pooled HTTP client."""
+        ident = threading.get_ident()
+        with self._http_close_cond:
+            if self._http_closed:
+                return
+            if self._http_closing:
+                if self._http_closing_thread_id == ident:
+                    return
+                while not self._http_closed:
+                    self._http_close_cond.wait()
+                return
+            self._http_closing = True
+            self._http_closing_thread_id = ident
         try:
-            super().close()
+            try:
+                super().close()
+            finally:
+                with self._lock:
+                    self._transport_closed = True
+                    client = self._httpx_client
+                    self._httpx_client = None
+                if client is not None:
+                    try:
+                        client.close()
+                    except Exception:
+                        logger.warning(
+                            "Failed to close pooled HTTP RPC client.",
+                            exc_info=True,
+                        )
         finally:
-            with self._lock:
-                self._transport_closed = True
-                client = self._httpx_client
-                self._httpx_client = None
-            if client is not None:
-                try:
-                    client.close()
-                except Exception:
-                    pass
+            with self._http_close_cond:
+                self._http_closing = False
+                self._http_closed = True
+                self._http_closing_thread_id = None
+                self._http_close_cond.notify_all()
 
 
 class _HttpRpcHandler(BaseHTTPRequestHandler):

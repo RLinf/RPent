@@ -38,13 +38,11 @@ from rpent.tools.exploration import (
     exploration_reset_refusal,
 )
 from rpent.tools.toolkit import Toolkit
-from rpent.utils.logging import get_logger, get_output_dir
+from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:
     from robots.robotwin.env_client import RoboTwinEnvClient
     from rpent.memory.manager import MemoryManager
-
-logger = get_logger("robotwin_toolkit")
 
 # State-advancing RoboTwin primitives eligible for the recipe. ``reset``,
 # ``render``, and read-only tools are intentionally excluded so the recipe
@@ -288,25 +286,10 @@ class RoboTwinToolkit(Toolkit):
         )
         return tools.view_env_state(record.step_idx, state=self._state)
 
-    def close(self) -> None:
+    def _on_close(self) -> None:
         """Flush the per-step frame buffer into ``episode.mp4`` (LIBERO parity)."""
-        drained = False
-        try:
-            super().close()
-            drained = True
-        finally:
-            video = getattr(self, "_video", None)
-            if video is not None:
-                if drained:
-                    video.save_episode_video()
-                else:
-                    try:
-                        video.save_episode_video()
-                    except Exception:
-                        logger.warning(
-                            "failed to save episode video during failed close",
-                            exc_info=True,
-                        )
+        if self._video is not None:
+            self._video.save_episode_video()
 
     def solved(self) -> bool:
         """Return the native RoboTwin task success flag."""

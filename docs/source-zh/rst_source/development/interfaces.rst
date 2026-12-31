@@ -39,9 +39,10 @@
    * - ``parse_config``
      - 校验参数并返回 ``RunConfig``；``recipe_tag``、``output_dir``、``prompt_vars``
        三项需由你正确填写（供 prompt 模板插值）。
+   * - ``open_runtime``
+     - 推荐的上下文管理运行时入口，返回 :class:`~rpent.robots.runtime.RobotRuntime`\ ；通常通过 :func:`~rpent.robots.runtime.start_services` 组合 :class:`~rpent.robots.runtime.ServiceSpec` 与 :class:`~rpent.robots.runtime.Owned` 资源包装器构造。
    * - ``init_runtime``
-     - 启动或连接全部 runtime components，或只处理指定名称的子集，并构造对应的
-       ``runtime_kwargs``。普通 CLI 传 ``None``；Dashboard 从 spec 得到显式声明的 shared 和 unique 子集后分别传入。``DashboardEventSink`` 用于上报运行时状态。
+     - 兼容钩子：未定义 ``open_runtime`` 的机器人使用它返回 ``(daemons, runtime_kwargs)``\ 。调用方统一经由 :func:`~rpent.robots.runtime.open_robot_runtime` 启动：优先调用 ``open_runtime``，否则通过 ``RobotRuntime.from_init_runtime`` 适配 ``init_runtime``\ 。两个钩子都接受可选的组件子集（普通 CLI 传 ``None``；Dashboard 传入由 spec 推导的 shared / unique 子集），并通过 ``DashboardEventSink`` 上报状态。
    * - ``open_episode``
      - 可选的程序化回合入口，返回标准 ``Toolkit`` 上下文管理器，通常通过 ``episode_provider(__package__)`` 延迟接入，并可配合 ``rpent/components/env/scene.py`` 中的 ``SceneCache`` 在连续回合间复用仿真场景。
 
@@ -125,7 +126,7 @@ RPent 将无状态工具契约（``ToolSpec``）、绑定处理函数的 ``Tool`
    def replace_tool(self, old_name: str, new_tool: Tool) -> None: ...
    def freeze(self) -> tuple[Tool, ...]: ...
 
-调用 ``super().__init__()`` 时须显式传入 ``memory``\ （``MemoryManager`` 或 ``None``）。``dashboard_events``、``state``、``image_delivery``\ （``"all"``、``"primary_only"``、``"tool_only"`` 或 ``"none"``）与 ``hooks``\ （如 ``ObservationToolProvider`` 实现的 ``EpisodeHooks`` 协议）均为可选；传入 ``include_common_tools=False`` 可跳过 ``finish`` 和记忆文件工具。组合式机器人应显式挂载各自所需的 Provider（例如 ``robots/metaworld/adapter.py`` 中依次挂载 ``ObservationToolProvider``、``MotionToolProvider``、``PerceptionToolProvider`` 与机器人专属动作模型 Provider），并调用 ``capture_initial_state()`` 记录第 0 步初始状态。Provider 对外部注入的 RPC 客户端只做借用；由运行时入口在停止守护进程前通过 ``close_runtime_clients`` 统一关闭 ``init_runtime`` 创建的客户端。
+调用 ``super().__init__()`` 时须显式传入 ``memory``\ （``MemoryManager`` 或 ``None``）。``dashboard_events``、``state``、``image_delivery``\ （``"all"``、``"primary_only"``、``"tool_only"`` 或 ``"none"``）与 ``hooks``\ （如 ``ObservationToolProvider`` 实现的 ``EpisodeHooks`` 协议）均为可选；传入 ``include_common_tools=False`` 可跳过 ``finish`` 和记忆文件工具。组合式机器人应显式挂载各自所需的 Provider（例如 ``robots/metaworld/adapter.py`` 中依次挂载 ``ObservationToolProvider``、``MotionToolProvider``、``PerceptionToolProvider`` 与机器人专属动作模型 Provider），并调用 ``capture_initial_state()`` 记录第 0 步初始状态。建议使用 ``with Toolkit.assemble(...) as toolkit:`` 配合 ``toolkit.mount(provider, close_on_error=True)``，在装配失败时自动关闭已挂载及失败的 Provider；已构造好的 toolkit 也支持 ``with toolkit:`` 上下文管理。Provider 对外部注入的 RPC 客户端只做借用；基于 ``open_runtime`` 的运行时入口在 ``RobotRuntime.close()`` 中按 LIFO 逆序释放 :class:`~rpent.robots.runtime.Owned` 资源、RPC 传输与守护进程，``init_runtime`` 兼容入口则通过 ``RobotRuntime.from_init_runtime`` 在停止守护进程前调用 ``close_runtime_clients`` 统一关闭客户端。
 
 调度与观测采集由 ``ToolSpec`` 上三个正交字段控制：``readonly``\ （是否不修改外部状态）、``lock_group`` + ``exclusive``\ （按组加锁，如 ``"robot"``、``"workspace"``，MCP 等外部工具设为 ``None`` 可无锁并发；``exclusive=True`` 要求非空 ``lock_group``）以及 ``observation_mode``\ （``"none"``、``"auto"`` 或 ``"full"``，非 ``"none"`` 要求 ``exclusive=True`` 且 ``lock_group="robot"``）。同一锁组内，等待中的独占调用优先于新的共享读调用，独占范围涵盖动作后的 ``get_env_state`` 观测采集及 Dashboard 事件发布。默认仅 ``lock_group="robot"`` 的非只读调用失败才标记 ``execution_uncertain=True``\ （工作区以及 MCP 等无锁外部工具的错误不会误判机器人状态未知，除非显式设置 ``uncertain_on_error=True``）。只读工具若更新共享缓存，应自行加锁同步。``EnvState.save`` 会串行写入产物文件。工具示例与 ``refresh_observation()`` 见 :doc:`add_primitive`。
 

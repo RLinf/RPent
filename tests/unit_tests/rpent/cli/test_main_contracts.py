@@ -25,6 +25,11 @@ from typing import Any
 
 import pytest
 
+from rpent.cli.runner import (
+    handoff_message,
+    serialize_messages,
+    with_shared_mcp_servers,
+)
 from rpent.planner.check import EXTERNALLY_CONFIGURED_PLANNERS
 from rpent.robots import RunConfig
 from rpent.utils.mcp_servers import McpServerSpec
@@ -660,7 +665,6 @@ def test_run_cli_validates_context_window(
 
 
 def test_transcript_serialization_strips_nested_images_without_mutating_input() -> None:
-    cli = _cli_module()
     messages = [
         {
             "role": "user",
@@ -682,7 +686,7 @@ def test_transcript_serialization_strips_nested_images_without_mutating_input() 
     ]
     before = copy.deepcopy(messages)
 
-    serialized = cli._serialize_messages(messages)
+    serialized = serialize_messages(messages)
 
     assert messages == before
     assert serialized[0]["metadata"] == {"turn": 1}
@@ -704,7 +708,13 @@ def test_handoff_uses_robot_capability_not_name(tmp_path, monkeypatch, real_robo
     monkeypatch.setattr(
         cli, "get_robot_spec", lambda name: SimpleNamespace(is_real_robot=real_robot)
     )
-    message = cli._handoff_message(tmp_path, 2, 3, robot_name="arbitrary_extension")
+    message = handoff_message(
+        tmp_path,
+        2,
+        3,
+        robot_name="arbitrary_extension",
+        get_robot_spec_fn=cli.get_robot_spec,
+    )
     assert ("operator-mediated" in message) is real_robot
     assert ("already restored a clean scene" in message) is not real_robot
 
@@ -787,14 +797,13 @@ def test_human_operator_main_routes_dashboard_without_tty(
 
 
 def test_handoff_message_lists_prior_attempts_deterministically(tmp_path: Path) -> None:
-    cli = _cli_module()
     attempts = tmp_path / "attempts"
     attempts.mkdir()
     (attempts / "attempt_10_failed.json").write_text("{}")
     (attempts / "attempt_02_failed.json").write_text("{}")
     (attempts / "unrelated.json").write_text("{}")
 
-    message = cli._handoff_message(
+    message = handoff_message(
         tmp_path,
         session_number=2,
         session_max=4,
@@ -847,6 +856,7 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
             return {"suite": 1}
 
     class FakeDaemon:
+        name = "fake"
         stopped = False
 
         def stop(self) -> None:
@@ -1160,6 +1170,7 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
     stop_info = {"reason": "backend_done", "category": "unknown"}
 
     class FakeDaemon:
+        name = "fake"
         stopped = False
 
         def stop(self) -> None:
@@ -1409,6 +1420,7 @@ def test_prompt_hook_failure_stops_the_started_runtime(
     from rpent.robots import PromptBundle, RobotSpec, RunConfig
 
     class FakeDaemon:
+        name = "fake"
         stopped = False
 
         def stop(self) -> None:
@@ -1589,8 +1601,6 @@ def test_invalid_memory_source_fails_before_startup(
 
 
 def test_shared_mcp_servers_merge_into_run_config(tmp_path: Path) -> None:
-    cli = _cli_module()
-
     run_config = RunConfig(
         recipe_tag="run",
         output_dir=tmp_path,
@@ -1599,15 +1609,13 @@ def test_shared_mcp_servers_merge_into_run_config(tmp_path: Path) -> None:
     )
     shared = (McpServerSpec(name="lights", url="https://lights.example/mcp"),)
 
-    merged = cli._with_shared_mcp_servers(run_config, shared)
+    merged = with_shared_mcp_servers(run_config, shared)
 
     assert merged.mcp_servers == shared
     assert run_config.mcp_servers == ()
 
 
 def test_shared_mcp_servers_reject_collision_with_robot_config(tmp_path: Path) -> None:
-    cli = _cli_module()
-
     run_config = RunConfig(
         recipe_tag="run",
         output_dir=tmp_path,
@@ -1618,7 +1626,7 @@ def test_shared_mcp_servers_reject_collision_with_robot_config(tmp_path: Path) -
     shared = (McpServerSpec(name="web", url="https://shared.example/mcp"),)
 
     with pytest.raises(ValueError, match="duplicate MCP server name 'web'"):
-        cli._with_shared_mcp_servers(run_config, shared)
+        with_shared_mcp_servers(run_config, shared)
 
 
 def test_cli_loads_mcp_config_and_merges_with_robot_servers(
@@ -1664,6 +1672,7 @@ def test_cli_loads_mcp_config_and_merges_with_robot_servers(
             add_cli_args=add_cli_args,
             parse_config=parse_config,
             init_runtime=lambda *args: ([], {}),
+            open_runtime=None,
             prepare_memory=None,
             prepare_prompt_vars=None,
             prompts=SimpleNamespace(render=lambda *args, **kwargs: "prompt"),
@@ -1873,6 +1882,7 @@ def test_main_forwards_resolved_policy_to_build_planner(
             prepare_prompt_vars=None,
             prepare_memory=None,
             init_runtime=lambda *a, **kw: ([], {}),
+            open_runtime=None,
             finalize_run=None,
         ),
     )
@@ -1973,6 +1983,7 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
             prepare_prompt_vars=None,
             prepare_memory=None,
             init_runtime=lambda *a, **kw: ([], {}),
+            open_runtime=None,
             finalize_run=None,
         ),
     )

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import logging
 import subprocess
 import sys
 import threading
@@ -33,6 +34,7 @@ from rpent.planner.utils.http_mcp_server import build_mcp_server
 from rpent.tools import (
     BaseToolProvider,
     CameraMetadata,
+    Tool,
     Toolkit,
     ToolResult,
     ToolSpec,
@@ -1532,7 +1534,7 @@ def test_close_providers_handles_single_and_double_keyboard_interrupt() -> None:
             super().__init__(name)
             self._exc = exc
 
-        def tools(self):
+        def tools(self) -> tuple[Tool, ...]:
             return ()
 
         def close(self) -> None:
@@ -1550,7 +1552,9 @@ def test_close_providers_handles_single_and_double_keyboard_interrupt() -> None:
         tk1.close()
     assert exc_info.value is ki1
     assert closed == ["p3", "p2", "p1"]
-    assert tk1._providers_closed is True
+    assert tk1.providers == ()
+    tk1.close()
+    assert closed == ["p3", "p2", "p1"]
 
     closed.clear()
     tk2 = Toolkit(memory=None, include_common_tools=False)
@@ -1565,12 +1569,11 @@ def test_close_providers_handles_single_and_double_keyboard_interrupt() -> None:
     assert exc_info2.value is ki_a
     # p3 and p2 both interrupted -> break before closing p1.
     assert closed == ["p3", "p2"]
-    assert tk2._providers_closed is False
-    assert [p.name for p in tk2._providers] == ["p1"]
+    assert [p.name for p in tk2.providers] == ["p1"]
     # Subsequent close finishes draining p1.
     tk2.close()
     assert closed == ["p3", "p2", "p1"]
-    assert tk2._providers_closed is True
+    assert tk2.providers == ()
 
 
 def test_register_mcp_closes_internal_provider_when_mount_raises(monkeypatch) -> None:
@@ -1624,7 +1627,7 @@ def test_close_providers_same_thread_reentrant_close_no_deadlock() -> None:
     closed: list[str] = []
 
     class _SimpleProvider(BaseToolProvider):
-        def tools(self):
+        def tools(self) -> tuple[Tool, ...]:
             return ()
 
         def close(self) -> None:
@@ -1633,7 +1636,7 @@ def test_close_providers_same_thread_reentrant_close_no_deadlock() -> None:
     tk = Toolkit(memory=None, include_common_tools=False)
 
     class _ReentrantProvider(BaseToolProvider):
-        def tools(self):
+        def tools(self) -> tuple[Tool, ...]:
             return ()
 
         def close(self) -> None:
@@ -1658,4 +1661,120 @@ def test_close_providers_same_thread_reentrant_close_no_deadlock() -> None:
     assert not thread.is_alive(), "re-entrant tk.close() deadlocked"
     assert errors == []
     assert closed == ["p3", "p2", "p1"]
-    assert tk._providers_closed is True
+    assert tk.providers == ()
+
+
+def test_toolkit_context_manager_and_assemble_lifecycle() -> None:
+    """``__enter__``/``__exit__`` closes providers; ``assemble`` keeps open on success and rolls back on failure."""
+    closed: list[str] = []
+
+    class _TrackingProvider(BaseToolProvider):
+        def tools(self) -> tuple[Tool, ...]:
+            return ()
+
+        def close(self) -> None:
+            closed.append(self.name)
+
+    with Toolkit(memory=None, include_common_tools=False) as tk:
+        tk.mount(_TrackingProvider("cm"))
+        assert closed == []
+    assert closed == ["cm"]
+
+    # assemble() leaves toolkit open on normal exit, closes it on exception.
+    closed.clear()
+    with Toolkit.assemble(memory=None, include_common_tools=False) as assembled:
+        assembled.mount(_TrackingProvider("kept"))
+    assert closed == []
+    assembled.close()
+    assert closed == ["kept"]
+
+    closed.clear()
+    with pytest.raises(ValueError, match="init body failed"):
+        with Toolkit.assemble(memory=None, include_common_tools=False) as failing:
+            failing.mount(_TrackingProvider("rolled_back"))
+            raise ValueError("init body failed")
+    assert closed == ["rolled_back"]
+
+
+def test_toolkit_mount_close_on_error_contract() -> None:
+    """mount() keeps caller-owned providers open on failure unless close_on_error=True."""
+    closed: list[str] = []
+
+    class _Provider(BaseToolProvider):
+        def tools(self) -> tuple[Tool, ...]:
+            return ()
+
+        def close(self) -> None:
+            closed.append(self.name)
+
+    tk = Toolkit(memory=None, include_common_tools=False)
+    tk.freeze()
+    try:
+        # Default close_on_error=False must NOT close caller-supplied provider.
+        with pytest.raises(RuntimeError, match="frozen"):
+            tk.mount(_Provider("caller_owned"))
+        assert closed == []
+
+        with pytest.raises(RuntimeError, match="frozen"):
+            tk.mount(_Provider("owned_by_mount"), close_on_error=True)
+        assert closed == ["owned_by_mount"]
+    finally:
+        tk.close()
+
+
+def test_toolkit_on_close_runs_with_providers_and_preserves_first_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """_on_close runs after providers; the first provider error wins and later hook errors are logged."""
+    events: list[str] = []
+
+    class _Provider(BaseToolProvider):
+        def __init__(self, name: str, exc: BaseException | None = None) -> None:
+            super().__init__(name)
+            self._exc = exc
+
+        def tools(self) -> tuple[Tool, ...]:
+            return ()
+
+        def close(self) -> None:
+            events.append(f"provider:{self.name}")
+            if self._exc is not None:
+                raise self._exc
+
+    class _HookToolkit(Toolkit):
+        def __init__(self, exc: BaseException | None = None) -> None:
+            super().__init__(memory=None, include_common_tools=False)
+            self._hook_exc = exc
+
+        def _on_close(self) -> None:
+            events.append("on_close")
+            self.close()  # re-entrant call must be a no-op
+            if self._hook_exc is not None:
+                raise self._hook_exc
+
+    tk_ok = _HookToolkit()
+    tk_ok.mount(_Provider("p1"))
+    tk_ok.close()
+    tk_ok.close()
+    assert events == ["provider:p1", "on_close"]
+
+    events.clear()
+    hook_err = RuntimeError("hook boom")
+    tk_hook_err = _HookToolkit(exc=hook_err)
+    tk_hook_err.mount(_Provider("p2"))
+    with pytest.raises(RuntimeError, match="hook boom"):
+        tk_hook_err.close()
+    assert events == ["provider:p2", "on_close"]
+
+    events.clear()
+    provider_ki = KeyboardInterrupt("provider stop")
+    tk_both = _HookToolkit(exc=RuntimeError("secondary hook error"))
+    tk_both.mount(_Provider("p3", exc=provider_ki))
+    with caplog.at_level("WARNING"):
+        with pytest.raises(KeyboardInterrupt) as exc_info:
+            tk_both.close()
+    assert exc_info.value is provider_ki
+    assert events == ["provider:p3", "on_close"]
+    warning_records = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warning_records) == 2
+    assert "_on_close" in warning_records[-1].getMessage()

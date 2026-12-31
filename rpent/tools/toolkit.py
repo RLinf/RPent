@@ -32,7 +32,10 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from itertools import groupby
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from types import TracebackType
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, TypeVar
+
+from typing_extensions import Unpack
 
 from rpent.dashboard.events import (
     DashboardEventSink,
@@ -72,6 +75,8 @@ from rpent.utils.templates import substitute
 
 logger = get_logger("toolkit")
 
+_ToolkitT = TypeVar("_ToolkitT", bound="Toolkit")
+
 _image_delivery_override_var: ContextVar[ImageDeliveryPolicy | None] = ContextVar(
     "rpent_image_delivery_override", default=None
 )
@@ -101,6 +106,16 @@ def _validate_name_filter(names: Collection[str], *, param: str) -> frozenset[st
             raise ValueError(f"{param} entries must be non-empty strings, got {item!r}")
         result.add(item)
     return frozenset(result)
+
+
+class _ToolkitInitKwargs(TypedDict, total=False):
+    dashboard_events: DashboardEventSink | None
+    state: EnvState | None
+    memory: MemoryManager | None
+    action_model_available: bool
+    include_common_tools: bool
+    image_delivery: ImageDeliveryPolicy
+    hooks: EpisodeHooks | None
 
 
 class Toolkit:
@@ -135,6 +150,9 @@ class Toolkit:
         self._closing_providers = False
         self._closing_providers_thread_id: int | None = None
         self._providers_closed = False
+        self._running_on_close = False
+        self._running_on_close_thread_id: int | None = None
+        self._on_close_done = False
         self._dashboard_events: DashboardEventSink = (
             NullDashboardEventSink() if dashboard_events is None else dashboard_events
         )
@@ -208,6 +226,37 @@ class Toolkit:
                     f"Tool already registered: {name!r} (conflicts with {existing!r})"
                 )
 
+    @classmethod
+    @contextmanager
+    def assemble(
+        cls: type[_ToolkitT], **init_kwargs: Unpack[_ToolkitInitKwargs]
+    ) -> Iterator[_ToolkitT]:
+        """Construct a toolkit and close it if the caller's body raises."""
+        toolkit = cls(**init_kwargs)
+        try:
+            yield toolkit
+        except BaseException:
+            try:
+                toolkit.close()
+            except Exception:
+                logger.warning(
+                    "Toolkit close() failed while unwinding assemble()",
+                    exc_info=True,
+                )
+            raise
+
+    def __enter__(self: _ToolkitT) -> _ToolkitT:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> Literal[False]:
+        self.close()
+        return False
+
     def mount(
         self,
         provider: ToolProvider,
@@ -217,18 +266,37 @@ class Toolkit:
         include: Collection[str] | None = None,
         exclude: Collection[str] | None = None,
         replace: bool = False,
+        close_on_error: bool = False,
     ) -> tuple[str, ...]:
         """Atomically mount a :class:`ToolProvider` with optional prefix and filtering."""
-        provider_name = provider.name
-        if not isinstance(provider_name, str) or not provider_name.strip():
-            raise ValueError(
-                f"provider.name must be a non-empty string, got {provider_name!r}"
+        try:
+            return self._mount_impl(
+                provider,
+                prefix=prefix,
+                sep=sep,
+                include=include,
+                exclude=exclude,
+                replace=replace,
             )
-        if prefix is not None and (not isinstance(prefix, str) or not prefix.strip()):
-            raise ValueError(f"prefix must be a non-empty string, got {prefix!r}")
-        if not isinstance(sep, str):
-            raise TypeError(f"sep must be a string, got {type(sep).__name__}")
-        cleaned_prefix = prefix.strip() if prefix is not None else None
+        except BaseException:
+            if close_on_error:
+                try:
+                    provider.close()
+                except Exception:
+                    logger.warning(
+                        "Failed to close provider %s after mount error",
+                        type(provider).__name__,
+                        exc_info=True,
+                    )
+            raise
+
+    def _resolve_mount_selection(
+        self,
+        provider: ToolProvider,
+        *,
+        include: Collection[str] | None,
+        exclude: Collection[str] | None,
+    ) -> list[Tool]:
         if include is not None and exclude is not None:
             raise ValueError("Pass either include or exclude to mount(), not both")
         include_set = (
@@ -241,10 +309,6 @@ class Toolkit:
             if exclude is not None
             else None
         )
-
-        with self._scheduler.condition:
-            self._ensure_mutable_locked()
-
         # Run discovery outside the scheduler lock so remote I/O never stalls calls.
         declarations = tuple(provider.tools())
         available = {decl.name for decl in declarations}
@@ -252,21 +316,28 @@ class Toolkit:
             unknown = sorted(include_set - available)
             if unknown:
                 raise ValueError(
-                    f"Provider {provider_name!r} does not expose requested tool(s): "
+                    f"Provider {provider.name!r} does not expose requested tool(s): "
                     f"{unknown}; available: {sorted(available)}"
                 )
-            selected = [decl for decl in declarations if decl.name in include_set]
-        elif exclude_set is not None:
+            return [decl for decl in declarations if decl.name in include_set]
+        if exclude_set is not None:
             unknown = sorted(exclude_set - available)
             if unknown:
                 raise ValueError(
-                    f"Provider {provider_name!r} does not expose excluded tool(s): "
+                    f"Provider {provider.name!r} does not expose excluded tool(s): "
                     f"{unknown}; available: {sorted(available)}"
                 )
-            selected = [decl for decl in declarations if decl.name not in exclude_set]
-        else:
-            selected = list(declarations)
+            return [decl for decl in declarations if decl.name not in exclude_set]
+        return list(declarations)
 
+    def _prepare_mount_candidates(
+        self,
+        provider_name: str,
+        selected: Sequence[Tool],
+        *,
+        prefix: str | None,
+        sep: str,
+    ) -> list[tuple[Tool, str]]:
         candidates: list[tuple[Tool, str]] = []
         seen_fold: set[str] = set()
         for declaration in selected:
@@ -277,10 +348,8 @@ class Toolkit:
             if declaration.requires_action_model and not self._action_model_available:
                 continue
             original_name = declaration.name
-            if cleaned_prefix is not None:
-                declaration = declaration.wrap(
-                    name=f"{cleaned_prefix}{sep}{declaration.name}"
-                )
+            if prefix is not None:
+                declaration = declaration.wrap(name=f"{prefix}{sep}{declaration.name}")
             folded = declaration.name.casefold()
             if folded in seen_fold:
                 raise ValueError(
@@ -289,6 +358,38 @@ class Toolkit:
                 )
             seen_fold.add(folded)
             candidates.append((declaration, original_name))
+        return candidates
+
+    def _mount_impl(
+        self,
+        provider: ToolProvider,
+        *,
+        prefix: str | None,
+        sep: str,
+        include: Collection[str] | None,
+        exclude: Collection[str] | None,
+        replace: bool,
+    ) -> tuple[str, ...]:
+        provider_name = provider.name
+        if not isinstance(provider_name, str) or not provider_name.strip():
+            raise ValueError(
+                f"provider.name must be a non-empty string, got {provider_name!r}"
+            )
+        if prefix is not None and (not isinstance(prefix, str) or not prefix.strip()):
+            raise ValueError(f"prefix must be a non-empty string, got {prefix!r}")
+        if not isinstance(sep, str):
+            raise TypeError(f"sep must be a string, got {type(sep).__name__}")
+        cleaned_prefix = prefix.strip() if prefix is not None else None
+
+        with self._scheduler.condition:
+            self._ensure_mutable_locked()
+
+        selected = self._resolve_mount_selection(
+            provider, include=include, exclude=exclude
+        )
+        candidates = self._prepare_mount_candidates(
+            provider_name, selected, prefix=cleaned_prefix, sep=sep
+        )
 
         with self._scheduler.condition:
             self._ensure_mutable_locked()
@@ -1364,14 +1465,79 @@ class Toolkit:
         if first_base_exc is not None:
             raise first_base_exc
 
+    def _on_close(self) -> None:
+        """Subclass hook executed during :meth:`close` after providers drain."""
+
+    def _is_reentrant_close_locked(self) -> bool:
+        """True when ``close()`` is re-entered by the thread already draining providers or running ``_on_close``."""
+        tid = threading.get_ident()
+        return (
+            self._closing_providers and self._closing_providers_thread_id == tid
+        ) or (self._running_on_close and self._running_on_close_thread_id == tid)
+
+    def _run_on_close(self) -> None:
+        """Run the ``_on_close`` hook at most once, serialized across threads."""
+        with self._scheduler.condition:
+            if (
+                self._running_on_close
+                and self._running_on_close_thread_id == threading.get_ident()
+            ):
+                return
+            # Wait for any in-flight hook owned by another thread.
+            while self._running_on_close:
+                self._scheduler.condition.wait()
+            if self._on_close_done:
+                return
+            self._running_on_close = True
+            self._running_on_close_thread_id = threading.get_ident()
+        try:
+            self._on_close()
+        finally:
+            # Mark done even on failure: the hook is one-shot by contract.
+            with self._scheduler.condition:
+                self._running_on_close = False
+                self._on_close_done = True
+                self._running_on_close_thread_id = None
+                self._scheduler.condition.notify_all()
+
     def close(self) -> None:
-        """Idempotently drain active calls, honor subclass cancel hooks, and close providers."""
+        """Idempotently drain active calls, close providers, and run ``_on_close``."""
+        with self._scheduler.condition:
+            if self._is_reentrant_close_locked():
+                return
         calls = self._scheduler.cancel(close=True)
+        first_error: BaseException | None = None
+
+        def _record(step: str, exc: BaseException) -> None:
+            nonlocal first_error
+            if first_error is None:
+                first_error = exc
+            else:
+                logger.warning(
+                    "Toolkit %s failed after earlier close error",
+                    step,
+                    exc_info=True,
+                )
+
         try:
             self.cancel_active_and_wait()
+        except BaseException as exc:
+            _record("cancel_active_and_wait()", exc)
         finally:
-            self._scheduler.wait(calls)
-            self._close_providers()
+            try:
+                self._scheduler.wait(calls)
+            except BaseException as exc:
+                _record("wait()", exc)
+            try:
+                self._close_providers()
+            except BaseException as exc:
+                _record("_close_providers()", exc)
+            try:
+                self._run_on_close()
+            except BaseException as exc:
+                _record("_on_close()", exc)
+        if first_error is not None:
+            raise first_error
 
     def exploration_continuation(self, *, explicit: bool = False) -> str | None:
         """Return a rule-checked continuation at an idle planner boundary."""

@@ -442,6 +442,7 @@ def test_dashboard_selects_claimed_model_before_task_runtime(
         task_finalization_cancelled=False,
         session_state="task_starting",
         operator_verdict=None,
+        report_task_warning=lambda warning: None,
     )
     error = dashboard._run_dashboard_task(
         args=args,

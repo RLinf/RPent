@@ -17,6 +17,8 @@
 import argparse
 import json
 from pathlib import Path
+from types import TracebackType
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -309,6 +311,18 @@ def test_cli_two_sessions_operator_feedback_and_memory_pipeline(
 
         def close(self):
             pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            tb: TracebackType | None,
+        ) -> Literal[False]:
+            self.close()
+            return False
 
     class Planner:
         def __init__(self, *args, **kwargs):

@@ -19,11 +19,11 @@ from __future__ import annotations
 import importlib.util
 import math
 from argparse import Namespace
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from rpent.code_policy import POLICY_MODES as POLICY_MODES
 from rpent.planner.base import (
@@ -39,9 +39,6 @@ from rpent.planner.context.strategy import (
 from rpent.prompt.code_policy import code_policy_api_reference
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.tools import Toolkit
-
-if TYPE_CHECKING:
-    from rpent.utils.lifecycle import CleanupError
 
 DEFAULT_MAX_TURNS = 100
 DEFAULT_CODE_TIMEOUT_S = 120.0
@@ -326,7 +323,6 @@ def planner_policy(
     prompt_vars: dict[str, Any],
     *,
     policy: ResolvedPolicyConfig | None = None,
-    on_cleanup_error: Callable[[CleanupError], None] | None = None,
 ) -> Iterator[tuple[Toolkit, dict[str, Any]]]:
     """Lend a robot toolkit to a planner, wrapping it in Python mode if selected."""
     if getattr(args, "policy_mode", "tools") != "code":
@@ -343,20 +339,17 @@ def planner_policy(
 
         policy_cls = CodePolicyTools
 
-    from rpent.utils.lifecycle import LifecycleScope
     from rpent.utils.logging import scoped_output_dir
 
-    policy_scope = LifecycleScope("cli.planner_policy")
-    try:
-        with scoped_output_dir(output_dir), policy_scope:
-            policy_tools = policy_cls(
-                toolkit,
-                output_dir=output_dir,
-                timeout_s=timeout_s,
-                max_calls=max_calls,
-                include_images=not getattr(args, "no_images", False),
-            )
-            policy_scope.defer(policy_tools, name="policy_tools.close", critical=True)
+    with scoped_output_dir(output_dir):
+        policy_tools = policy_cls(
+            toolkit,
+            output_dir=output_dir,
+            timeout_s=timeout_s,
+            max_calls=max_calls,
+            include_images=not getattr(args, "no_images", False),
+        )
+        try:
             api_ref = code_policy_api_reference(
                 policy_tools.robot_tools(),
                 variables={"output_dir": str(output_dir)},
@@ -368,9 +361,5 @@ def planner_policy(
                     "code_policy_api": api_ref,
                 },
             )
-    finally:
-        if on_cleanup_error is not None:
-            for cleanup_err in policy_scope.errors:
-                on_cleanup_error(cleanup_err)
-    if on_cleanup_error is None and policy_scope.errors:
-        raise policy_scope.errors[0].error
+        finally:
+            policy_tools.close()

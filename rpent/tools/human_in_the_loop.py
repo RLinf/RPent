@@ -22,6 +22,8 @@ import sys
 import threading
 import uuid
 from collections.abc import Callable
+from types import TracebackType
+from typing import Literal
 
 from rpent.utils.logging import get_logger
 
@@ -146,6 +148,18 @@ class HumanInTheLoopInput:
                 self._pending = None
 
         self._notify_change()
+
+    def __enter__(self) -> HumanInTheLoopInput:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> Literal[False]:
+        self.close()
+        return False
 
     def __call__(self, prompt: str, check_cancelled: Callable[[], None]) -> str | None:
         return self.request(prompt, check_cancelled)

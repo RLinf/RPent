@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +27,9 @@ from rpent.dashboard.session import DashboardSessionController
 from rpent.dashboard.state import ClaimedTask
 from rpent.planner.base import PlannerResult
 from rpent.robots import PromptBundle, RunConfig
+from rpent.robots.runtime import RobotRuntime
+from rpent.tools.human_in_the_loop import HumanInTheLoopInput
+from rpent.tools.toolkit import Toolkit
 
 
 class ScriptedState:
@@ -142,7 +147,7 @@ def test_dashboard_session_maps_task_outcomes(
 
     controller = DashboardSessionController(
         state=state,  # type: ignore[arg-type]
-        start_shared=lambda: ([], shared),
+        start_shared=lambda: RobotRuntime.from_init_runtime([], shared),
         run_task=run_task,
     )
 
@@ -170,7 +175,7 @@ def test_dashboard_session_stops_shared_daemons_in_reverse_after_cleanup_error(
     state = ScriptedState()
     controller = DashboardSessionController(
         state=state,  # type: ignore[arg-type]
-        start_shared=lambda: (daemons, {}),
+        start_shared=lambda: RobotRuntime.from_init_runtime(daemons, {}),
         run_task=lambda claimed, shared: None,
     )
 
@@ -284,6 +289,19 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
             toolkit.cancel_active_and_wait()
             self.toolkit_lifecycle.append("unbound")
 
+        @contextmanager
+        def bind_session(
+            self,
+            toolkit: Toolkit,
+            *,
+            operator: HumanInTheLoopInput | None = None,
+        ) -> Iterator[HumanInTheLoopInput | None]:
+            self.bind_toolkit(toolkit)
+            try:
+                yield operator
+            finally:
+                self.unbind_toolkit(toolkit)
+
         def report_task_warning(self, warning: str) -> None:
             self.warnings.append(warning)
 
@@ -323,9 +341,11 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         prepare_memory=None,
         prepare_prompt_vars=None,
         supports_exploration=True,
+        supports_human_interactive_exploration=False,
         is_real_robot=False,
         parse_config=lambda args: run_config,
         init_runtime=lambda *args: ([], {}),
+        open_runtime=None,
         prompts=PromptBundle(
             system=lambda variables: (
                 f"System for session {variables['session_number']}"

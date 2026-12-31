@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any
+from collections.abc import Callable
 
 import pytest
 
@@ -36,11 +36,11 @@ class _RecordingRpcClient(RpcClient):
     def call(
         self,
         method: str,
-        args: tuple = (),
-        kwargs: dict | None = None,
+        args: tuple[object, ...] = (),
+        kwargs: dict[str, object] | None = None,
         *,
         timeout_s: float | None = None,
-    ) -> Any:
+    ) -> dict[str, object]:
         del args, kwargs, timeout_s
         # Delay slightly so unserialized concurrent close() would race here.
         time.sleep(0.02)
@@ -81,11 +81,11 @@ def test_env_client_close_transport_closes_local_client_without_env_close_rpc() 
         def call(
             self,
             method: str,
-            args: tuple = (),
-            kwargs: dict | None = None,
+            args: tuple[object, ...] = (),
+            kwargs: dict[str, object] | None = None,
             *,
             timeout_s: float | None = None,
-        ) -> Any:
+        ) -> dict[str, object]:
             del args, kwargs, timeout_s
             calls.append(method)
             if method == "env.get_env_meta":
@@ -108,27 +108,29 @@ def test_env_client_close_transport_closes_local_client_without_env_close_rpc() 
     assert calls == ["env.get_env_meta"]
 
 
-def test_env_client_close_transport_safe_without_close_method() -> None:
-    class _NoCloseTransport:
-        def call(
-            self,
-            method: str,
-            args: tuple = (),
-            kwargs: dict | None = None,
-            *,
-            timeout_s: float | None = None,
-        ) -> Any:
-            del args, kwargs, timeout_s
-            if method == "env.get_env_meta":
-                return {"env": "test"}
-            raise AssertionError(f"unexpected RPC method: {method}")
+class _CallbackHttpRpcClient(HttpRpcClient):
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        enable_sessions: bool,
+        httpx_client: object,
+        on_call: Callable[[str], dict[str, object]],
+    ) -> None:
+        super().__init__(base_url, enable_sessions=enable_sessions)
+        self._httpx_client = httpx_client
+        self._on_call = on_call
 
-    env_client = BaseEnvClient(
-        _NoCloseTransport(),
-        expected_meta={"env": "test"},
-        reset_on_connect=False,
-    )
-    env_client.close_transport()
+    def call(
+        self,
+        method: str,
+        args: tuple[object, ...] = (),
+        kwargs: dict[str, object] | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> dict[str, object]:
+        del args, kwargs, timeout_s
+        return self._on_call(method)
 
 
 def test_concurrent_http_rpc_client_close_waits_for_session_teardown() -> None:
@@ -144,18 +146,9 @@ def test_concurrent_http_rpc_client_close_waits_for_session_teardown() -> None:
             self.closed = True
             events.append("httpx.close")
 
-    client = HttpRpcClient("http://127.0.0.1:9999", enable_sessions=True)
     fake_httpx = _FakeHttpxClient()
-    client._httpx_client = fake_httpx
 
-    def _fake_call(
-        method: str,
-        args: tuple = (),
-        kwargs: dict | None = None,
-        *,
-        timeout_s: float | None = None,
-    ) -> Any:
-        del args, kwargs, timeout_s
+    def _fake_call(method: str) -> dict[str, object]:
         if fake_httpx.closed:
             raise RuntimeError("httpx client closed prematurely")
         events.append(method)
@@ -166,7 +159,12 @@ def test_concurrent_http_rpc_client_close_waits_for_session_teardown() -> None:
             assert not fake_httpx.closed
         return {"ok": True}
 
-    client.call = _fake_call  # type: ignore[method-assign]
+    client = _CallbackHttpRpcClient(
+        "http://127.0.0.1:9999",
+        enable_sessions=True,
+        httpx_client=fake_httpx,
+        on_call=_fake_call,
+    )
     errors: list[BaseException] = []
 
     def _closer() -> None:
@@ -207,24 +205,20 @@ def test_http_rpc_client_close_keyboard_interrupt_still_closes_httpx(
         def close(self) -> None:
             self.closed = True
 
-    client = HttpRpcClient("http://127.0.0.1:9999", enable_sessions=True)
     fake_httpx = _FakeHttpxClient()
-    client._httpx_client = fake_httpx
     ki = KeyboardInterrupt(f"interrupt during {interrupt_method}")
 
-    def _fake_call(
-        method: str,
-        args: tuple = (),
-        kwargs: dict | None = None,
-        *,
-        timeout_s: float | None = None,
-    ) -> Any:
-        del args, kwargs, timeout_s
+    def _fake_call(method: str) -> dict[str, object]:
         if method == interrupt_method:
             raise ki
         return {"ok": True}
 
-    client.call = _fake_call  # type: ignore[method-assign]
+    client = _CallbackHttpRpcClient(
+        "http://127.0.0.1:9999",
+        enable_sessions=True,
+        httpx_client=fake_httpx,
+        on_call=_fake_call,
+    )
 
     with pytest.raises(KeyboardInterrupt) as exc_info:
         client.close()
@@ -234,3 +228,54 @@ def test_http_rpc_client_close_keyboard_interrupt_still_closes_httpx(
     assert client._httpx_client is None
     assert client._transport_closed is True
     assert client._closed is True
+
+
+def test_concurrent_http_rpc_client_close_waits_for_httpx_close() -> None:
+    httpx_close_entered = threading.Event()
+    release_httpx_close = threading.Event()
+    events: list[str] = []
+
+    class _SlowHttpxClient:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            events.append("httpx.close.start")
+            httpx_close_entered.set()
+            assert release_httpx_close.wait(timeout=5.0)
+            self.closed = True
+            events.append("httpx.close.end")
+
+    fake_httpx = _SlowHttpxClient()
+    client = _CallbackHttpRpcClient(
+        "http://127.0.0.1:9999",
+        enable_sessions=False,
+        httpx_client=fake_httpx,
+        on_call=lambda _method: {"ok": True},
+    )
+    errors: list[BaseException] = []
+
+    def _closer(label: str) -> None:
+        try:
+            client.close()
+            events.append(f"{label}.done")
+        except BaseException as exc:  # pragma: no cover - surfaced by assert below
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_closer, args=("t1",))
+    t2 = threading.Thread(target=_closer, args=("t2",))
+    t1.start()
+    assert httpx_close_entered.wait(timeout=5.0)
+    t2.start()
+    time.sleep(0.05)
+    assert t2.is_alive()
+    assert not fake_httpx.closed
+    release_httpx_close.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert not t1.is_alive()
+    assert not t2.is_alive()
+    assert errors == []
+    assert fake_httpx.closed is True
+    assert events.index("httpx.close.end") < events.index("t2.done")

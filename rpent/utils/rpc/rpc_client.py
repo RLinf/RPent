@@ -26,6 +26,10 @@ import threading
 import uuid
 from typing import Any
 
+from rpent.utils.logging import get_logger
+
+logger = get_logger(__name__)
+
 
 class RpcError(RuntimeError):
     """Raised when a remote method call returns an error."""
@@ -82,11 +86,20 @@ class RpcClient:
                 try:
                     self.call("healthz", timeout_s=0.5)
                 except Exception:
+                    # Best-effort teardown: skip session.close on an unreachable server.
+                    logger.debug(
+                        "RPC healthz probe failed during close",
+                        exc_info=True,
+                    )
                     return
                 try:
                     self.call("session.close", timeout_s=1.0)
                 except Exception:
-                    pass
+                    # Best-effort teardown: server sweep handles unreachable sessions.
+                    logger.debug(
+                        "RPC session.close failed during close",
+                        exc_info=True,
+                    )
         finally:
             with self._close_cond:
                 self._closing = False

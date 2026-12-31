@@ -486,6 +486,7 @@ def test_dashboard_checks_each_task_before_starting_its_env(
         task_finalization_cancelled=False,
         session_state="task_starting",
         operator_verdict=None,
+        report_task_warning=lambda warning: None,
     )
     claimed = ClaimedTask(
         number=1,

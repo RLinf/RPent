@@ -29,13 +29,13 @@ from robots.metaworld.prompt_bundle import (
     system_prompt,
     user_prompt,
 )
-from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
+from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import write_json_atomic
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
-from rpent.robots.runtime import try_spawn_server, try_wait_server
+from rpent.robots.runtime import Owned, RobotRuntime, ServiceSpec, start_services
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.config import (
     add_cuda_device_arg,
@@ -44,8 +44,10 @@ from rpent.utils.config import (
     resolve_cuda_device,
 )
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
-from rpent.utils.lifecycle import LifecycleScope
-from rpent.utils.rpc import make_rpc_client
+from rpent.utils.logging import get_logger
+from rpent.utils.rpc import RpcClient, make_rpc_client, wait_for_ready
+
+logger = get_logger(__name__)
 
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool = False) -> None:
@@ -150,34 +152,22 @@ def _spawn(args, output_dir):
         try:
             daemon.stop()
         except Exception:
-            pass
+            logger.warning(
+                "Failed to stop MetaWorld env daemon after RPC client init error",
+                exc_info=True,
+            )
         raise
     return daemon, rpc
 
 
-def _connect_wam(endpoint: str, dashboard_events) -> Any:
-    """Bind the borrowed WAM worker; its owner keeps the service running."""
+def _open_runtime(
+    args: argparse.Namespace,
+    output_dir: Path,
+    dashboard_events: DashboardEventSink,
+    components: set[str] | None = None,
+) -> RobotRuntime:
+    """Bind the optional external WAM before starting or borrowing the environment."""
     from components.sim.metaworld.wam_client import MetaWorldWAMClient
-
-    _, probe = try_spawn_server(
-        {}, dashboard_events, "wam", lambda: (None, make_rpc_client(endpoint))
-    )
-    try:
-        return try_wait_server(
-            {},
-            dashboard_events,
-            "wam",
-            probe,
-            None,
-            30,
-            post_fn=lambda: MetaWorldWAMClient.connect(endpoint),
-        )
-    finally:
-        probe.close()
-
-
-def _init_runtime(args, output_dir, dashboard_events, components=None):
-    """Bind the external WAM before starting or borrowing the environment."""
     from robots.metaworld.env_client import MetaWorldEnvClient
 
     available = {"env", "wam"} if args.am_endpoint else {"env"}
@@ -187,58 +177,43 @@ def _init_runtime(args, output_dir, dashboard_events, components=None):
             f"expected MetaWorld runtime components in {sorted(available)}, "
             f"got {sorted(unknown)}"
         )
-    runtime_kwargs: dict[str, Any] = {}
-    daemons: dict[str, ProcessDaemon] = {}
-    with LifecycleScope("metaworld.init_runtime") as rollback:
-        if "wam" in selected:
-            wam_client = _connect_wam(args.am_endpoint, dashboard_events)
-            # Register event emission before close() so LIFO closes the client
-            # first and still emits "pending" even if close() fails.
-            rollback.register(
-                "wam.pending",
-                lambda: dashboard_events.emit(RuntimeStatusEvent("wam", "pending")),
+
+    specs: list[ServiceSpec] = []
+    if "wam" in selected:
+        specs.append(
+            ServiceSpec(
+                name="wam",
+                attach=lambda: {
+                    "wam_client": Owned(MetaWorldWAMClient.connect(args.am_endpoint))
+                },
             )
-            rollback.defer(wam_client, name="wam_client", critical=True)
-            runtime_kwargs["wam_client"] = wam_client
-        if "env" in selected:
-            expected = {
-                "task": args.task,
-                "seed": args.seed,
-                "max_episode_steps": args.max_episode_steps,
-                "camera": args.camera,
-            }
-            daemon, rpc = try_spawn_server(
-                daemons, dashboard_events, "env", lambda: _spawn(args, output_dir)
+        )
+    if "env" in selected:
+        expected = {
+            "task": args.task,
+            "seed": args.seed,
+            "max_episode_steps": args.max_episode_steps,
+            "camera": args.camera,
+        }
+
+        def _connect_env(
+            rpc: RpcClient, daemon: ProcessDaemon | None
+        ) -> dict[str, Any]:
+            wait_for_ready(rpc, daemon=daemon, timeout_s=120)
+            client = MetaWorldEnvClient(rpc, expected_meta=expected)
+            write_json_atomic(
+                output_dir / "environment.json", client.get_runtime_info()
             )
-            if daemon is not None:
+            return {"env_client": client}
 
-                def _stop_env_daemon() -> None:
-                    remaining = daemons.pop("env", None)
-                    if remaining is not None:
-                        remaining.stop()
-
-                rollback.register("env.daemon.stop", _stop_env_daemon, critical=True)
-            if callable(getattr(rpc, "close", None)):
-                rollback.defer(rpc, name="env.rpc.close", critical=True)
-
-            def connect() -> MetaWorldEnvClient:
-                client = MetaWorldEnvClient(rpc, expected_meta=expected)
-                write_json_atomic(
-                    output_dir / "environment.json", client.get_runtime_info()
-                )
-                return client
-
-            runtime_kwargs["env_client"] = try_wait_server(
-                daemons,
-                dashboard_events,
-                "env",
-                rpc,
-                daemon,
-                120,
-                post_fn=connect,
+        specs.append(
+            ServiceSpec(
+                name="env",
+                start=lambda: _spawn(args, output_dir),
+                connect=_connect_env,
             )
-        rollback.transfer_to(LifecycleScope("metaworld.init_runtime.handed_off"))
-    return list(daemons.values()), runtime_kwargs
+        )
+    return start_services(specs, dashboard_events=dashboard_events)
 
 
 def _finalize(context) -> Path:
@@ -299,7 +274,7 @@ def get_robot_spec() -> RobotSpec:
         ),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
-        init_runtime=_init_runtime,
+        open_runtime=_open_runtime,
         validate_args=_validate,
         prepare_memory=_prepare_memory,
         finalize_run=_finalize,

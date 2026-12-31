@@ -17,15 +17,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from rpent.dashboard.state import ClaimedTask, DashboardState
-from rpent.robots.runtime import register_runtime_teardown
-from rpent.utils.lifecycle import LifecycleScope
+from rpent.robots.runtime import RobotRuntime
 from rpent.utils.logging import get_logger
-
-if TYPE_CHECKING:
-    from rpent.utils.daemon import ProcessDaemon
 
 logger = get_logger("dashboard_session")
 
@@ -41,10 +37,7 @@ class DashboardSessionController:
         self,
         *,
         state: DashboardState,
-        start_shared: Callable[
-            [],
-            tuple[list[ProcessDaemon], dict[str, Any]],
-        ],
+        start_shared: Callable[[], RobotRuntime],
         run_task: Callable[
             [ClaimedTask, dict[str, Any]],
             BaseException | str | None,
@@ -56,27 +49,21 @@ class DashboardSessionController:
 
     def run(self) -> None:
         """Start shared services, then consume last-write-wins task commands."""
-        shared_scope = LifecycleScope("dashboard.shared", logger=logger)
         try:
-            with shared_scope:
-                try:
-                    shared_daemons, shared_runtime_kwargs = self._start_shared()
-                except Exception as exc:
-                    self._state.fail_session(exc)
-                    return
-                register_runtime_teardown(
-                    shared_scope,
-                    shared_daemons,
-                    shared_runtime_kwargs,
-                )
+            shared_runtime = self._start_shared()
+        except Exception as exc:
+            self._state.fail_session(exc)
+            return
 
+        try:
+            with shared_runtime:
                 self._state.shared_services_ready()
                 while True:
                     claimed = self._state.wait_for_task()
                     if claimed is None:
                         break
                     try:
-                        error = self._run_task(claimed, shared_runtime_kwargs)
+                        error = self._run_task(claimed, shared_runtime.resources)
                     except DashboardTaskCancelled:
                         self._state.complete_task(state="cancelled")
                         continue
@@ -92,13 +79,10 @@ class DashboardSessionController:
                         state = "cancelled"
                     else:
                         state = "succeeded"
-                    self._state.complete_task(
-                        state=state,
-                        error=error,
-                    )
+                    self._state.complete_task(state=state, error=error)
         finally:
-            if shared_scope.errors:
+            if shared_runtime.cleanup_errors:
                 logger.warning(
                     "shared runtime cleanup failed: %s",
-                    "; ".join(str(err.error) for err in shared_scope.errors),
+                    "; ".join(str(err.error) for err in shared_runtime.cleanup_errors),
                 )

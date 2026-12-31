@@ -42,12 +42,21 @@ functions implemented in ``robot_spec.py`` for ``main.py`` to call:
    * - ``parse_config``
      - Validate args and return ``RunConfig``; set at least ``recipe_tag``,
        ``output_dir``, and ``prompt_vars`` for prompt templating.
+   * - ``open_runtime``
+     - Preferred context-managed runtime entry point returning a
+       :class:`~rpent.robots.runtime.RobotRuntime`, composed from
+       :class:`~rpent.robots.runtime.ServiceSpec` entries and
+       :class:`~rpent.robots.runtime.Owned` resource wrappers via
+       :func:`~rpent.robots.runtime.start_services`.
    * - ``init_runtime``
-     - Start or attach to all runtime components, or to the component names in
-       the optional selection, and build ``runtime_kwargs`` for them. The
-       normal CLI passes ``None``; the Dashboard passes explicit shared and
-       unique subsets derived from its spec. A ``DashboardEventSink``
-       reports status.
+     - Compatibility hook returning ``(daemons, runtime_kwargs)`` for robots
+       that do not define ``open_runtime``. Hosts call
+       :func:`~rpent.robots.runtime.open_robot_runtime`, which prefers
+       ``open_runtime`` and otherwise wraps ``init_runtime`` via
+       ``RobotRuntime.from_init_runtime``. Both hooks accept an optional
+       component selection (the normal CLI passes ``None``; the Dashboard
+       passes explicit shared and unique subsets derived from its spec) and
+       report status to ``DashboardEventSink``.
    * - ``open_episode``
      - Optional programmatic episode entry point yielding a standard
        ``Toolkit``, typically wired lazily via ``episode_provider(__package__)``
@@ -201,9 +210,16 @@ skips registering ``finish`` and memory file tools. Composed robots mount
 their providers explicitly (for example ``ObservationToolProvider``,
 ``MotionToolProvider``, ``PerceptionToolProvider``, and any robot-specific
 action-model provider, as in ``robots/metaworld/adapter.py``) and call
-``capture_initial_state()`` to record step 0. Providers borrow injected RPC
-clients; runtime entrypoints close ``init_runtime`` clients via
-``close_runtime_clients`` before stopping owned daemons.
+``capture_initial_state()`` to record step 0. Use
+``with Toolkit.assemble(...) as toolkit:`` and
+``toolkit.mount(provider, close_on_error=True)`` so partial assembly failures
+close mounted providers and the failing provider automatically; callers may
+also manage a finished toolkit with ``with toolkit:``. Providers borrow
+injected RPC clients; runtime entrypoints using ``open_runtime`` tear down
+:class:`~rpent.robots.runtime.Owned` handles, RPC transports, and daemons in
+LIFO order on ``RobotRuntime.close()``, while the ``init_runtime`` fallback
+closes clients via ``close_runtime_clients`` through
+``RobotRuntime.from_init_runtime`` before stopping owned daemons.
 
 Scheduling and observation capture follow three orthogonal fields on
 ``ToolSpec``: ``readonly`` (whether the tool leaves external state unchanged),

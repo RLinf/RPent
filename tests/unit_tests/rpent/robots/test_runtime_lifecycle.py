@@ -12,33 +12,44 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for runtime teardown, MetaWorld lifecycle scopes, and toolkit close hardening."""
+"""Unit tests for declarative RobotRuntime, ServiceSpec, Owned, and MetaWorld lifecycle."""
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal, NoReturn
 from unittest.mock import Mock
 
 import pytest
 
-from robots.libero.toolkit import LiberoToolkit
+from components.models.molmo.client import MolmoClient
 from robots.metaworld import adapter as mw_adapter
 from robots.metaworld import robot_spec as mw_spec
-from robots.robocasa.toolkit import RoboCasaToolkit
-from robots.robodojo.toolkit import RoboDojoToolkit
-from robots.robotwin.toolkit import RoboTwinToolkit
-from robots.yam.toolkit import YamToolkit
 from rpent.components.env.client import BaseEnvClient
-from rpent.dashboard.events import NullDashboardEventSink
+from rpent.dashboard.events import (
+    DashboardEvent,
+    DashboardEventSink,
+    NullDashboardEventSink,
+    RuntimeStatusEvent,
+)
+from rpent.robots.prompt_bundle import PromptBundle
+from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
+    Owned,
+    RobotRuntime,
+    ServiceSpec,
     close_runtime_clients,
-    register_runtime_teardown,
+    open_robot_runtime,
+    start_services,
     try_spawn_server,
     try_wait_server,
 )
+from rpent.tools.base import Tool
 from rpent.tools.toolkit import Toolkit
-from rpent.utils.lifecycle import LifecycleScope
+from rpent.utils.daemon import ProcessDaemon
 
 
 class _Events:
@@ -47,14 +58,13 @@ class _Events:
     def __init__(self) -> None:
         self.events: list[tuple[str, str]] = []
 
-    def emit(self, event) -> None:
-        self.events.append((event.component, event.status))
+    def emit(self, event: DashboardEvent) -> None:
+        if isinstance(event, RuntimeStatusEvent):
+            self.events.append((event.component, event.status))
 
 
 class _FakeEnvClient(BaseEnvClient):
-    """Subclass of BaseEnvClient that tracks close_transport vs close."""
-
-    def __init__(self, log: list[str], name: str) -> None:
+    def __init__(self, log: list[str], name: str = "env") -> None:
         self._log = log
         self._name = name
         self._client = SimpleNamespace(
@@ -66,13 +76,16 @@ class _FakeEnvClient(BaseEnvClient):
         raise AssertionError("BaseEnvClient.close() must never be called by teardown")
 
 
-class _FakeClient:
-    def __init__(self, log: list[str], name: str) -> None:
+class _FakeClosable:
+    def __init__(self, log: list[str], name: str, *, fail: bool = False) -> None:
         self._log = log
-        self._name = name
+        self.name = name
+        self._fail = fail
 
     def close(self) -> None:
-        self._log.append(f"{self._name}.close")
+        self._log.append(f"{self.name}.close")
+        if self._fail:
+            raise RuntimeError(f"{self.name} close boom")
 
 
 class _FakeDaemon:
@@ -84,67 +97,368 @@ class _FakeDaemon:
         self._log.append(f"{self.name}.stop")
 
 
-def test_register_runtime_teardown_lifo_and_dedupe():
+class _RecordingProvider:
+    def __init__(self, name: str, closed: list[str]) -> None:
+        self.name = name
+        self._closed = closed
+
+    def tools(self) -> tuple[Tool, ...]:
+        return ()
+
+    def capture(self, **kwargs: object) -> None:
+        del kwargs
+
+    def solved(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        self._closed.append(self.name)
+
+
+class _FailingToolsProvider(_RecordingProvider):
+    def tools(self) -> tuple[Tool, ...]:
+        raise KeyboardInterrupt("mount failed")
+
+
+def _raise(exc: BaseException) -> Callable[[], NoReturn]:
+    def _call() -> NoReturn:
+        raise exc
+
+    return _call
+
+
+def _metaworld_args(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    mw_spec.get_robot_spec().add_cli_args(parser, False)
+    return parser.parse_args(list(argv))
+
+
+def _dummy_prompts() -> PromptBundle:
+    return PromptBundle(system=lambda **_: "sys", user=lambda **_: "usr")
+
+
+def _dummy_spec(
+    *,
+    init_runtime: (
+        Callable[
+            [argparse.Namespace, Path, DashboardEventSink, set[str] | None],
+            tuple[list[ProcessDaemon], dict[str, object]],
+        ]
+        | None
+    ) = None,
+    open_runtime: (
+        Callable[
+            [argparse.Namespace, Path, DashboardEventSink, set[str] | None],
+            RobotRuntime,
+        ]
+        | None
+    ) = None,
+) -> RobotSpec:
+    return RobotSpec(
+        name="dummy",
+        prompts=_dummy_prompts(),
+        add_cli_args=lambda parser, use_dashboard=False: None,
+        parse_config=lambda args: RunConfig(
+            recipe_tag="r",
+            output_dir=Path("."),
+            prompt_vars={},
+            task_desc={},
+        ),
+        init_runtime=init_runtime,
+        open_runtime=open_runtime,
+    )
+
+
+def _patch_metaworld(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    wam_client: Mock,
+    daemon: Mock,
+    rpc: Mock,
+    env_client: Mock | None = None,
+    wait_side_effect: BaseException | None = None,
+) -> None:
+    import components.sim.metaworld.wam_client as wam_mod
+    import robots.metaworld.env_client as env_mod
+
+    monkeypatch.setattr(
+        wam_mod.MetaWorldWAMClient, "connect", Mock(return_value=wam_client)
+    )
+    monkeypatch.setattr(mw_spec, "_spawn", Mock(return_value=(daemon, rpc)))
+    monkeypatch.setattr(
+        mw_spec,
+        "wait_for_ready",
+        Mock(side_effect=wait_side_effect) if wait_side_effect is not None else Mock(),
+    )
+    if env_client is not None:
+        monkeypatch.setattr(
+            env_mod, "MetaWorldEnvClient", Mock(return_value=env_client)
+        )
+
+
+def test_service_spec_and_robot_spec_validation() -> None:
+    with pytest.raises(ValueError, match="non-empty"):
+        ServiceSpec(name="", attach=dict)
+    with pytest.raises(ValueError, match="either attach alone or both"):
+        ServiceSpec(name="s")
+    with pytest.raises(ValueError, match="either attach alone or both"):
+        ServiceSpec(name="s", start=lambda: (None, Mock()))
+    with pytest.raises(ValueError, match="either attach alone or both"):
+        ServiceSpec(
+            name="s",
+            attach=dict,
+            start=lambda: (None, Mock()),
+            connect=lambda _rpc, _daemon: {},
+        )
+    with pytest.raises(ValueError, match="open_runtime or init_runtime"):
+        _dummy_spec()
+
+
+def test_start_services_lifo_teardown_and_idempotent_close() -> None:
+    log: list[str] = []
+    events = _Events()
+    env_daemon = _FakeDaemon(log, "env_daemon")
+    env_rpc = _FakeClosable(log, "env_rpc")
+    env_client = _FakeEnvClient(log, "env_client")
+    molmo_rpc = _FakeClosable(log, "molmo_rpc")
+    molmo_wrapper = SimpleNamespace(molmo=MolmoClient(molmo_rpc))
+
+    specs = [
+        ServiceSpec(
+            name="env",
+            start=lambda: (env_daemon, env_rpc),
+            connect=lambda rpc, daemon: {
+                "env_client": env_client,
+                "geometry_grounder": Owned(
+                    molmo_wrapper, close=lambda w: w.molmo.close()
+                ),
+            },
+        )
+    ]
+
+    with start_services(specs, dashboard_events=events) as runtime:
+        assert runtime.resources == {
+            "env_client": env_client,
+            "geometry_grounder": molmo_wrapper,
+        }
+        assert runtime.daemons == (env_daemon,)
+        assert events.events == [("env", "starting"), ("env", "ready")]
+
+    # Owned wrapper closes first -> RPC closes -> daemon stops -> pending emitted.
+    # Borrowed BaseEnvClient is never sent close() or close_transport().
+    assert log == ["molmo_rpc.close", "env_rpc.close", "env_daemon.stop"]
+    assert events.events[-1] == ("env", "pending")
+    assert runtime.close() == []
+    assert log == ["molmo_rpc.close", "env_rpc.close", "env_daemon.stop"]
+
+
+def test_start_services_parallel_spawn_wait_order_and_rollback() -> None:
+    log: list[str] = []
+    events = _Events()
+    d_env = _FakeDaemon(log, "d_env")
+    d_vla = _FakeDaemon(log, "d_vla")
+    rpc_env = _FakeClosable(log, "rpc_env")
+    rpc_vla = _FakeClosable(log, "rpc_vla")
+    owned_vla = _FakeClosable(log, "owned_vla")
+
+    def _start(
+        name: str, daemon: _FakeDaemon, rpc: _FakeClosable
+    ) -> Callable[[], tuple[_FakeDaemon, _FakeClosable]]:
+        def _fn() -> tuple[_FakeDaemon, _FakeClosable]:
+            log.append(f"start.{name}")
+            return daemon, rpc
+
+        return _fn
+
+    def _connect_vla(_rpc: object, _daemon: object) -> dict[str, Owned[_FakeClosable]]:
+        log.append("connect.vla")
+        return {"vla_client": Owned(owned_vla)}
+
+    def _connect_env(_rpc: object, _daemon: object) -> NoReturn:
+        log.append("connect.env")
+        raise KeyboardInterrupt("env connect aborted")
+
+    specs = [
+        ServiceSpec(
+            name="env", start=_start("env", d_env, rpc_env), connect=_connect_env
+        ),
+        ServiceSpec(
+            name="vla", start=_start("vla", d_vla, rpc_vla), connect=_connect_vla
+        ),
+    ]
+
+    with pytest.raises(KeyboardInterrupt, match="env connect aborted"):
+        start_services(specs, dashboard_events=events, wait_order=["vla", "env"])
+
+    # Both daemons spawned in wait_order before waiting, then waited in wait_order.
+    assert log[:4] == ["start.vla", "start.env", "connect.vla", "connect.env"]
+    # Failing service keeps "failed"; previously ready vla closes and resets to "pending".
+    assert events.events == [
+        ("vla", "starting"),
+        ("env", "starting"),
+        ("vla", "ready"),
+        ("env", "failed"),
+        ("vla", "pending"),
+    ]
+    assert "owned_vla.close" in log
+    assert "rpc_vla.close" in log and "d_vla.stop" in log
+    assert "rpc_env.close" in log and "d_env.stop" in log
+    assert (
+        log.index("owned_vla.close")
+        < log.index("rpc_vla.close")
+        < log.index("d_vla.stop")
+    )
+    assert log.index("rpc_env.close") < log.index("d_env.stop")
+
+
+def test_start_services_phase1_failure_resets_starting_service_to_pending() -> None:
+    log: list[str] = []
+    events = _Events()
+    d_first = _FakeDaemon(log, "d_first")
+    rpc_first = _FakeClosable(log, "rpc_first")
+
+    specs = [
+        ServiceSpec(
+            name="first",
+            start=lambda: (d_first, rpc_first),
+            connect=lambda _rpc, _daemon: {},
+        ),
+        ServiceSpec(
+            name="second",
+            start=_raise(RuntimeError("second spawn boom")),
+            connect=lambda _rpc, _daemon: {},
+        ),
+    ]
+
+    with pytest.raises(RuntimeError, match="second spawn boom"):
+        start_services(specs, dashboard_events=events)
+
+    assert log == ["rpc_first.close", "d_first.stop"]
+    assert events.events == [
+        ("first", "starting"),
+        ("second", "starting"),
+        ("second", "failed"),
+        ("first", "pending"),
+    ]
+
+
+def test_start_services_closes_stack_if_emit_failed_raises() -> None:
+    log: list[str] = []
+    d_first = _FakeDaemon(log, "d_first")
+    rpc_first = _FakeClosable(log, "rpc_first")
+    emitted: list[tuple[str, str]] = []
+
+    class _ExplodingFailedSink:
+        enabled = False
+
+        def emit(self, event: DashboardEvent) -> None:
+            if isinstance(event, RuntimeStatusEvent):
+                emitted.append((event.component, event.status))
+                if event.status == "failed":
+                    raise RuntimeError("emit failed boom")
+
+    specs = [
+        ServiceSpec(
+            name="first",
+            start=lambda: (d_first, rpc_first),
+            connect=lambda _rpc, _daemon: {},
+        ),
+        ServiceSpec(
+            name="second",
+            start=_raise(RuntimeError("second boom")),
+            connect=lambda _rpc, _daemon: {},
+        ),
+    ]
+
+    with pytest.raises(RuntimeError, match="emit failed boom"):
+        start_services(specs, dashboard_events=_ExplodingFailedSink())
+
+    assert log == ["rpc_first.close", "d_first.stop"]
+    assert emitted == [
+        ("first", "starting"),
+        ("second", "starting"),
+        ("second", "failed"),
+        ("first", "pending"),
+    ]
+
+
+def test_start_services_rejects_duplicates_and_unknown_wait_order() -> None:
+    s = ServiceSpec(name="env", attach=dict)
+    with pytest.raises(ValueError, match="duplicate"):
+        start_services([s, s], dashboard_events=_Events())
+    with pytest.raises(ValueError, match="unknown"):
+        start_services([s], dashboard_events=_Events(), wait_order=["missing"])
+
+
+def test_start_services_empty_returns_empty_runtime() -> None:
+    runtime = start_services([], dashboard_events=_Events())
+    assert runtime.resources == {}
+    assert runtime.daemons == ()
+    assert runtime.close() == []
+
+
+def test_robot_runtime_from_init_runtime_and_open_robot_runtime_bridge(
+    tmp_path: Path,
+) -> None:
     log: list[str] = []
     d1 = _FakeDaemon(log, "d1")
     d2 = _FakeDaemon(log, "d2")
     env = _FakeEnvClient(log, "env")
-    wam = _FakeClient(log, "wam")
+    wam = _FakeClosable(log, "wam", fail=True)
 
-    scope = LifecycleScope("runtime")
-    register_runtime_teardown(
-        scope,
-        [d1, d2, d1],
-        {
-            "env_client": env,
-            "env_alias": env,
-            "wam_client": wam,
-            "wam_alias": wam,
-            "ignored": None,
-            "non_closable": object(),
-        },
+    compat_spec = _dummy_spec(
+        init_runtime=lambda a, o, e, c: (
+            [d1, d2, d1],
+            {"env_client": env, "env_alias": env, "wam_client": wam, "none": None},
+        )
     )
+    runtime = open_robot_runtime(compat_spec, argparse.Namespace(), tmp_path, _Events())
+    assert runtime.daemons == (d1, d2)
+    errors = runtime.close()
+    assert len(errors) == 1
+    assert "wam_client" in str(errors[0].error)
+    assert log == ["wam.close", "env.close_transport", "d2.stop", "d1.stop"]
 
-    assert scope.close() == []
-    assert log == [
-        "wam.close",
-        "env.close_transport",
-        "d2.stop",
-        "d1.stop",
-    ]
+    # Prefer open_runtime over init_runtime when both are set.
+    opened = RobotRuntime.empty()
+    init_runtime_called = Mock(
+        side_effect=AssertionError("should not call init_runtime")
+    )
+    modern_spec = _dummy_spec(
+        init_runtime=init_runtime_called,
+        open_runtime=lambda a, o, e, c: opened,
+    )
+    assert (
+        open_robot_runtime(modern_spec, argparse.Namespace(), tmp_path, _Events())
+        is opened
+    )
+    init_runtime_called.assert_not_called()
 
 
-def test_close_runtime_clients_uses_close_transport_and_dedupes():
+def test_close_runtime_clients_uses_close_transport_and_dedupes() -> None:
     log: list[str] = []
     env = _FakeEnvClient(log, "env")
-    wam = _FakeClient(log, "wam")
-
-    errors = close_runtime_clients(
-        {
-            "env_client": env,
-            "env_alias": env,
-            "wam_client": wam,
-            "wam_alias": wam,
-            "none_val": None,
-        }
+    wam = _FakeClosable(log, "wam")
+    assert (
+        close_runtime_clients(
+            {"env_client": env, "env_alias": env, "wam_client": wam, "none_val": None}
+        )
+        == []
     )
-
-    assert errors == []
     assert log == ["wam.close", "env.close_transport"]
 
 
-def test_try_spawn_server_keyboard_interrupt_cleans_up_and_reraises():
+def test_try_spawn_server_stops_daemon_on_base_exception() -> None:
     events = _Events()
     log: list[str] = []
-    prev_daemon = _FakeDaemon(log, "prev")
-    daemons = {"prev": prev_daemon}
-
-    def spawn_interrupt():
-        raise KeyboardInterrupt("stop now")
-
+    daemons = {"prev": _FakeDaemon(log, "prev")}
     with pytest.raises(KeyboardInterrupt, match="stop now"):
-        try_spawn_server(daemons, events, "env", spawn_interrupt)
-
+        try_spawn_server(
+            daemons,
+            events,
+            "env",
+            _raise(KeyboardInterrupt("stop now")),
+        )
     assert log == ["prev.stop"]
     assert events.events == [
         ("env", "starting"),
@@ -153,393 +467,171 @@ def test_try_spawn_server_keyboard_interrupt_cleans_up_and_reraises():
     ]
 
 
-def test_try_wait_server_keyboard_interrupt_cleans_up_and_reraises(monkeypatch):
+def test_try_wait_server_wraps_wait_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     events = _Events()
     log: list[str] = []
     daemon = _FakeDaemon(log, "env")
-    rpc = _FakeClient(log, "rpc")
     daemons = {"env": daemon}
-
-    monkeypatch.setattr(
-        "rpent.robots.runtime.wait_for_ready",
-        Mock(side_effect=KeyboardInterrupt("ctrl-c")),
-    )
-
-    with pytest.raises(KeyboardInterrupt, match="ctrl-c"):
-        try_wait_server(daemons, events, "env", rpc, daemon, 5.0)
-
-    assert log == ["env.stop"]
-    assert daemons == {}
-    assert events.events == [
-        ("env", "pending"),
-        ("env", "failed"),
-    ]
-
-
-def test_try_wait_server_exception_wraps_runtime_error(monkeypatch):
-    events = _Events()
-    log: list[str] = []
-    daemon = _FakeDaemon(log, "env")
-    rpc = _FakeClient(log, "rpc")
-    daemons = {"env": daemon}
-
     monkeypatch.setattr(
         "rpent.robots.runtime.wait_for_ready",
         Mock(side_effect=TimeoutError("not ready")),
     )
-
     with pytest.raises(RuntimeError, match=r"\[env\] wait / client connect failed"):
-        try_wait_server(daemons, events, "env", rpc, daemon, 5.0)
-
+        try_wait_server(daemons, events, "env", _FakeClosable(log, "rpc"), daemon, 5.0)
     assert log == ["env.stop"]
-    assert daemons == {}
     assert events.events == [("env", "pending"), ("env", "failed")]
 
 
-def _metaworld_args(*argv: str) -> argparse.Namespace:
-    parser = argparse.ArgumentParser()
-    mw_spec._add_cli_args(parser)
-    return parser.parse_args(list(argv))
-
-
-def test_metaworld_spawn_stops_daemon_if_make_rpc_client_fails(monkeypatch, tmp_path):
+def test_metaworld_spawn_stops_daemon_if_make_rpc_client_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     daemon = Mock()
     monkeypatch.setattr(mw_spec, "ProcessDaemon", Mock(return_value=daemon))
     monkeypatch.setattr(mw_spec, "pick_free_port", Mock(return_value=12345))
     monkeypatch.setattr(
         mw_spec, "make_rpc_client", Mock(side_effect=KeyboardInterrupt("abort"))
     )
-
     with pytest.raises(KeyboardInterrupt, match="abort"):
-        mw_spec._spawn(_metaworld_args(), tmp_path)
-
+        open_robot_runtime(
+            mw_spec.get_robot_spec(), _metaworld_args(), tmp_path, _Events()
+        )
     daemon.start.assert_called_once()
     daemon.stop.assert_called_once()
 
 
-@pytest.mark.parametrize(
-    "exc_factory",
-    [lambda: KeyboardInterrupt("interrupt"), lambda: RuntimeError("wait boom")],
-)
-def test_metaworld_init_runtime_rollback_on_wait_failure(
-    monkeypatch, tmp_path, exc_factory
-):
+def test_metaworld_open_runtime_assembles_resources(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     events = _Events()
     wam_client = Mock()
     daemon = Mock()
     rpc = Mock()
-
-    monkeypatch.setattr(mw_spec, "_connect_wam", Mock(return_value=wam_client))
-    monkeypatch.setattr(mw_spec, "_spawn", Mock(return_value=(daemon, rpc)))
-    monkeypatch.setattr(
-        "rpent.robots.runtime.wait_for_ready",
-        Mock(side_effect=exc_factory()),
+    env_client = Mock()
+    env_client.get_runtime_info.return_value = {"task": "reach-v3"}
+    _patch_metaworld(
+        monkeypatch,
+        wam_client=wam_client,
+        daemon=daemon,
+        rpc=rpc,
+        env_client=env_client,
     )
 
     args = _metaworld_args("--am-endpoint", "http://127.0.0.1:9999")
-    exc = exc_factory()
-    expected_type = (
-        KeyboardInterrupt if isinstance(exc, KeyboardInterrupt) else RuntimeError
-    )
-
-    with pytest.raises(expected_type):
-        mw_spec._init_runtime(args, tmp_path, events)
-
-    rpc.close.assert_called()
+    with open_robot_runtime(
+        mw_spec.get_robot_spec(), args, tmp_path, events
+    ) as runtime:
+        assert runtime.resources == {
+            "wam_client": wam_client,
+            "env_client": env_client,
+        }
+        assert runtime.daemons == (daemon,)
+        assert (tmp_path / "environment.json").exists()
+    rpc.close.assert_called_once()
     daemon.stop.assert_called_once()
     wam_client.close.assert_called_once()
-    # env's final status must remain "failed", not overwritten by "pending"
-    assert events.events[-2:] == [("env", "failed"), ("wam", "pending")]
+    assert events.events == [
+        ("wam", "starting"),
+        ("wam", "ready"),
+        ("env", "starting"),
+        ("env", "ready"),
+        ("env", "pending"),
+        ("wam", "pending"),
+    ]
 
 
-def test_metaworld_init_runtime_rollback_between_spawn_and_wait_and_isolates_wam_close(
-    monkeypatch, tmp_path
-):
+def test_metaworld_open_runtime_rolls_back_on_wait_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     events = _Events()
     wam_client = Mock()
     wam_client.close.side_effect = RuntimeError("wam close failed")
     daemon = Mock()
     rpc = Mock()
-
-    monkeypatch.setattr(mw_spec, "_connect_wam", Mock(return_value=wam_client))
-    monkeypatch.setattr(mw_spec, "_spawn", Mock(return_value=(daemon, rpc)))
-    monkeypatch.setattr(
-        mw_spec, "try_wait_server", Mock(side_effect=KeyboardInterrupt("between"))
+    _patch_metaworld(
+        monkeypatch,
+        wam_client=wam_client,
+        daemon=daemon,
+        rpc=rpc,
+        wait_side_effect=KeyboardInterrupt("ctrl-c"),
     )
 
     args = _metaworld_args("--am-endpoint", "http://127.0.0.1:9999")
-    with pytest.raises(KeyboardInterrupt, match="between"):
-        mw_spec._init_runtime(args, tmp_path, events)
-
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c"):
+        open_robot_runtime(mw_spec.get_robot_spec(), args, tmp_path, events)
     rpc.close.assert_called_once()
     daemon.stop.assert_called_once()
     wam_client.close.assert_called_once()
-    assert events.events == [("env", "starting"), ("wam", "pending")]
+    assert events.events == [
+        ("wam", "starting"),
+        ("wam", "ready"),
+        ("env", "starting"),
+        ("env", "failed"),
+        ("wam", "pending"),
+    ]
 
 
-def test_metaworld_build_toolkit_rollback_closes_mounted_and_failed_providers(
-    monkeypatch, tmp_path
-):
+@pytest.mark.parametrize("failure_stage", ["mount_wam", "capture", "bind_cancel"])
+def test_metaworld_build_toolkit_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    failure_stage: Literal["mount_wam", "capture", "bind_cancel"],
+) -> None:
     closed: list[str] = []
+    monkeypatch.setattr(
+        mw_adapter,
+        "ObservationToolProvider",
+        lambda *a, **kw: _RecordingProvider("obs", closed),
+    )
+    monkeypatch.setattr(
+        mw_adapter,
+        "MotionToolProvider",
+        lambda *a, **kw: _RecordingProvider("motion", closed),
+    )
+    monkeypatch.setattr(
+        mw_adapter,
+        "PerceptionToolProvider",
+        lambda *a, **kw: _RecordingProvider("perception", closed),
+    )
+    monkeypatch.setattr(
+        mw_adapter,
+        "MetaWorldWamProvider",
+        lambda *a, **kw: _RecordingProvider("wam", closed),
+    )
 
-    class _RecordingProvider:
-        def __init__(self, name: str) -> None:
-            self.name = name
-
-        def tools(self):
-            return ()
-
-        def capture(self, **kwargs):
-            return None
-
-        def solved(self) -> bool:
-            return False
-
-        def close(self) -> None:
-            closed.append(self.name)
-
-    def _obs_factory(*args, **kwargs):
-        return _RecordingProvider("obs")
-
-    def _motion_factory(*args, **kwargs):
-        return _RecordingProvider("motion")
-
-    def _perception_factory(*args, **kwargs):
-        return _RecordingProvider("perception")
-
-    def _wam_factory(*args, **kwargs):
-        return _RecordingProvider("wam")
-
-    monkeypatch.setattr(mw_adapter, "ObservationToolProvider", _obs_factory)
-    monkeypatch.setattr(mw_adapter, "MotionToolProvider", _motion_factory)
-    monkeypatch.setattr(mw_adapter, "PerceptionToolProvider", _perception_factory)
-    monkeypatch.setattr(mw_adapter, "MetaWorldWamProvider", _wam_factory)
-
-    orig_mount = Toolkit.mount
-
-    def _failing_mount(self, provider, *args, **kwargs):
-        if provider.name == "wam":
-            raise KeyboardInterrupt("mount failed")
-        return orig_mount(self, provider, *args, **kwargs)
-
-    monkeypatch.setattr(Toolkit, "mount", _failing_mount)
+    if failure_stage == "mount_wam":
+        monkeypatch.setattr(
+            mw_adapter,
+            "MetaWorldWamProvider",
+            lambda *a, **kw: _FailingToolsProvider("wam", closed),
+        )
+        expected_exc: type[BaseException] = KeyboardInterrupt
+        expected_closed = ["wam", "perception", "motion", "obs"]
+    elif failure_stage == "capture":
+        monkeypatch.setattr(
+            Toolkit,
+            "capture_initial_state",
+            Mock(side_effect=RuntimeError("capture boom")),
+        )
+        expected_exc = RuntimeError
+        expected_closed = ["wam", "perception", "motion", "obs"]
+    else:
+        monkeypatch.setattr(
+            mw_adapter.MetaWorldAdapter,
+            "bind_cancel",
+            Mock(side_effect=RuntimeError("bind boom")),
+        )
+        expected_exc = RuntimeError
+        expected_closed = ["obs"]
 
     env = SimpleNamespace(last_obs={"gripper_opening": 1.0})
-    with pytest.raises(KeyboardInterrupt, match="mount failed"):
+    with pytest.raises(expected_exc):
         mw_adapter.build_metaworld_toolkit(
             runtime_kwargs={"env_client": env, "wam_client": Mock()},
             dashboard_events=NullDashboardEventSink(),
             memory=None,
             state_output_dir=tmp_path,
         )
-
-    assert closed == ["wam", "perception", "motion", "obs"]
-
-
-def test_metaworld_build_toolkit_rollback_on_capture_initial_state_error(
-    monkeypatch, tmp_path
-):
-    closed: list[str] = []
-
-    class _RecordingProvider:
-        def __init__(self, name: str) -> None:
-            self.name = name
-
-        def tools(self):
-            return ()
-
-        def capture(self, **kwargs):
-            return None
-
-        def solved(self) -> bool:
-            return False
-
-        def close(self) -> None:
-            closed.append(self.name)
-
-    monkeypatch.setattr(
-        mw_adapter,
-        "ObservationToolProvider",
-        lambda *a, **kw: _RecordingProvider("obs"),
-    )
-    monkeypatch.setattr(
-        mw_adapter, "MotionToolProvider", lambda *a, **kw: _RecordingProvider("motion")
-    )
-    monkeypatch.setattr(
-        mw_adapter,
-        "PerceptionToolProvider",
-        lambda *a, **kw: _RecordingProvider("perception"),
-    )
-    monkeypatch.setattr(
-        Toolkit,
-        "capture_initial_state",
-        Mock(side_effect=RuntimeError("capture boom")),
-    )
-
-    env = SimpleNamespace(last_obs={"gripper_opening": 1.0})
-    with pytest.raises(RuntimeError, match="capture boom"):
-        mw_adapter.build_metaworld_toolkit(
-            runtime_kwargs={"env_client": env},
-            dashboard_events=NullDashboardEventSink(),
-            memory=None,
-            state_output_dir=tmp_path,
-        )
-
-    assert closed == ["perception", "motion", "obs"]
-
-
-def test_metaworld_build_toolkit_closes_observation_if_bind_cancel_fails(
-    monkeypatch, tmp_path
-):
-    closed: list[str] = []
-
-    class _RecordingObsProvider:
-        name = "obs"
-
-        def tools(self):
-            return ()
-
-        def capture(self, **kwargs):
-            return None
-
-        def solved(self) -> bool:
-            return False
-
-        def close(self) -> None:
-            closed.append(self.name)
-
-    monkeypatch.setattr(
-        mw_adapter, "ObservationToolProvider", lambda *a, **kw: _RecordingObsProvider()
-    )
-    monkeypatch.setattr(
-        mw_adapter.MetaWorldAdapter,
-        "bind_cancel",
-        Mock(side_effect=RuntimeError("bind boom")),
-    )
-
-    env = SimpleNamespace(last_obs={"gripper_opening": 1.0})
-    with pytest.raises(RuntimeError, match="bind boom"):
-        mw_adapter.build_metaworld_toolkit(
-            runtime_kwargs={"env_client": env},
-            dashboard_events=NullDashboardEventSink(),
-            memory=None,
-            state_output_dir=tmp_path,
-        )
-
-    assert closed == ["obs"]
-
-
-@pytest.mark.parametrize("cls", [LiberoToolkit, RoboCasaToolkit, RoboTwinToolkit])
-def test_video_toolkits_close_handles_missing_video_and_super_error(cls, monkeypatch):
-    # Partial init: no _video attribute at all
-    partial = object.__new__(cls)
-    monkeypatch.setattr(Toolkit, "close", Mock())
-    partial.close()
-
-    # super().close() raises -> video.save_episode_video() still runs
-    tk = object.__new__(cls)
-    video = Mock()
-    tk._video = video
-    monkeypatch.setattr(Toolkit, "close", Mock(side_effect=RuntimeError("drain fail")))
-    with pytest.raises(RuntimeError, match="drain fail"):
-        tk.close()
-    video.save_episode_video.assert_called_once()
-
-
-def test_yam_toolkit_close_hardening(monkeypatch):
-    # Partial init: no _primitives attribute
-    partial = object.__new__(YamToolkit)
-    monkeypatch.setattr(Toolkit, "close", Mock())
-    partial.close()
-
-    # super().close() succeeds, request_stop() raises -> video saved & RuntimeError raised
-    tk = object.__new__(YamToolkit)
-    tk._primitives = SimpleNamespace(
-        env=SimpleNamespace(request_stop=Mock(side_effect=OSError("bus down"))),
-        stop_recording=Mock(return_value=[]),
-    )
-    monkeypatch.setattr(Toolkit, "close", Mock())
-    with pytest.raises(RuntimeError, match="Could not deliver YAM stop request"):
-        tk.close()
-    tk._primitives.env.request_stop.assert_called_once()
-    tk._primitives.stop_recording.assert_called_once()
-
-    # super().close() raises AND request_stop() raises -> original error NOT masked
-    tk2 = object.__new__(YamToolkit)
-    tk2._primitives = SimpleNamespace(
-        env=SimpleNamespace(request_stop=Mock(side_effect=OSError("bus down"))),
-        stop_recording=Mock(return_value=[]),
-    )
-    monkeypatch.setattr(
-        Toolkit, "close", Mock(side_effect=RuntimeError("super close failed"))
-    )
-    with pytest.raises(RuntimeError, match="super close failed"):
-        tk2.close()
-    tk2._primitives.env.request_stop.assert_called_once()
-    tk2._primitives.stop_recording.assert_called_once()
-
-
-@pytest.mark.parametrize("cls", [LiberoToolkit, RoboCasaToolkit, RoboTwinToolkit])
-def test_video_toolkits_close_does_not_mask_drain_error_on_video_error(
-    cls, monkeypatch
-):
-    tk = object.__new__(cls)
-    video = Mock()
-    video.save_episode_video.side_effect = OSError("disk full")
-    tk._video = video
-    monkeypatch.setattr(Toolkit, "close", Mock(side_effect=RuntimeError("drain boom")))
-    with pytest.raises(RuntimeError, match="drain boom"):
-        tk.close()
-    video.save_episode_video.assert_called_once()
-
-
-def test_yam_toolkit_close_does_not_mask_drain_or_stop_error_on_video_error(
-    monkeypatch,
-):
-    tk = object.__new__(YamToolkit)
-    tk._primitives = SimpleNamespace(
-        env=SimpleNamespace(request_stop=Mock()),
-        stop_recording=Mock(side_effect=OSError("disk full")),
-    )
-    monkeypatch.setattr(Toolkit, "close", Mock(side_effect=RuntimeError("drain boom")))
-    with pytest.raises(RuntimeError, match="drain boom"):
-        tk.close()
-    tk._primitives.env.request_stop.assert_called_once()
-    tk._primitives.stop_recording.assert_called_once()
-
-    tk2 = object.__new__(YamToolkit)
-    tk2._primitives = SimpleNamespace(
-        env=SimpleNamespace(request_stop=Mock(side_effect=OSError("bus down"))),
-        stop_recording=Mock(side_effect=OSError("disk full")),
-    )
-    monkeypatch.setattr(Toolkit, "close", Mock())
-    with pytest.raises(RuntimeError, match="Could not deliver YAM stop request"):
-        tk2.close()
-    tk2._primitives.env.request_stop.assert_called_once()
-    tk2._primitives.stop_recording.assert_called_once()
-
-
-def test_robodojo_toolkit_init_closes_primitives_on_keyboard_interrupt(
-    monkeypatch, tmp_path
-):
-    primitives = Mock()
-
-    def _fake_init_primitives(self, *, primitives_kwargs):
-        self._primitives = primitives
-
-    monkeypatch.setattr(RoboDojoToolkit, "init_primitives", _fake_init_primitives)
-    monkeypatch.setattr(
-        RoboDojoToolkit,
-        "_register_robodojo_tools",
-        Mock(side_effect=KeyboardInterrupt("startup abort")),
-    )
-
-    with pytest.raises(KeyboardInterrupt, match="startup abort"):
-        RoboDojoToolkit(
-            primitives_kwargs={"env": Mock()},
-            dashboard_events=NullDashboardEventSink(),
-            memory=None,
-            state_output_dir=tmp_path,
-        )
-
-    primitives.close.assert_called_once()
+    assert closed == expected_closed

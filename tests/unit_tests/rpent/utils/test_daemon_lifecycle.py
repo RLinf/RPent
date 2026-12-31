@@ -20,7 +20,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import pytest
 
@@ -81,8 +81,10 @@ def test_failed_spawn_closes_log(monkeypatch, tmp_path):
     daemon.stop()
 
 
-def test_interrupted_spawn_closes_log(monkeypatch, tmp_path):
-    logs = []
+def test_interrupted_spawn_closes_log(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    logs: list[IO[str]] = []
 
     def interrupt_spawn(*args, **kwargs):
         logs.append(kwargs["stdout"])
@@ -97,7 +99,7 @@ def test_interrupted_spawn_closes_log(monkeypatch, tmp_path):
     daemon.stop()
 
 
-def test_stop_tolerates_stdin_close_oserror_and_closes_log(tmp_path):
+def test_stop_tolerates_stdin_close_oserror_and_closes_log(tmp_path: Path) -> None:
     class _BrokenStdin:
         def close(self) -> None:
             raise OSError("broken pipe")
@@ -120,7 +122,7 @@ def test_stop_tolerates_stdin_close_oserror_and_closes_log(tmp_path):
     assert daemon._log_f is None
 
 
-def test_stop_bounds_wait_after_sigkill_and_closes_log(tmp_path, caplog):
+def test_stop_bounds_wait_after_sigkill_and_closes_log(tmp_path: Path) -> None:
     wait_calls: list[float | None] = []
     killed = False
 
@@ -432,3 +434,18 @@ def test_daemon_preserves_pythonpath_when_prepend_disabled(tmp_path, monkeypatch
     monkeypatch.setenv("PYTHONPATH", pythonpath)
     daemon = ProcessDaemon("env-probe", [sys.executable, "-V"], prepend_rlinf=False)
     assert daemon.subprocess_env["PYTHONPATH"] == pythonpath
+
+
+def test_daemon_context_manager_stops_on_exit(tmp_path: Path) -> None:
+    daemon, log_path = _python_daemon(
+        tmp_path,
+        "import time; print('up', flush=True); time.sleep(30)",
+    )
+    with pytest.raises(RuntimeError, match="boom"):
+        with daemon as entered:
+            assert entered is daemon
+            daemon.start()
+            _wait_until(lambda: log_path.exists() and "up" in log_path.read_text())
+            raise RuntimeError("boom")
+    assert daemon.poll() is not None
+    assert daemon._log_f is None

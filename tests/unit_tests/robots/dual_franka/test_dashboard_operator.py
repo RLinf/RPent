@@ -50,7 +50,7 @@ def test_web_confirmation_and_task_completion(
             return fake_env.move_delta(kwargs["arm"], kwargs["delta_xyz"])
         return getattr(fake_env, name.removeprefix("env."))()
 
-    rpc = SimpleNamespace(call=rpc_call)
+    rpc = SimpleNamespace(call=rpc_call, close=lambda: None)
     monkeypatch.setattr(robot_spec, "try_spawn_server", lambda *a: (None, rpc))
     monkeypatch.setattr(robot_spec, "try_wait_server", lambda *a, **kw: kw["post_fn"]())
     spec = robot_spec.get_robot_spec()
