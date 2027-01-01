@@ -43,13 +43,13 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
    * - ``rpent/components/models/contracts.py``
      - 分节声明共享物理观测、原生控制及其上的 AM 请求，以及 WAM 专用的能力、请求和结果字典。
    * - ``rpent/components/models/client.py``
-     - 定义静态协议 ``ActionModelClient``\ （``is_stateless``、``reset``）、公共 ``BaseAMClient``\ （提供 ``DEFAULT_TIMEOUT_S = 30.0``、``PREDICTION_TIMEOUT_S = 120.0``、``_IS_STATELESS = False`` 与 ``is_stateless`` 只读属性、空操作 ``reset()`` 及 ``close()``）、供请求-响应式 RPC 客户端复用的内部基类 ``_RpcAMClient`` 以及 VLA/WAM 子类；``BaseWAMClient.validate_contract`` 同时校验 ``control`` 与 ``uses_sessions``，``BaseWAMClient.is_stateless``\ （``LiberoWAMClient`` 和 ``RoboTwinWAMClient`` 转发 ``is_stateless``）统一提供无状态失败判定来源。
+     - 定义公共 ``BaseAMClient``\ （提供 ``DEFAULT_TIMEOUT_S = 30.0``、``PREDICTION_TIMEOUT_S = 120.0``、``_IS_STATELESS = False`` 与 ``is_stateless`` 只读属性、空操作 ``reset()`` 及 ``close()``）、供请求-响应式 RPC 客户端复用的内部基类 ``_RpcAMClient`` 以及 ``BaseVLAClient`` / ``BaseWAMClient`` 子类；``BaseWAMClient.validate_contract`` 同时校验 ``control`` 与 ``uses_sessions``，``BaseWAMClient.is_stateless``\ （``LiberoWAMClient`` 和 ``RoboTwinWAMClient`` 转发 ``is_stateless``）统一提供无状态失败判定来源。
    * - ``rpent/components/models/facade.py``
      - 通过 ``BaseAMFacade`` 共享推理路由、可选的模型元数据查询和 RPC 会话初始化；子类分别负责 VLA/WAM 行为。
    * - ``rpent/components/models/backends.py``
      - 统一注册公共部署参数，将 VLA/WAM 配置解析为 ``AMConfig``，按指定 Python、工作目录和 GPU 启动 worker。
    * - ``rpent/tools/robot/action_model.py``
-     - 定义 ``EpisodeState``、``ChunkOutcome``、``RunResult``、``step_actions_with_cancel`` 与 ``ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...)``，提供有界动作模型执行、预测采集、取消检查、重置与错误映射。
+     - 定义消费端静态协议 ``ActionModelClient``\ （``is_stateless``、``reset``）、``EpisodeState``、``ChunkOutcome``、``RunResult``、``step_actions_with_cancel`` 与 ``ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...)``，提供有界动作模型执行、预测采集、取消检查、重置与错误映射。
    * - ``components/models/openpi/client.py``
      - 为 Pi0.5 适配平台观测和模型输出；其他 VLA 接入提供各自的模型客户端。
    * - ``<model>/runtime_config.py``

@@ -262,8 +262,6 @@ Environment and VLA clients should normally subclass ``BaseEnvClient`` and
 ``BaseVLAClient``; their servers should subclass ``BaseEnvFacade`` and
 ``BaseVLAFacade`` and register extension routes through ``_register_rpc``. The
 bases provide common routing and locking on top of ``RpcFacade``.
-``ActionModelClient`` defines the static protocol (``is_stateless``,
-``reset()``) shared by all VLA and WAM clients.
 ``BaseAMClient`` provides ``DEFAULT_TIMEOUT_S = 30.0``,
 ``PREDICTION_TIMEOUT_S = 120.0``, ``_IS_STATELESS = False`` (exposed via
 ``is_stateless``), no-op ``reset()``, and ``close()``.

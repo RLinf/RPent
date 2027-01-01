@@ -63,13 +63,13 @@ mounted tool).
    * - ``rpent/components/models/contracts.py``
      - Declare shared physical observations/native control and the AM request built on them, then WAM-specific capability, request and result dictionaries in separate sections.
    * - ``rpent/components/models/client.py``
-     - Define the static ``ActionModelClient`` protocol (``is_stateless``, ``reset``), the shared ``BaseAMClient`` (with ``DEFAULT_TIMEOUT_S = 30.0``, ``PREDICTION_TIMEOUT_S = 120.0``, ``_IS_STATELESS = False`` / ``is_stateless`` property, no-op ``reset()``, and ``close()``), the internal ``_RpcAMClient`` mixin for request-response RPC clients, and its VLA/WAM subclasses; ``BaseWAMClient.validate_contract`` validates both ``control`` and ``uses_sessions``, and ``BaseWAMClient.is_stateless`` (forwarded by ``LiberoWAMClient`` and ``RoboTwinWAMClient``) is the single source of truth for stateless prediction failures.
+     - Define the shared ``BaseAMClient`` (with ``DEFAULT_TIMEOUT_S = 30.0``, ``PREDICTION_TIMEOUT_S = 120.0``, ``_IS_STATELESS = False`` / ``is_stateless`` property, no-op ``reset()``, and ``close()``), the internal ``_RpcAMClient`` helper for request-response RPC clients, and its ``BaseVLAClient`` / ``BaseWAMClient`` subclasses; ``BaseWAMClient.validate_contract`` validates both ``control`` and ``uses_sessions``, and ``BaseWAMClient.is_stateless`` (forwarded by ``LiberoWAMClient`` and ``RoboTwinWAMClient``) is the single source of truth for stateless prediction failures.
    * - ``rpent/components/models/facade.py``
      - Share prediction routes, optional model metadata and RPC session setup through ``BaseAMFacade``; keep VLA and WAM behavior in subclasses.
    * - ``rpent/components/models/backends.py``
      - Register common deployment options, resolve VLA/WAM settings into ``AMConfig``, and start workers with their Python, working directory and GPU configuration.
    * - ``rpent/tools/robot/action_model.py``
-     - Define ``EpisodeState``, ``ChunkOutcome``, ``RunResult``, ``step_actions_with_cancel``, and ``ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...)`` for bounded action-model rollouts, prediction capture, cancellation, reset, and error mapping.
+     - Define the consumer-side ``ActionModelClient`` protocol (``is_stateless``, ``reset``), ``EpisodeState``, ``ChunkOutcome``, ``RunResult``, ``step_actions_with_cancel``, and ``ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...)`` for bounded action-model rollouts, prediction capture, cancellation, reset, and error mapping.
    * - ``components/models/openpi/client.py``
      - Adapt platform observations and model outputs for Pi0.5; other VLA integrations provide their own model clients.
    * - ``<model>/runtime_config.py``

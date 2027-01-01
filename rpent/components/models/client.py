@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from functools import cached_property
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar
 
 import numpy as np
 
@@ -28,15 +28,6 @@ from rpent.components.models.contracts import (
     WAMRequest,
 )
 from rpent.utils.rpc import RpcClient
-
-
-class ActionModelClient(Protocol):
-    """Minimal lifecycle and statelessness contract shared by all action-model clients."""
-
-    @property
-    def is_stateless(self) -> bool: ...
-
-    def reset(self) -> None: ...
 
 
 class BaseAMClient:

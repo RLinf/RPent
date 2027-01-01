@@ -31,7 +31,7 @@ from tests.unit_tests.robots.metaworld.test_contracts import adapter_harness
 
 
 class FakeWamClient:
-    """Minimal typed client stub implementing ``ActionModelClient`` and ``is_stateless``."""
+    """Minimal typed WAM client stub with ``is_stateless``, ``predict``, and ``reset``."""
 
     def __init__(
         self,

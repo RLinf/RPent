@@ -19,7 +19,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn
+from typing import Any, Literal, NamedTuple, NoReturn, Protocol
 
 import numpy as np
 
@@ -28,12 +28,18 @@ from rpent.tools.base import Tool, ToolPreExecutionError, ToolRefusedError
 from rpent.tools.protocol import BaseToolProvider
 from rpent.tools.toolkit import ToolCancelled
 
-if TYPE_CHECKING:
-    from rpent.components.models.client import ActionModelClient
-
 _POST_STEP_ERRORS = (ToolRefusedError, ToolPreExecutionError)
 _PASSTHROUGH_ERRORS = (ToolCancelled, *_POST_STEP_ERRORS)
 EpisodeState = tuple[bool, bool]
+
+
+class ActionModelClient(Protocol):
+    """Minimal client contract required by :class:`ActionModelProvider`."""
+
+    @property
+    def is_stateless(self) -> bool: ...
+
+    def reset(self) -> None: ...
 
 
 class ChunkOutcome(NamedTuple):
