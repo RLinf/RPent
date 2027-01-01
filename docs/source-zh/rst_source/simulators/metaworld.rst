@@ -170,7 +170,7 @@ MetaWorld 只使用本地记忆，初始为空；用 ``--memory-dir`` 指定记�
      --am-endpoint http://HOST:PORT \
      --output-dir ./runs/metaworld-wam
 
-规划器可以调用 ``wam_act(max_chunks=1)``，每次执行最多 ``max_chunks`` 个预测动作片段（上限 20）。返回的 ``tool_result`` 包含 ``chunks_executed``、``steps_executed``、``terminated``、``truncated`` 与 ``stop_reason``\ （取值为 ``"max_chunks"``、``"episode_ended"``、``"empty_actions"`` 或 ``"stopped"``），有值时还会包含 ``stop_detail``。
+规划器可以调用 ``wam_act(max_chunks=1)``，每次执行最多 ``max_chunks`` 个预测动作片段（上限 20）。返回的 ``tool_result`` 包含 ``chunks_executed``、``steps_executed``、``terminated``、``truncated`` 与 ``stop_reason``\ （取值为 ``"max_chunks"``、``"episode_ended"``、``"empty_actions"`` 或 ``"stopped"``）。
 
 ``wam_act`` 仅在配置 ``--am-endpoint`` 后注册；接入与错误载荷细节见 :doc:`../development/add_action_model`。无状态 worker 在执行任何仿真步之前预测失败时，``wam_act`` 返回工具错误且不采集动作后状态。有状态 worker 预测失败，或开始执行仿真步后再发生失败时，调用中止并提示状态不确定。
 

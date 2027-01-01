@@ -32,12 +32,14 @@ The WAM execution path illustrates the platform/model boundary:
      -> encode -> predict_native -> decode
      -> action chunk -> env_client.chunk_step / step_actions_with_cancel -> simulator
 
-All WAM and VLA clients expose ``predict(observation)``, ``reset()``, and a
-boolean ``is_stateless`` property or attribute (``BaseWAMClient``,
-``MetaWorldWAMClient``, ``LiberoWAMClient``, ``RoboTwinWAMClient``,
-``Pi05VLAClient``, ``LingBotVLAClient``, ``VPP2Client``,
-``RoboCasaVLAClient``, ``Awomo05Client``, and ``XPolicyLabVLAClient``). All
-nine action-model robots (``metaworld``, ``libero``, ``robolab``, ``franka``,
+All WAM and VLA clients satisfy ``ActionModelClient`` (``reset()`` and a
+boolean ``is_stateless`` property or attribute): request-response clients also
+expose ``predict(observation)`` (``BaseWAMClient``, ``MetaWorldWAMClient``,
+``LiberoWAMClient``, ``RoboTwinWAMClient``, ``Pi05VLAClient``,
+``LingBotVLAClient``, ``VPP2Client``, ``RoboCasaVLAClient``, and
+``XPolicyLabVLAClient``), while push/pull ``Awomo05Client`` uses
+``update_obs`` / ``get_action`` via ``ActionModelProvider.run(..., predict=...)``.
+All nine action-model robots (``metaworld``, ``libero``, ``robolab``, ``franka``,
 ``yam``, ``dual_franka``, ``robotwin``, ``robocasa``, and ``robodojo``) declare
 standard ``@tool(requires_action_model=True, ...)`` methods, mount them via
 ``Toolkit.mount(ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...))``,
@@ -61,7 +63,7 @@ mounted tool).
    * - ``rpent/components/models/contracts.py``
      - Declare shared physical observations/native control and the AM request built on them, then WAM-specific capability, request and result dictionaries in separate sections.
    * - ``rpent/components/models/client.py``
-     - Define the shared ``BaseAMClient`` (with default ``is_stateless = False`` and no-op ``reset()``) and its VLA/WAM subclasses; expose ``BaseWAMClient.uses_sessions`` and ``BaseWAMClient.is_stateless`` (``LiberoWAMClient`` and ``RoboTwinWAMClient`` forward ``is_stateless``) as the single source of truth for stateless prediction failures.
+     - Define the static ``ActionModelClient`` protocol (``is_stateless``, ``reset``), the shared ``BaseAMClient`` (with ``DEFAULT_TIMEOUT_S = 30.0``, ``PREDICTION_TIMEOUT_S = 120.0``, ``_IS_STATELESS = False`` / ``is_stateless`` property, no-op ``reset()``, and ``close()``), the internal ``_RpcAMClient`` mixin for request-response RPC clients, and its VLA/WAM subclasses; ``BaseWAMClient.validate_contract`` validates both ``control`` and ``uses_sessions``, and ``BaseWAMClient.is_stateless`` (forwarded by ``LiberoWAMClient`` and ``RoboTwinWAMClient``) is the single source of truth for stateless prediction failures.
    * - ``rpent/components/models/facade.py``
      - Share prediction routes, optional model metadata and RPC session setup through ``BaseAMFacade``; keep VLA and WAM behavior in subclasses.
    * - ``rpent/components/models/backends.py``
@@ -86,18 +88,30 @@ action-model rollouts:
   ``terminated``, ``truncated``, ``stopped``, and ``stop_detail``;
   ``RunResult`` is a ``NamedTuple`` with ``chunks_executed``,
   ``steps_executed``, ``terminated``, ``truncated``, ``stop_reason``, and
-  ``stop_detail``. Every ``BaseVLAClient`` subclass accepts an optional
-  ``options`` argument on ``predict`` so single-arg calls work uniformly.
-  ``BaseAMClient.is_stateless`` defaults to ``False`` (fail-closed) and
-  ``BaseAMClient.reset()`` defaults to a no-op: ``Pi05VLAClient``,
-  ``LingBotVLAClient``, and ``VPP2Client`` set ``is_stateless = True``, while
-  ``RoboCasaVLAClient``, ``Awomo05Client``, and ``XPolicyLabVLAClient`` keep
-  ``is_stateless = False``. ``BaseWAMClient.uses_sessions`` validates the
-  boolean ``uses_sessions`` field in ``model_meta``, and
-  ``BaseWAMClient.is_stateless`` returns ``not self.uses_sessions``
-  (``LiberoWAMClient`` and ``RoboTwinWAMClient`` forward ``is_stateless``).
-  ``ActionModelProvider.run`` reads ``getattr(model, "is_stateless", False)``
-  and raises ``ValueError`` if the value is not a ``bool``.
+  ``stop_detail``. ``Pi05VLAClient`` and ``XPolicyLabVLAClient`` subclass
+  ``BaseVLAClient`` (preserving the ``predict(obs, options=None)`` and
+  ``vla.get_model_meta`` contract). ``LingBotVLAClient`` and ``VPP2Client``
+  (single ``observation`` argument), ``RoboCasaVLAClient`` (single
+  ``RLDXRequest(obs, options=None)`` ``NamedTuple``), and ``Awomo05Client``
+  (push/pull ``update_obs`` / ``get_action`` RPCs without ``predict``) subclass
+  ``BaseAMClient`` directly.
+  ``BaseAMClient._IS_STATELESS`` defaults to ``False`` (exposed via the
+  read-only ``is_stateless`` property, fail-closed) and ``BaseAMClient.reset()``
+  defaults to a no-op: ``Pi05VLAClient``, ``LingBotVLAClient``, and
+  ``VPP2Client`` set ``_IS_STATELESS = True``, while ``RoboCasaVLAClient``,
+  ``Awomo05Client``, and ``XPolicyLabVLAClient`` inherit
+  ``_IS_STATELESS = False``. ``BaseWAMClient.uses_sessions`` validates the
+  boolean ``uses_sessions`` field in ``model_meta``,
+  ``BaseWAMClient.validate_contract`` checks both ``control`` and
+  ``uses_sessions``, and ``BaseWAMClient.is_stateless`` returns
+  ``not self.uses_sessions`` (``LiberoWAMClient`` and ``RoboTwinWAMClient``
+  forward ``is_stateless``). ``ActionModelProvider`` types ``model`` as
+  ``ActionModelClient`` (static ``Protocol``), validates ``reset`` and
+  ``is_stateless`` statically in ``__init__`` via ``inspect.getattr_static``
+  (without invoking property getters), checks callable ``predict`` in ``run()``
+  when no ``predict=`` hook is supplied, reads ``self._model.is_stateless``
+  directly in ``run()``, and raises ``ValueError`` if the value is not a
+  ``bool``.
 - **Cancellation ownership.** ``ActionModelProvider.run`` polls
   ``check_cancelled`` at chunk boundaries (before reading episode state, before
   prediction capture, and before calling ``execute_actions``). Platform tool
@@ -111,10 +125,15 @@ action-model rollouts:
     ``bytearray`` rejected) or 1D+ ``np.ndarray``, checks ``episode_state``
     before each step and once upon completion or early stop, and returns
     ``ChunkOutcome``.
-  - ``ActionModelProvider.run(*, prepare_input, execute_actions, decode_actions=None, max_chunks=1, capture_label=None)``
+  - ``ActionModelProvider.run(*, prepare_input=None, execute_actions, predict=None, decode_actions=None, max_chunks=1, capture_label=None)``
     runs up to ``max_chunks`` iterations (validating ``max_chunks`` as a
     positive ``int`` and ``model.is_stateless`` as a ``bool``; per-tool upper
-    bounds are declared on the tool schema).
+    bounds are declared on the tool schema). When ``predict`` is omitted,
+    ``prepare_input`` is required and ``model`` must define callable
+    ``predict``; push/pull models or callers with custom inference wrappers
+    pass a zero-argument ``predict`` callable (such as ``get_action``) and may
+    omit ``prepare_input`` or use it for readiness checks outside the
+    prediction context.
   - Early stopping is reported through
     ``ChunkOutcome(stopped=True, stop_detail=...)`` (from
     ``step_actions_with_cancel(..., stop_when=...)`` or post-chunk checks
@@ -153,9 +172,13 @@ action-model rollouts:
   wrappers such as ``robodojo`` handle receipts in their own wrapper).
 - **Provider registration.**
   ``ActionModelProvider(namespace, *tools, model=..., env=None, check_cancelled=None, episode_state=None)``
-  subclasses ``BaseToolProvider``, requires a non-``None`` ``model`` and at
-  least one ``Tool`` declared with ``@tool(requires_action_model=True, ...)``
-  (rejecting plain callables and non-action-model tools). ``provider.tools()``
+  subclasses ``BaseToolProvider``, requires a non-``None`` ``ActionModelClient``
+  ``model`` (statically defining callable ``reset`` and ``is_stateless``) and
+  at least one ``Tool`` declared with
+  ``@tool(requires_action_model=True, ...)``
+  (rejecting plain callables and non-action-model tools). Use
+  ``provider.with_tools(*tools)`` to derive a sibling provider sharing the
+  same model and runtime hooks. ``provider.tools()``
   returns the registered tool tuple, and ``provider.reset()`` calls
   ``model.reset()`` (wired into platform reset paths such as
   ``LiberoPrimitives.reset()`` and ``RLDXSkill.reset()``). Mount it on the
@@ -171,8 +194,7 @@ action-model rollouts:
 .. note::
 
    MetaWorld's ``wam_act`` ``tool_result`` reports ``chunks_executed``,
-   ``steps_executed``, ``terminated``, ``truncated``, and ``stop_reason``
-   (plus ``stop_detail`` when set).
+   ``steps_executed``, ``terminated``, ``truncated``, and ``stop_reason``.
 
 Physical observations are reusable by VLA and WAM integrations. Model encoders
 remain distinct: Cosmos uses LIBERO's xyzw quaternion in a 9D state, whereas

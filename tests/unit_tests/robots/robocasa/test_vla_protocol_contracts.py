@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from components.models.rldx.client import RLDXRequest
 from components.models.rldx.server import _normalize_legacy_processor_geometry
 from components.sim.robocasa.env_server import DEFAULT_CAMS, RoboCasaEnvFacade
 from components.tools.flywheel.flywheel import select_vla_segments
@@ -397,23 +398,21 @@ class _Backend:
 
 
 class _VLA:
+    is_stateless: bool = False
+
     def __init__(self):
         self.inputs = []
-        self._pending_reset = False
 
-    def request_reset(self) -> None:
-        self._pending_reset = True
+    def reset(self) -> None:
+        pass
 
     def get_modality_config(self):
         return {"video_delta_indices": [-2, 0], "hist_maxlen": 3}
 
     def predict(self, obs, options=None):
-        if options is None:
-            reset = self._pending_reset
-            self._pending_reset = False
-            options = {"reset_memory": [reset]}
-        elif "reset_memory" in options:
-            self._pending_reset = False
+        if isinstance(obs, RLDXRequest):
+            options = obs.options
+            obs = obs.obs
         self.inputs.append((deepcopy(obs), deepcopy(options)))
         return {
             "action.end_effector_position": np.full((1, 4, 3), 0.25),
@@ -896,3 +895,36 @@ def test_rldx_preserves_desync_and_last_prompt_on_pre_reset_failure(
     assert primitives._vla_desync is False
     assert primitives._rldx._last_prompt == "Open the left drawer."
     assert vla.inputs[0][1]["reset_memory"] == [True]
+
+
+def test_rldx_empty_actions_reports_not_ok(monkeypatch) -> None:
+    monkeypatch.delenv("RLDX_VIDEO_DIR", raising=False)
+    env = _make_driver_env(static=True)
+    vla = _VLA()
+    primitives = _make_wired_primitives(env, vla)
+    primitives._rldx._unmap = lambda _fields: np.zeros(12)
+    orig_predict = vla.predict
+
+    def empty_predict(obs, options=None):
+        pred = orig_predict(obs, options)
+        return {k: v[:, :0] for k, v in pred.items()}
+
+    vla.predict = empty_predict
+    out = primitives._rldx.run("Open the left drawer.", max_chunks=2, n_action_steps=2)
+    assert out["ok"] is False
+    assert out["status"] == "empty_actions"
+    assert out["chunks"] == 0
+    assert out["steps_applied"] == 0
+
+
+def test_rldx_reset_falls_back_to_vla_client_without_action_model() -> None:
+    reset_calls = 0
+
+    class _ResetVLA:
+        def reset(self) -> None:
+            nonlocal reset_calls
+            reset_calls += 1
+
+    skill = RLDXSkill(_make_driver_env(), vla_client=_ResetVLA(), action_model=None)
+    skill.reset()
+    assert reset_calls == 1

@@ -226,12 +226,17 @@ def test_invalid_manual_call_never_starts_runtime(
 
 
 class FakeModel:
+    is_stateless = False
+
     def __init__(self, expected_prompt="hand over the cube") -> None:
         self.expected_prompt = expected_prompt
 
     def predict(self, observation):
         assert observation["task_descriptions"] == self.expected_prompt
         return np.zeros((2, 20), dtype=np.float32)
+
+    def reset(self) -> None:
+        pass
 
 
 class FakeSam3Client:
@@ -1020,11 +1025,16 @@ def test_dual_franka_vla_validation():
     env = BoundaryEnv()
 
     class BadModel:
+        is_stateless = False
+
         def __init__(self, out):
             self.out = out
 
         def predict(self, obs):
             return self.out
+
+        def reset(self) -> None:
+            pass
 
     prim_bad_shape = _primitives(
         env, model=BadModel(np.zeros((2, 14), dtype=np.float32))

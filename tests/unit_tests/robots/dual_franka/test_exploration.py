@@ -28,8 +28,13 @@ from rpent.memory import MemoryManager
 
 
 class FakeModel:
+    is_stateless = False
+
     def predict(self, observation):
         return np.zeros((1, 20), dtype=np.float32)
+
+    def reset(self) -> None:
+        pass
 
 
 class FakeEnv:

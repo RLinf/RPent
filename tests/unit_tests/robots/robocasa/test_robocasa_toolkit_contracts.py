@@ -114,7 +114,11 @@ def test_toolkit_constructs_and_classifies_tools_with_a_fake(
     fake_single_arm_primitives = fake_single_arm_primitives.for_robot(
         primitives_module.RoboCasaPrimitives
     )
-    vla_client = SimpleNamespace(predict=lambda obs: {}, is_stateless=False)
+    vla_client = SimpleNamespace(
+        predict=lambda obs: {},
+        reset=lambda: None,
+        is_stateless=False,
+    )
     from rpent.tools import ToolResult
     from rpent.tools.robot.action_model import ActionModelProvider
 

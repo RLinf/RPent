@@ -58,6 +58,9 @@ class FakeWamClient:
             raise self._error
         return {"actions": self._actions}
 
+    def reset(self) -> None:
+        pass
+
     def close(self) -> None:
         self.closed = True
 

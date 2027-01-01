@@ -104,11 +104,7 @@ class MetaWorldAdapter:
         """Bind the toolkit's cancellation check after toolkit construction."""
         self.check_cancelled = check_cancelled
 
-    def _apply_action(
-        self, action: Sequence[float], *, check_cancelled: bool = True
-    ) -> None:
-        if check_cancelled:
-            self.check_cancelled()
+    def _apply_action(self, action: Sequence[float]) -> None:
         if self.obs["terminated"] or self.obs["truncated"]:
             raise RuntimeError("episode ended; call finish")
         raw = [float(v) for v in action]
@@ -118,7 +114,8 @@ class MetaWorldAdapter:
 
     def step_action(self, action: Sequence[float]) -> None:
         """Apply one native 4-DoF MetaWorld action and keep ``_last_gripper_cmd`` synced."""
-        self._apply_action(action, check_cancelled=True)
+        self.check_cancelled()
+        self._apply_action(action)
 
     def episode_state(self) -> EpisodeState:
         """Return termination and truncation flags from the cached observation."""
@@ -135,7 +132,7 @@ class MetaWorldAdapter:
         """Execute one action chunk, stopping on cancellation or episode end."""
         return step_actions_with_cancel(
             actions,
-            lambda action: self._apply_action(action, check_cancelled=False),
+            self._apply_action,
             check_cancelled=self.check_cancelled,
             episode_state=self.episode_state,
         )
@@ -202,6 +199,60 @@ class MetaWorldAdapter:
         return bool(self.env.is_success())
 
 
+class _MetaWorldWamTools:
+    """Hold MetaWorld WAM tool state without a forward-captured provider closure."""
+
+    def __init__(
+        self,
+        adapter: MetaWorldAdapter,
+        *,
+        wam_client: Any,
+        check_cancelled: Callable[[], None],
+    ) -> None:
+        self._adapter = adapter
+        self.action_model = ActionModelProvider(
+            "metaworld.wam",
+            self.wam_act,
+            model=wam_client,
+            check_cancelled=check_cancelled,
+            episode_state=adapter.episode_state,
+        )
+
+    @tool(requires_action_model=True, preserve_result=True)
+    def wam_act(
+        self,
+        max_chunks: Annotated[
+            int,
+            Field(
+                strict=True,
+                ge=1,
+                le=20,
+                description="Maximum action chunks to execute (1..20).",
+                json_schema_extra={"default": 1},
+            ),
+        ] = 1,
+    ) -> ToolResult:
+        """Execute bounded WAM action chunks for the task, then inspect the observed state.
+
+        Returns ``tool_result`` with ``chunks_executed``, ``steps_executed``,
+        ``terminated``, ``truncated``, and ``stop_reason``.
+        """
+        res = self.action_model.run(
+            prepare_input=self._adapter.get_policy_observation,
+            execute_actions=self._adapter.execute_action_chunk,
+            max_chunks=max_chunks,
+        )
+        return ToolResult(
+            data={
+                "chunks_executed": res.chunks_executed,
+                "steps_executed": res.steps_executed,
+                "terminated": res.terminated,
+                "truncated": res.truncated,
+                "stop_reason": res.stop_reason,
+            }
+        )
+
+
 def build_metaworld_toolkit(
     *,
     runtime_kwargs: dict[str, Any],
@@ -249,48 +300,12 @@ def build_metaworld_toolkit(
         )
         toolkit.mount(PerceptionToolProvider(store, segmenter=sam3, state=env_state))
         if wam_client is not None:
-
-            @tool(requires_action_model=True, preserve_result=True)
-            def wam_act(
-                max_chunks: Annotated[
-                    int,
-                    Field(
-                        strict=True,
-                        ge=1,
-                        le=20,
-                        description="Maximum action chunks to execute (1..20).",
-                        json_schema_extra={"default": 1},
-                    ),
-                ] = 1,
-            ) -> ToolResult:
-                """Execute bounded WAM action chunks for the task, then inspect the observed state.
-
-                Returns ``tool_result`` with ``chunks_executed``, ``steps_executed``,
-                ``terminated``, ``truncated``, and ``stop_reason``.
-                """
-                res = provider.run(
-                    prepare_input=adapter.get_policy_observation,
-                    execute_actions=adapter.execute_action_chunk,
-                    max_chunks=max_chunks,
-                )
-                return ToolResult(
-                    data={
-                        "chunks_executed": res.chunks_executed,
-                        "steps_executed": res.steps_executed,
-                        "terminated": res.terminated,
-                        "truncated": res.truncated,
-                        "stop_reason": res.stop_reason,
-                    }
-                )
-
-            provider = ActionModelProvider(
-                "metaworld.wam",
-                wam_act,
-                model=wam_client,
+            wam_tools = _MetaWorldWamTools(
+                adapter,
+                wam_client=wam_client,
                 check_cancelled=toolkit.raise_if_cancelled,
-                episode_state=adapter.episode_state,
             )
-            toolkit.mount(provider)
+            toolkit.mount(wam_tools.action_model)
         toolkit.capture_initial_state()
         return toolkit
     except BaseException:

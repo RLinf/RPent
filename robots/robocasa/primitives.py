@@ -622,7 +622,7 @@ class RoboCasaPrimitives:
                 record_frame=self.record_frame,
             )
         except BaseException:
-            if not getattr(self._rldx, "_last_run_committed", True):
+            if not self._rldx.last_run_committed:
                 self._vla_desync = prev_desync
             raise
         result["effective_prompt"] = task_lang

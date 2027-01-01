@@ -226,7 +226,7 @@ def test_toolkit_constructs_and_captures_an_initial_observation(
         ),
     )
 
-    model = Mock(is_stateless=False, predict=Mock())
+    model = Mock(is_stateless=False, predict=Mock(), reset=Mock())
     runtime_kwargs = {
         "env": object(),
         "model": model,
@@ -578,6 +578,8 @@ def test_policy_capture_exports_only_executed_actions_with_their_inputs(
             env=env,
             model=SimpleNamespace(
                 predict=predict,
+                reset=lambda: None,
+                is_stateless=False,
                 action_type=action_type,
                 history_length=history_length,
             ),
@@ -700,6 +702,7 @@ def test_wam_executes_selected_control_and_refreshes_observation(action_type, di
         history_length=0,
         is_stateless=True,
         predict=Mock(return_value=np.zeros((3, dim))),
+        reset=Mock(),
     )
     primitive = RoboTwinPrimitives(
         env=env, model=model, seed=0, check_cancelled=lambda: None, policy_kind="wam"
@@ -949,7 +952,7 @@ def test_lingbot_act_provider_schema_slicing_and_prompt_isolation(tmp_path):
 
     primitives = RoboTwinPrimitives(
         env=env,
-        model=SimpleNamespace(predict=predict, is_stateless=True),
+        model=SimpleNamespace(predict=predict, reset=lambda: None, is_stateless=True),
         seed=0,
         check_cancelled=lambda: None,
         policy_kind="vla",
@@ -1007,6 +1010,7 @@ def test_wam_act_provider_schema_limits(tmp_path):
         ),
         model=SimpleNamespace(
             predict=lambda obs: np.zeros((2, 14)),
+            reset=lambda: None,
             action_type="qpos",
             history_length=0,
             is_stateless=True,
@@ -1050,7 +1054,9 @@ def test_lingbot_act_inference_failure_records_empty_prediction(
         )
         primitives = RoboTwinPrimitives(
             env=env,
-            model=SimpleNamespace(predict=fail_predict, is_stateless=True),
+            model=SimpleNamespace(
+                predict=fail_predict, reset=lambda: None, is_stateless=True
+            ),
             seed=7,
             check_cancelled=lambda: None,
             policy_kind="vla",

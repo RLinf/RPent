@@ -153,8 +153,16 @@ class LiberoToolkit(Toolkit):
                 else partial(self._execute_primitive, definition)
             )
             self.add_tool(definition.with_handler(handler))
-        if self._primitives.action_model is not None:
-            self.mount(self._primitives.action_model)
+        provider = self._primitives.action_model
+        if provider is not None:
+            if self._require_native_success:
+                provider = provider.with_tools(
+                    *(
+                        t.with_handler(partial(self._execute_primitive, t))
+                        for t in provider.tools()
+                    )
+                )
+            self.mount(provider)
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
             finish = self._tools["finish"]
@@ -275,15 +283,9 @@ class LiberoToolkit(Toolkit):
                 self._state,
                 capture_call=partial(_capture_libero_call, env),
             )
-        wrap_action_model = (
-            (lambda t: t.with_handler(partial(self._execute_primitive, t)))
-            if self._require_native_success
-            else None
-        )
         primitives = libero_tools.LiberoPrimitives(
             check_cancelled=self.raise_if_cancelled,
             policy_kind=self._policy_kind,
-            wrap_action_model=wrap_action_model,
             **runtime_kwargs,
         )
         primitives.reset()

@@ -165,7 +165,13 @@ def test_analytic_intervention_is_in_next_policy_request(backend):
 
     primitives = RoboTwinPrimitives(
         env=env,
-        model=SimpleNamespace(predict=infer, action_type="qpos", history_length=16),
+        model=SimpleNamespace(
+            predict=infer,
+            reset=lambda: None,
+            is_stateless=True,
+            action_type="qpos",
+            history_length=16,
+        ),
         seed=7,
         check_cancelled=lambda: None,
         policy_kind="wam",

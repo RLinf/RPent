@@ -133,7 +133,11 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
     ]
     toolkit_cls = getattr(module, class_name + "Toolkit")
     client = (
-        None if no_am else SimpleNamespace(predict=lambda obs: [], is_stateless=False)
+        None
+        if no_am
+        else SimpleNamespace(
+            predict=lambda obs: [], reset=lambda: None, is_stateless=False
+        )
     )
     primitive = make_primitive(robot, model=client)
     (tmp_path / "memory").mkdir()

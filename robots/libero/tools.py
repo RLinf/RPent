@@ -133,7 +133,6 @@ class LiberoPrimitives:
         check_cancelled: Callable[[], None],
         molmo_client: MolmoClient | None = None,
         policy_kind: str | None = "vla",
-        wrap_action_model: Callable[[Tool[Any]], Tool[Any]] | None = None,
     ):
         self.env = env
         self.model = model
@@ -158,15 +157,13 @@ class LiberoPrimitives:
                 if policy_kind == "wam"
                 else (self.pi0_doubled, self.pi0_pick)
             )
-            if wrap_action_model is not None:
-                tools = tuple(wrap_action_model(t) for t in tools)
             namespace = "libero.wam" if policy_kind == "wam" else "libero.vla"
             self.action_model: ActionModelProvider | None = ActionModelProvider(
                 namespace,
                 *tools,
                 model=model,
                 env=self.env,
-                check_cancelled=lambda: self._check_cancelled(),
+                check_cancelled=check_cancelled,
                 episode_state=lambda: (
                     bool(self.env.terminated),
                     bool(self.env.truncated),

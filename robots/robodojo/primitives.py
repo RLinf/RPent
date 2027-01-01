@@ -30,33 +30,16 @@ from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from rpent.spatial.orientation import quat_multiply_wxyz
 from rpent.tools import ToolPreExecutionError, ToolRefusedError, ToolResult, tool
 from rpent.tools.motion import planned_move_to
-from rpent.tools.robot import action_model as am
+from rpent.tools.robot.action_model import (
+    ActionModelProvider,
+    ChunkOutcome,
+    EpisodeState,
+    step_actions_with_cancel,
+)
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.logging import get_logger
 
 logger = get_logger(__name__)
-
-
-class _TrackedPolicyClient:
-    """Delegate policy calls while recording failures raised inside ``predict``."""
-
-    def __init__(self, client: Any) -> None:
-        self._client = client
-        self.predict_failed = False
-
-    def predict(self, obs: Any) -> Any:
-        self.predict_failed = False
-        try:
-            return self._client.predict(obs)
-        except BaseException:
-            self.predict_failed = True
-            raise
-
-    def reset(self) -> None:
-        self._client.reset()
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._client, name)
 
 
 class RoboDojoPrimitives:
@@ -84,23 +67,18 @@ class RoboDojoPrimitives:
         self._uses_awomo05 = vla_backend == "awomo05" and vla_client is not None
         self._awomo05_session_active = False
         self._closed = False
-        self._tracked_model = (
-            _TrackedPolicyClient(vla_client)
-            if vla_client is not None and vla_backend in ("vpp2", "awomo05")
-            else None
-        )
         self.action_model = (
-            am.ActionModelProvider(
+            ActionModelProvider(
                 f"robodojo.{vla_backend}",
                 self.awomo05_act if self._uses_awomo05 else self.vpp2_act,
-                model=self._tracked_model,
+                model=vla_client,
                 env=env,
                 check_cancelled=check_cancelled,
                 episode_state=lambda: self._ep_state(
                     self.env.get_status(), self.env.episode_ended
                 ),
             )
-            if self._tracked_model is not None
+            if vla_client is not None and vla_backend in ("vpp2", "awomo05")
             else None
         )
         if self._uses_awomo05:
@@ -142,7 +120,7 @@ class RoboDojoPrimitives:
             result["success"] = status["success"]
         return result
 
-    def _ep_state(self, st: dict, ended: bool) -> am.EpisodeState:
+    def _ep_state(self, st: dict, ended: bool) -> EpisodeState:
         return (
             bool(ended or st.get("success") is True),
             bool(st["step"] >= st["step_limit"]),
@@ -167,7 +145,7 @@ class RoboDojoPrimitives:
             return count
 
         try:
-            oc = am.step_actions_with_cancel(
+            oc = step_actions_with_cancel(
                 updates,
                 _one,
                 check_cancelled=self._check_cancelled,
@@ -231,7 +209,8 @@ class RoboDojoPrimitives:
         max_chunks: int,
         replan_steps: int,
         instruction: str,
-        prepare: Callable[[], Any],
+        prepare: Callable[[], Any] | None = None,
+        predict: Callable[[], Any] | None = None,
         invalidate_on_predict_error: bool = False,
         extra: dict[str, Any] | None = None,
     ) -> ToolResult:
@@ -239,10 +218,10 @@ class RoboDojoPrimitives:
             raise ToolRefusedError(
                 "max_chunks must be 1..20", code="invalid_max_chunks"
             )
-        if self.action_model is None or self._tracked_model is None:
+        if self.action_model is None:
             raise RuntimeError("Policy client is not connected")
         result, executed, completed_chunks = self._execute([]), 0, 0
-        self._tracked_model.predict_failed = False
+        predict_failed, last_obs = False, None
 
         def _finalize(*, empty_actions: bool = False) -> ToolResult:
             if empty_actions:
@@ -268,10 +247,24 @@ class RoboDojoPrimitives:
             )
 
         def _prepare() -> Any:
+            nonlocal last_obs
             self.env.require_policy_ready()
-            return prepare()
+            last_obs = prepare() if prepare is not None else None
+            return last_obs
 
-        def _exec(actions: Any) -> am.ChunkOutcome:
+        def _predict() -> Any:
+            nonlocal predict_failed
+            try:
+                return (
+                    predict()
+                    if predict is not None
+                    else self.vla_client.predict(last_obs)
+                )
+            except BaseException:
+                predict_failed = True
+                raise
+
+        def _exec(actions: Any) -> ChunkOutcome:
             nonlocal result, executed, completed_chunks
             result = self._execute(list(actions), policy_actions=True)
             n = int(result["executed_actions"])
@@ -281,13 +274,14 @@ class RoboDojoPrimitives:
             term = bool(result["episode_ended"] and st["step"] < st["step_limit"])
             trunc = bool(st["step"] >= st["step_limit"])
             stopped = not result["completed"] and not (term or trunc)
-            return am.ChunkOutcome(
+            return ChunkOutcome(
                 n, term, trunc, stopped, result["stop_reason"] if stopped else None
             )
 
         try:
             run = self.action_model.run(
                 prepare_input=_prepare,
+                predict=_predict,
                 execute_actions=_exec,
                 max_chunks=max_chunks,
                 capture_label=instruction,
@@ -296,8 +290,7 @@ class RoboDojoPrimitives:
                 empty_actions=run.stop_reason == "empty_actions" and executed == 0
             )
         except BaseException as exc:
-            predicting = self._tracked_model.predict_failed
-            self._tracked_model.predict_failed = False
+            predicting = predict_failed
             is_refused = isinstance(exc, ToolRefusedError) or isinstance(
                 exc.__cause__, ToolRefusedError
             )
@@ -340,8 +333,6 @@ class RoboDojoPrimitives:
                 )
                 result.update(success=False, stop_reason=reason, error=detail)
             return _finalize()
-        finally:
-            self._tracked_model.predict_failed = False
 
     @tool(requires_action_model=True)
     def vpp2_act(
@@ -399,7 +390,7 @@ class RoboDojoPrimitives:
             max_chunks=max_chunks,
             replan_steps=REPLAN_STEPS,
             instruction=self._awomo05_instruction,
-            prepare=lambda: None,
+            predict=self.vla_client.get_action,
             invalidate_on_predict_error=True,
         )
 

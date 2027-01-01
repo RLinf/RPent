@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 from unittest.mock import Mock
 
@@ -26,7 +27,7 @@ from components.models.awomo05.client import REPLAN_STEPS as AWOMO05_REPLAN_STEP
 from components.models.awomo05.client import Awomo05Client
 from components.models.lingbot.client import LingBotVLAClient
 from components.models.openpi.client import Pi05VLAClient
-from components.models.rldx.client import RoboCasaVLAClient
+from components.models.rldx.client import RLDXRequest, RoboCasaVLAClient
 from components.models.vpp2.client import (
     ACTION_HORIZON as VPP2_ACTION_HORIZON,
 )
@@ -106,6 +107,8 @@ def test_base_am_and_vla_client_defaults_fail_closed() -> None:
     assert callable(getattr(am_client, "close", None))
     assert isinstance(am_client.is_stateless, bool)
     assert am_client.is_stateless is False
+    assert not hasattr(am_client, "predict")
+    assert not hasattr(am_client, "model_meta")
     am_client.reset()
     am_rpc.call.assert_not_called()
 
@@ -115,33 +118,42 @@ def test_base_am_and_vla_client_defaults_fail_closed() -> None:
     assert callable(getattr(client, "close", None))
     assert isinstance(client.is_stateless, bool)
     assert client.is_stateless is False
+    assert client.DEFAULT_TIMEOUT_S == 30.0
+    assert client.PREDICTION_TIMEOUT_S == 120.0
+    assert not hasattr(client, "_TIMEOUT_S")
 
 
 @pytest.mark.parametrize(
-    ("client_factory", "expected_stateless"),
+    ("client_factory", "expected_stateless", "has_predict"),
     [
-        (lambda: Pi05VLAClient(Mock(), embodiment="libero"), True),
-        (lambda: LingBotVLAClient("127.0.0.1", 9001), True),
-        (lambda: VPP2Client(Mock()), True),
-        (lambda: RoboCasaVLAClient(Mock()), False),
-        (lambda: Awomo05Client(Mock()), False),
-        (lambda: XPolicyLabVLAClient(Mock()), False),
+        (lambda: Pi05VLAClient(Mock(), embodiment="libero"), True, True),
+        (lambda: LingBotVLAClient("127.0.0.1", 9001), True, True),
+        (lambda: VPP2Client(Mock()), True, True),
+        (lambda: RoboCasaVLAClient(Mock()), False, True),
+        (lambda: Awomo05Client(Mock()), False, False),
+        (lambda: XPolicyLabVLAClient(Mock()), False, True),
     ],
 )
 def test_all_vla_clients_satisfy_protocol_and_statelessness(
-    client_factory: Any, expected_stateless: bool
+    client_factory: Any, expected_stateless: bool, has_predict: bool
 ) -> None:
     client = client_factory()
-    assert callable(getattr(client, "predict", None))
     assert callable(getattr(client, "reset", None))
     assert callable(getattr(client, "close", None))
     assert isinstance(client.is_stateless, bool)
     assert client.is_stateless is expected_stateless
+    assert callable(getattr(client, "predict", None)) is has_predict
 
 
 def test_pi05_single_arg_predict_forwards_none_options() -> None:
+    assert list(inspect.signature(Pi05VLAClient.predict).parameters) == [
+        "self",
+        "obs",
+        "options",
+    ]
     rpc = Mock(call=Mock(return_value=np.zeros((1, 5, 7), dtype=np.float32)))
     client = Pi05VLAClient(rpc, embodiment="libero")
+    assert isinstance(client, BaseVLAClient)
     out = client.predict(
         {
             "main_images": np.zeros((4, 4, 3), dtype=np.uint8),
@@ -157,7 +169,14 @@ def test_pi05_single_arg_predict_forwards_none_options() -> None:
 def test_lingbot_single_arg_predict_encodes_and_validates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    assert list(inspect.signature(LingBotVLAClient.predict).parameters) == [
+        "self",
+        "observation",
+    ]
     client = LingBotVLAClient("127.0.0.1", 9001)
+    assert isinstance(client, BaseAMClient)
+    assert not isinstance(client, BaseVLAClient)
+    assert not hasattr(client, "model_meta")
     expected = np.arange(32, dtype=np.float64).reshape(2, 16)
     policy = Mock(infer=Mock(return_value={"action": expected}))
     monkeypatch.setattr(client._transport, "_get_policy", lambda: policy)
@@ -175,8 +194,15 @@ def test_lingbot_single_arg_predict_encodes_and_validates(
 
 
 def test_vpp2_single_arg_predict_validates_instruction_and_output() -> None:
+    assert list(inspect.signature(VPP2Client.predict).parameters) == [
+        "self",
+        "observation",
+    ]
     rpc = Mock()
     client = VPP2Client(rpc)
+    assert isinstance(client, BaseAMClient)
+    assert not isinstance(client, BaseVLAClient)
+    assert not hasattr(client, "model_meta")
 
     for bad_obs in (
         {"state": np.zeros(16)},
@@ -208,91 +234,42 @@ def test_vpp2_single_arg_predict_validates_instruction_and_output() -> None:
         client.predict({"instruction": "pick block"})
 
 
-def test_rldx_single_arg_predict_and_request_reset() -> None:
+def test_rldx_request_and_reset() -> None:
+    assert list(inspect.signature(RoboCasaVLAClient.predict).parameters) == [
+        "self",
+        "request",
+    ]
     rpc = Mock(call=Mock(return_value={"actions": np.zeros((1, 12))}))
     client = RoboCasaVLAClient(rpc)
-
-    # Default single-arg call sends reset_memory=[False].
-    client.predict({"obs": 1})
-    assert rpc.call.call_args.kwargs["args"][1] == {"reset_memory": [False]}
-
-    # request_reset() affects exactly the next single-arg call.
-    client.request_reset()
-    client.predict({"obs": 2})
-    assert rpc.call.call_args.kwargs["args"][1] == {"reset_memory": [True]}
-    client.predict({"obs": 3})
-    assert rpc.call.call_args.kwargs["args"][1] == {"reset_memory": [False]}
-
-    # Explicit options without reset_memory preserve pending reset flag.
-    client.request_reset()
-    client.predict({"obs": 4}, options={"other": 1})
-    assert rpc.call.call_args.kwargs["args"][1] == {"other": 1}
-    client.predict({"obs": 5})
-    assert rpc.call.call_args.kwargs["args"][1] == {"reset_memory": [True]}
-
-    # Explicit options with reset_memory=[False] preserve pending reset flag.
-    client.request_reset()
-    client.predict({"obs": 6}, options={"reset_memory": [False]})
-    assert rpc.call.call_args.kwargs["args"][1] == {"reset_memory": [False]}
-    client.predict({"obs": 7})
-    assert rpc.call.call_args.kwargs["args"][1] == {"reset_memory": [True]}
-
-    # Scalar False and tuple (False,) also preserve pending reset flag.
-    client.request_reset()
-    client.predict({"obs": 8}, options={"reset_memory": False})
-    client.predict({"obs": 9}, options={"reset_memory": (False,)})
-    client.predict({"obs": 10})
-    assert rpc.call.call_args.kwargs["args"][1] == {"reset_memory": [True]}
-
-    # Explicit options requesting reset_memory=True clear pending reset flag.
-    client.request_reset()
-    client.predict({"obs": 11}, options={"reset_memory": [True]})
-    client.predict({"obs": 12})
-    assert rpc.call.call_args.kwargs["args"][1] == {"reset_memory": [False]}
-
-    # reset() clears pending reset flag after RPC succeeds.
+    assert isinstance(client, BaseAMClient)
+    assert not isinstance(client, BaseVLAClient)
+    assert not hasattr(client, "model_meta")
+    assert not hasattr(client, "request_reset")
     assert not hasattr(client, "reset_session")
-    client.request_reset()
+
+    # Single-arg RLDXRequest without options sends None.
+    client.predict(RLDXRequest({"obs": 1}))
+    assert rpc.call.call_args.kwargs["args"] == ({"obs": 1}, None)
+
+    # Single-arg RLDXRequest with options forwards them.
+    client.predict(RLDXRequest({"obs": 2}, {"reset_memory": [True]}))
+    assert rpc.call.call_args.kwargs["args"] == ({"obs": 2}, {"reset_memory": [True]})
+
+    # Non-RLDXRequest inputs are rejected.
+    with pytest.raises(TypeError, match="Expected RLDXRequest"):
+        client.predict({"obs": 3})  # type: ignore[arg-type]
+
+    # Metadata and reset use DEFAULT_TIMEOUT_S.
+    client.get_modality_config()
+    assert rpc.call.call_args.kwargs == {"timeout_s": 30.0}
+    assert rpc.call.call_args.args == ("vla.get_modality_config",)
+
     client.reset()
-    client.predict({"obs": 13})
-    assert rpc.call.call_args.kwargs["args"][1] == {"reset_memory": [False]}
+    assert rpc.call.call_args.args == ("vla.reset_session",)
+    assert rpc.call.call_args.kwargs == {"timeout_s": 30.0}
 
 
-def test_rldx_reset_preserves_pending_reset_on_rpc_failure() -> None:
-    ok_resp = {"actions": np.zeros((1, 12))}
-    rpc = Mock(call=Mock(side_effect=[RuntimeError("reset down"), ok_resp]))
-    client = RoboCasaVLAClient(rpc)
-
-    client.request_reset()
-    with pytest.raises(RuntimeError, match="reset down"):
-        client.reset()
-
-    client.predict({"obs": 1})
-    assert rpc.call.call_args_list[1].kwargs["args"][1] == {"reset_memory": [True]}
-
-
-def test_rldx_pending_reset_survives_failed_predict_until_success() -> None:
-    ok_resp = {"actions": np.zeros((1, 12))}
-    rpc = Mock(call=Mock(side_effect=[RuntimeError("timeout"), ok_resp, ok_resp]))
-    client = RoboCasaVLAClient(rpc)
-
-    client.request_reset()
-    with pytest.raises(RuntimeError, match="timeout"):
-        client.predict({"obs": 1})
-    assert rpc.call.call_args_list[0].kwargs["args"][1] == {"reset_memory": [True]}
-
-    # Retry still sends reset_memory=[True].
-    client.predict({"obs": 2})
-    assert rpc.call.call_args_list[1].kwargs["args"][1] == {"reset_memory": [True]}
-
-    # Subsequent call after success clears the flag.
-    client.predict({"obs": 3})
-    assert rpc.call.call_args_list[2].kwargs["args"][1] == {"reset_memory": [False]}
-
-
-def test_awomo05_single_arg_predict_delegates_to_get_action(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_awomo05_push_pull_contract() -> None:
     valid_chunk = [
         {
             key: np.zeros(size, dtype=np.float32)
@@ -302,20 +279,26 @@ def test_awomo05_single_arg_predict_delegates_to_get_action(
     ]
     rpc = Mock(call=Mock(return_value=valid_chunk))
     client = Awomo05Client(rpc)
+    assert isinstance(client, BaseAMClient)
+    assert not isinstance(client, BaseVLAClient)
+    assert not hasattr(client, "predict")
     assert not hasattr(client, "reset_session")
-
-    assert client.predict({"ignored": True}) == valid_chunk
+    assert callable(client.update_obs)
+    assert client.get_action() == valid_chunk
     rpc.call.assert_called_once_with("vla.get_action", timeout_s=120.0)
-
-    # Monkeypatching get_action intercepts predict().
-    sentinel = [{"mocked": True}]
-    monkeypatch.setattr(client, "get_action", lambda: sentinel)
-    assert client.predict({"ignored": True}) is sentinel
+    client.reset()
+    assert rpc.call.call_args.args == ("vla.reset_session",)
 
 
 def test_xpolicylab_single_arg_predict() -> None:
+    assert list(inspect.signature(XPolicyLabVLAClient.predict).parameters) == [
+        "self",
+        "obs",
+        "options",
+    ]
     rpc = Mock(call=Mock(return_value=np.zeros((2, 7))))
     client = XPolicyLabVLAClient(rpc)
+    assert isinstance(client, BaseVLAClient)
     out = client.predict({"obs": 1})
     assert out.shape == (2, 7)
     assert rpc.call.call_args.args == ("vla.predict",)
@@ -383,3 +366,13 @@ def test_all_wam_clients_satisfy_protocol_statelessness_and_single_arg_predict(
     assert isinstance(rt_client.is_stateless, bool)
     assert rt_client.is_stateless is expected_stateless
     assert rt_client.predict(_robotwin_obs()).shape == (2, 14)
+
+
+def test_wam_validate_contract_checks_uses_sessions() -> None:
+    rpc = Mock()
+    meta = _base_wam_meta(METAWORLD_CONTROL, uses_sessions=False)
+    meta["uses_sessions"] = "not-a-bool"
+    rpc.call.return_value = meta
+    client = BaseWAMClient(rpc)
+    with pytest.raises(ValueError, match="uses_sessions must be a bool"):
+        client.validate_contract(METAWORLD_CONTROL)

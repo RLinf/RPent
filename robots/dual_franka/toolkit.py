@@ -93,12 +93,7 @@ class DualFrankaToolkit(FrankaToolkit):
         self._direct_verdict_event = threading.Event()
         self._direct_verdict: str | None = None
         super().__init__(
-            runtime_kwargs={
-                **runtime_kwargs,
-                "wrap_action_model": lambda t: t.with_handler(
-                    partial(self._guard_motion, t)
-                ),
-            },
+            runtime_kwargs=runtime_kwargs,
             dashboard_events=dashboard_events,
             memory=memory,
             state_output_dir=state_output_dir,
@@ -559,6 +554,19 @@ class DualFrankaToolkit(FrankaToolkit):
             ),
         ]
 
+    def _mount_action_model(self) -> None:
+        provider = self._primitives.action_model
+        if provider is None:
+            return
+        self.mount(
+            provider.with_tools(
+                *(
+                    t.with_handler(partial(self._guard_motion, t))
+                    for t in provider.tools()
+                )
+            )
+        )
+
     def _register_tools(self) -> None:
         state_handlers = {
             definition.name: partial(definition, state=self._state)
@@ -593,8 +601,7 @@ class DualFrankaToolkit(FrankaToolkit):
             elif name == "describe_dual_franka_setup":
                 handler = partial(self._describe_setup, handler)
             self.add_tool(definition.with_handler(handler))
-        if self._primitives.action_model is not None:
-            self.mount(self._primitives.action_model)
+        self._mount_action_model()
         finish = self._tools["finish"]
         guard = (
             self._guarded_finish

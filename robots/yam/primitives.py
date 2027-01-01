@@ -11,9 +11,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import numpy as np
+from pydantic import Field
 
 from robots.yam.contracts import MODEL_SPEC, validate_actions
 from robots.yam.env_client import YamEnvClient
@@ -21,7 +22,7 @@ from robots.yam.servo import JointServoConfig, run_joint_servo
 from robots.yam.tasks import classify_episode
 from rpent.components.models.client import BaseVLAClient
 from rpent.spatial.orientation import quat_multiply_wxyz
-from rpent.tools import tool
+from rpent.tools import ToolResult, tool
 from rpent.tools.dual_arm_qpos import apply_qpos_update, normalize_qpos_updates
 from rpent.tools.robot.action_model import (
     ActionModelProvider,
@@ -54,7 +55,6 @@ class YamPrimitives:
         model: BaseVLAClient | None = None,
         check_cancelled: Callable[[], None],
         operator_supervised: bool = False,
-        action_model_tool: Any = None,
     ) -> None:
         self.env = env
         self.model = model
@@ -64,7 +64,7 @@ class YamPrimitives:
         self.action_model = (
             ActionModelProvider(
                 "yam.pi05",
-                action_model_tool or self.pi05_act,
+                self.pi05_act,
                 model=model,
                 env=env,
                 check_cancelled=check_cancelled,
@@ -185,10 +185,23 @@ class YamPrimitives:
     def pi05_act(
         self,
         *,
-        max_chunks: int = 1,
-        use_length: int = MODEL_SPEC.use_length,
+        max_chunks: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=YAM_PI05_MAX_CHUNKS_CAP,
+                description=(
+                    "Maximum number of action-model chunks to predict and execute "
+                    f"(default 1, max {YAM_PI05_MAX_CHUNKS_CAP})."
+                ),
+                json_schema_extra={"default": 1},
+            ),
+        ] = 1,
+        use_length: Annotated[
+            Literal[5], Field(json_schema_extra={"default": MODEL_SPEC.use_length})
+        ] = MODEL_SPEC.use_length,
         prompt: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> ToolResult:
         """Run the YAM Pi0.5 qpos14 policy for one or more short chunks."""
         if self.action_model is None:
             raise RuntimeError(
@@ -235,14 +248,16 @@ class YamPrimitives:
             max_chunks=max_chunks,
         )
         status = self.env.last_info["episode_status"]
-        return {
-            **self._completion(
-                requested=requested, executed=res.steps_executed, status=status
-            ),
-            "success": res.steps_executed == requested,
-            "prompt": native_prompt,
-            "episode_status": status,
-        }
+        return ToolResult(
+            data={
+                **self._completion(
+                    requested=requested, executed=res.steps_executed, status=status
+                ),
+                "success": res.steps_executed == requested,
+                "prompt": native_prompt,
+                "episode_status": status,
+            }
+        )
 
     def apply_qpos_updates(
         self,

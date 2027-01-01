@@ -59,7 +59,6 @@ class MetaWorldWAMClient(BaseWAMClient):
     def __init__(self, client):
         super().__init__(client)
         self.validate_contract(METAWORLD_CONTROL)
-        _ = self.uses_sessions
         if not set(self.model_meta["camera_roles"]) <= {"primary"}:
             raise ValueError("MetaWorld provides only the primary camera")
         available = {"eef_position": 3, "gripper_opening": 1}

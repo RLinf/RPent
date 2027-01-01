@@ -19,7 +19,7 @@ from pydantic import Field
 
 from robots.yam import tools
 from robots.yam.contracts import MODEL_SPEC, YAM_CAMERA_NAMES
-from robots.yam.primitives import YAM_PI05_MAX_CHUNKS_CAP, YamPrimitives
+from robots.yam.primitives import YamPrimitives
 from robots.yam.projection import world_from_depth as _world_from_depth_cv
 from robots.yam.tasks import classify_episode
 from rpent.dashboard.events import DashboardEventSink
@@ -105,7 +105,6 @@ class YamToolkit(Toolkit):
             operator_supervised=tracking_hold_operator_supervised(
                 mode, operator_config_path
             ),
-            action_model_tool=self.pi05_act,
             **runtime_kwargs,
         )
         self._register_yam_tools()
@@ -482,32 +481,6 @@ class YamToolkit(Toolkit):
     ) -> ToolResult:
         """Open one YAM gripper to 1.0."""
         return self._step("release", arm=arm, val=val, steps=steps)
-
-    @tool(requires_action_model=True)
-    def pi05_act(
-        self,
-        *,
-        max_chunks: Annotated[
-            int,
-            Field(
-                ge=1,
-                le=YAM_PI05_MAX_CHUNKS_CAP,
-                description=(
-                    "Maximum number of action-model chunks to predict and execute "
-                    f"(default 1, max {YAM_PI05_MAX_CHUNKS_CAP})."
-                ),
-                json_schema_extra={"default": 1},
-            ),
-        ] = 1,
-        use_length: Annotated[
-            Literal[5], Field(json_schema_extra={"default": MODEL_SPEC.use_length})
-        ] = MODEL_SPEC.use_length,
-        prompt: str | None = None,
-    ) -> ToolResult:
-        """Run the YAM Pi0.5 qpos14 policy for one or more short chunks."""
-        return self._step(
-            "pi05_act", max_chunks=max_chunks, use_length=use_length, prompt=prompt
-        )
 
     def _step(self, name: str, **kwargs) -> ToolResult:
         self.raise_if_cancelled()

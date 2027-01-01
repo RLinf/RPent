@@ -367,10 +367,10 @@ def test_inference_failure_keeps_completed_chunk_counts(connected):
     client, _ = policy_client()
     predict = client.predict
 
-    def fail_second(obs, options=None):
+    def fail_second(obs):
         if obs["inference_index"] == 1:
             raise TimeoutError("model timeout")
-        return predict(obs, options)
+        return predict(obs)
 
     client.predict = fail_second
     primitive = RoboDojoPrimitives(

@@ -22,7 +22,7 @@ from typing import Any
 import numpy as np
 
 from components.sim.robotwin.observation import physical_observation
-from rpent.components.models.client import BaseVLAClient
+from rpent.components.models.client import BaseAMClient
 
 
 class LingBotWebSocketTransport:
@@ -90,10 +90,10 @@ class LingBotWebSocketTransport:
             ws_close()
 
 
-class LingBotVLAClient(BaseVLAClient):
+class LingBotVLAClient(BaseAMClient):
     """Wrap ``deploy.websocket_client_policy.WebsocketClientPolicy``."""
 
-    is_stateless: bool = True
+    _IS_STATELESS = True
 
     def __init__(
         self,
@@ -113,9 +113,7 @@ class LingBotVLAClient(BaseVLAClient):
                 "Connect to the RoboTwin EEF16 LingBot server."
             )
 
-    def predict(
-        self, observation: dict[str, Any], options: dict | None = None
-    ) -> np.ndarray:
+    def predict(self, observation: dict[str, Any]) -> np.ndarray:
         """Encode ``observation``, infer one eef16 action chunk, and validate shape."""
         physical = physical_observation(observation)
         views = physical["images"]
@@ -140,7 +138,10 @@ class LingBotVLAClient(BaseVLAClient):
             "task": physical["instruction"],
         }
         actions = np.asarray(
-            super().predict(payload, options)["action"], dtype=np.float64
+            self._client.call(
+                "vla.predict", args=(payload, None), timeout_s=self._timeout_s
+            )["action"],
+            dtype=np.float64,
         )
         if actions.ndim != 2 or actions.shape[1] != 16:
             raise RuntimeError(

@@ -1068,6 +1068,7 @@ def test_shared_execution_distinguishes_end_flag_from_budget(boundary, operation
         infer=infer,
         get_action=infer,
         reset=lambda: None,
+        is_stateless=operation != "awomo05",
         update_obs=lambda obs, step: observations.append(step),
         end_episode=lambda: None,
     )

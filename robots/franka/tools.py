@@ -25,7 +25,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validat
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.media import recorded_image
-from rpent.tools.robot import action_model as am
+from rpent.tools.robot.action_model import ActionModelProvider, ChunkOutcome
 
 
 def coerce_vec3(value: Sequence[float], *, name: str) -> np.ndarray:
@@ -75,7 +75,7 @@ class _GripperArgs(BaseModel):
 class FrankaPrimitives:
     """Safe agent-facing operations over a remote Franka environment."""
 
-    def __init__(
+    def _init_base(
         self,
         *,
         env: Any,
@@ -87,8 +87,23 @@ class FrankaPrimitives:
         self.model = model
         self.task_description = task_description
         self._check_cancelled = check_cancelled
+
+    def __init__(
+        self,
+        *,
+        env: Any,
+        model: Any | None = None,
+        task_description: str,
+        check_cancelled: Callable[[], None],
+    ) -> None:
+        self._init_base(
+            env=env,
+            model=model,
+            task_description=task_description,
+            check_cancelled=check_cancelled,
+        )
         self.action_model = (
-            am.ActionModelProvider(
+            ActionModelProvider(
                 "franka.vla",
                 self.vla_grasp,
                 model=model,
@@ -186,12 +201,12 @@ class FrankaPrimitives:
             obs["task_descriptions"] = prompt or self.task_description
             return obs
 
-        def _execute(actions: Sequence[Any] | np.ndarray) -> am.ChunkOutcome:
+        def _execute(actions: Sequence[Any] | np.ndarray) -> ChunkOutcome:
             nonlocal pending_obs, last_chunk
             last_chunk = self.env.chunk_step(actions)
             next_obs = last_chunk.get("observation")
             pending_obs = dict(next_obs) if isinstance(next_obs, dict) else None
-            return am.ChunkOutcome(
+            return ChunkOutcome(
                 len(actions),
                 bool(last_chunk.get("terminated")),
                 bool(last_chunk.get("truncated")),

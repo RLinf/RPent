@@ -296,6 +296,8 @@ class FakeEnv(RoboDojoEnvClient):
 class EpisodePolicy:
     """Fixed eight-action chunks; counts in direct execution tests use this fixture."""
 
+    is_stateless = False
+
     def __init__(self):
         self.events = []
         self.step = None
@@ -313,10 +315,6 @@ class EpisodePolicy:
         self.events.append(("infer", self.step))
         return [{"expected_step": self.step + i} for i in range(1, 9)]
 
-    def predict(self, observation=None, options=None):
-        del observation, options
-        return self.get_action()
-
     def end_episode(self):
         self.events.append(("end",))
 
@@ -332,9 +330,14 @@ def episode_policy():
 
 
 class VPP2Policy:
+    is_stateless = True
+
     def __init__(self, env):
         self.env = env
         self.events = []
+
+    def reset(self):
+        pass
 
     def predict(self, observation, options=None):
         del observation, options

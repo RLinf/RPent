@@ -78,6 +78,8 @@ class _StubHooks:
 
 
 class _FakeModel:
+    is_stateless = False
+
     def __init__(self, predict_fn: Any = None, *, reset_fn: Any = None) -> None:
         self._predict_fn = predict_fn
         self._reset_fn = reset_fn
@@ -190,6 +192,61 @@ def test_provider_constructor_validation_and_toolkit_registration() -> None:
         ActionModelProvider("robot.test_am", regular_tool, model=model)
     with pytest.raises(TypeError, match="requires action-model Tools"):
         ActionModelProvider("robot.test_am", lambda: ToolResult(data={}), model=model)  # type: ignore[arg-type]
+
+    class _NoPredict:
+        is_stateless = False
+
+        def reset(self) -> None:
+            pass
+
+    class _NoReset:
+        is_stateless = False
+
+        def predict(self, obs: Any) -> Any:
+            return obs
+
+    class _NoStateless:
+        def predict(self, obs: Any) -> Any:
+            return obs
+
+        def reset(self) -> None:
+            pass
+
+    class _NonCallablePredict:
+        is_stateless = False
+        predict = "not-callable"
+
+        def reset(self) -> None:
+            pass
+
+    class _PropertyExplodes:
+        @property
+        def is_stateless(self) -> bool:
+            raise AssertionError("is_stateless property must not run in __init__")
+
+        def predict(self, obs: Any) -> Any:
+            return obs
+
+        def reset(self) -> None:
+            pass
+
+    for bad_model in (_NoReset(), _NoStateless()):
+        with pytest.raises(TypeError):
+            ActionModelProvider("robot.test_am", am_a, model=bad_model)  # type: ignore[arg-type]
+
+    # Models without callable predict pass __init__ (for push/pull predict= hooks)
+    # and fail in run() only when predict= is omitted.
+    for push_pull in (_NoPredict(), _NonCallablePredict()):
+        p = ActionModelProvider("robot.test_am", am_a, model=push_pull)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            p.run(prepare_input=lambda: {}, execute_actions=Mock())
+
+    # Omitting both predict and prepare_input is rejected upfront.
+    with pytest.raises(ValueError, match="prepare_input is required"):
+        _make_provider(model).run(execute_actions=Mock())
+
+    # Static validation must not trigger @property descriptors during __init__.
+    ActionModelProvider("robot.test_am", am_a, model=_PropertyExplodes())
 
     provider = ActionModelProvider("robot.test_am", am_a, am_b, model=model)
     assert isinstance(provider, BaseToolProvider)
@@ -711,7 +768,7 @@ def test_run_skips_prediction_context_when_unlabelled_or_non_capturing(
 
 
 def test_run_stateless_predict_error_wrapping() -> None:
-    # Model without is_stateless defaults to stateful (False).
+    # Default _FakeModel (is_stateless=False) does not wrap predict exceptions.
     with pytest.raises(RuntimeError, match="stateful boom"):
         _make_provider(_FakeModel(Mock(side_effect=RuntimeError("stateful boom")))).run(
             prepare_input=lambda: {}, execute_actions=Mock()
@@ -934,3 +991,66 @@ def test_toolkit_formats_pre_execution_and_refused_errors_without_uncertainty() 
         assert hooks.capture_calls == 1
     finally:
         tk.close()
+
+
+def test_with_tools_and_custom_predict_hook(tmp_path: Any) -> None:
+    class _PushPullModel:
+        is_stateless = True
+
+        def __init__(self) -> None:
+            self.reset_calls = 0
+
+        def reset(self) -> None:
+            self.reset_calls += 1
+
+    model = _PushPullModel()
+    am_a = _am_tool("act_a")
+    am_b = _am_tool("act_b")
+    capture, env = _make_capture(tmp_path)
+    base = ActionModelProvider("robot.pp", am_a, model=model, env=env)
+    sibling = base.with_tools(am_b)
+    assert base.tools() == (am_a,)
+    assert sibling.tools() == (am_b,)
+    assert sibling.name == "robot.pp"
+    sibling.reset()
+    assert model.reset_calls == 1
+
+    # Custom predict= works without prepare_input.
+    res_no_prep = sibling.run(
+        predict=lambda: [1, 2],
+        execute_actions=lambda acts: ChunkOutcome(steps_executed=len(acts)),
+    )
+    assert res_no_prep == RunResult(1, 2, False, False, "max_chunks")
+
+    # prepare_input runs outside env.prediction.
+    predict_mock = Mock(return_value=[1])
+    with pytest.raises(RuntimeError, match="not ready"):
+        sibling.run(
+            prepare_input=Mock(side_effect=RuntimeError("not ready")),
+            predict=predict_mock,
+            execute_actions=Mock(),
+        )
+    predict_mock.assert_not_called()
+
+    # predict= runs inside CapturingEnvClient.prediction and wraps stateless 0-step errors.
+    seen_pid: list[str | None] = []
+    with capture.bind():
+        res_cap = sibling.run(
+            prepare_input=lambda: {"label": "pp-step"},
+            predict=lambda: (
+                seen_pid.append(current_tool_call.get().prediction_id),  # type: ignore[union-attr]
+                [1, 2],
+            )[1],
+            execute_actions=lambda acts: ChunkOutcome(steps_executed=len(acts)),
+            capture_label=lambda obs: obs["label"],
+        )
+    assert res_cap.steps_executed == 2
+    assert len(seen_pid) == 1 and seen_pid[0] is not None
+
+    boom = ValueError("get_action failed")
+    with pytest.raises(ToolPreExecutionError) as info:
+        sibling.run(
+            predict=Mock(side_effect=boom),
+            execute_actions=Mock(),
+        )
+    assert info.value.__cause__ is boom

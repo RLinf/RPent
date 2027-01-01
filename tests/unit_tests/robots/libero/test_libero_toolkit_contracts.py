@@ -602,7 +602,7 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
 
     primitives = toolkit.libero_tools.LiberoPrimitives(
         env=object(),
-        model=object(),
+        model=None,
         sam3_client=SimpleNamespace(segment=segment),
         check_cancelled=lambda: None,
     )

@@ -357,9 +357,14 @@ class _FakeEnv:
 
 
 class _FakeModel:
+    is_stateless = True
+
     def predict(self, obs):
         assert obs["task_descriptions"] == "Put the banana in the bowl."
         return np.ones((15, 8), dtype=np.float32)
+
+    def reset(self) -> None:
+        pass
 
 
 def test_code_policy_builds_robolab_toolkit_without_memory(tmp_path):
@@ -438,6 +443,8 @@ def test_pi05_act_schema_and_decoder_behavior(tmp_path):
     original_copy = raw_actions.copy()
 
     class _StaticModel:
+        is_stateless = True
+
         def __init__(self, output):
             self.output = output
             self.calls = 0
@@ -445,6 +452,9 @@ def test_pi05_act_schema_and_decoder_behavior(tmp_path):
         def predict(self, obs):
             self.calls += 1
             return self.output
+
+        def reset(self) -> None:
+            pass
 
     env = _ContinuingEnv()
     model = _StaticModel(raw_actions)
@@ -495,8 +505,13 @@ def test_pi05_act_schema_and_decoder_behavior(tmp_path):
 )
 def test_pi05_act_rejects_invalid_model_actions(tmp_path, bad_output):
     class _BadModel:
+        is_stateless = True
+
         def predict(self, obs):
             return bad_output
+
+        def reset(self) -> None:
+            pass
 
     env = _FakeEnv()
     toolkit = RoboLabToolkit(
@@ -529,12 +544,17 @@ def test_pi05_act_stops_on_episode_end_and_skips_when_done(tmp_path, end_flag):
             )
 
     class _CountingModel:
+        is_stateless = True
+
         def __init__(self):
             self.calls = 0
 
         def predict(self, obs):
             self.calls += 1
             return np.ones((15, 8), dtype=np.float32)
+
+        def reset(self) -> None:
+            pass
 
     env = _EndingEnv()
     model = _CountingModel()
@@ -558,9 +578,18 @@ def test_pi05_act_stops_on_episode_end_and_skips_when_done(tmp_path, end_flag):
 
 
 def test_robolab_pi05_act_respects_cancel(tmp_path):
-    calls = 0
+    class _CancellingEnv(_FakeEnv):
+        def __init__(self):
+            super().__init__()
+            self.on_step = None
 
-    env = _FakeEnv()
+        def step(self, action):
+            out = super().step(action)
+            if self.on_step is not None:
+                self.on_step()
+            return out
+
+    env = _CancellingEnv()
     model = _FakeModel()
     toolkit = RoboLabToolkit(
         env=env,
@@ -569,14 +598,7 @@ def test_robolab_pi05_act_respects_cancel(tmp_path):
         memory=None,
         output_dir=tmp_path / "run",
     )
-
-    def check_cancelled():
-        nonlocal calls
-        calls += 1
-        if calls >= 5:
-            raise ToolCancelled("cancelled")
-
-    toolkit.raise_if_cancelled = check_cancelled
+    env.on_step = toolkit.cancel_active_and_wait
     with pytest.raises(ToolCancelled):
         toolkit.get_tool("pi05_act").handler(steps=5)
     assert len(env.actions) == 1

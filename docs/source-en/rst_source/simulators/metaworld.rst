@@ -173,7 +173,7 @@ To let the planner call a running WAM worker that supports MetaWorld, add ``--am
      --am-endpoint http://HOST:PORT \
      --output-dir ./runs/metaworld-wam
 
-The planner gets ``wam_act(max_chunks=1)``, which runs up to ``max_chunks`` predicted action chunks (at most 20). Its ``tool_result`` reports ``chunks_executed``, ``steps_executed``, ``terminated``, ``truncated``, and ``stop_reason`` (``"max_chunks"``, ``"episode_ended"``, ``"empty_actions"``, or ``"stopped"``), plus ``stop_detail`` when set.
+The planner gets ``wam_act(max_chunks=1)``, which runs up to ``max_chunks`` predicted action chunks (at most 20). Its ``tool_result`` reports ``chunks_executed``, ``steps_executed``, ``terminated``, ``truncated``, and ``stop_reason`` (``"max_chunks"``, ``"episode_ended"``, ``"empty_actions"``, or ``"stopped"``).
 
 ``wam_act`` is registered only when ``--am-endpoint`` is set; see :doc:`../development/add_action_model` for integration and error-payload details. If a stateless worker fails during prediction before any step runs, ``wam_act`` returns a tool error without capturing post-action state. If a stateful worker fails during prediction or any worker fails after stepping begins, the call aborts with uncertain state.
 

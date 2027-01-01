@@ -13,7 +13,7 @@ import pytest
 from robots.yam import tools
 from robots.yam.primitives import YAM_PI05_MAX_CHUNKS_CAP, YamPrimitives
 from rpent.session import EnvState
-from rpent.tools import tool
+from rpent.tools import ToolResult, tool
 from rpent.tools.exploration import AttemptBudget
 
 
@@ -189,7 +189,7 @@ def test_pi05_executes_five_steps_per_chunk(ready_client, env):
 
     primitives = YamPrimitives(
         env=ready_client,
-        model=SimpleNamespace(predict=predict),
+        model=SimpleNamespace(predict=predict, reset=lambda: None, is_stateless=True),
         check_cancelled=lambda: None,
     )
     with pytest.raises(ValueError, match="use_length=5"):
@@ -201,7 +201,8 @@ def test_pi05_executes_five_steps_per_chunk(ready_client, env):
         primitives.pi05_act(max_chunks=YAM_PI05_MAX_CHUNKS_CAP + 1)
     assert not calls and not env._runtime.commands
     result = primitives.pi05_act(max_chunks=2)
-    assert result["completed"] and result["executed_steps"] == 10
+    assert isinstance(result, ToolResult)
+    assert result.data["completed"] and result.data["executed_steps"] == 10
     assert len(calls) == 2 and len(env._runtime.commands) == 10
 
 
@@ -220,7 +221,11 @@ def test_pi05_rejects_invalid_prediction_before_motion(
 ):
     primitives = YamPrimitives(
         env=ready_client,
-        model=SimpleNamespace(predict=lambda observation: prediction),
+        model=SimpleNamespace(
+            predict=lambda observation: prediction,
+            reset=lambda: None,
+            is_stateless=True,
+        ),
         check_cancelled=lambda: None,
     )
     with pytest.raises(ValueError, match=message):
@@ -233,11 +238,16 @@ def test_pi05_saturates_grippers_without_changing_model_output(ready_client, env
     prediction[:, [6, 13]] = [-0.5, 1.5]
     primitives = YamPrimitives(
         env=ready_client,
-        model=SimpleNamespace(predict=lambda observation: prediction),
+        model=SimpleNamespace(
+            predict=lambda observation: prediction,
+            reset=lambda: None,
+            is_stateless=True,
+        ),
         check_cancelled=lambda: None,
     )
     result = primitives.pi05_act()
-    assert result["executed_steps"] == 5 and len(env._runtime.commands) == 5
+    assert isinstance(result, ToolResult)
+    assert result.data["executed_steps"] == 5 and len(env._runtime.commands) == 5
     assert np.array_equal(np.asarray(env._runtime.commands)[:, [6, 13]], [[0, 1]] * 5)
     assert np.array_equal(prediction[:, [6, 13]], [[-0.5, 1.5]] * 30)
 
@@ -257,7 +267,9 @@ def test_yam_toolkit_mounts_pi05_act_via_action_model_provider(
         calls.append(observation)
         return np.repeat(observation["states"][None, :], 30, axis=0)
 
-    toolkit = toolkit_factory(model=SimpleNamespace(predict=predict))
+    toolkit = toolkit_factory(
+        model=SimpleNamespace(predict=predict, reset=lambda: None, is_stateless=True)
+    )
     assert any(
         isinstance(p, ActionModelProvider) and p.name == "yam.pi05"
         for p in toolkit._providers

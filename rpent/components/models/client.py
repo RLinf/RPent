@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from functools import cached_property
-from typing import Any
+from typing import Any, ClassVar, Protocol
 
 import numpy as np
 
@@ -30,27 +30,31 @@ from rpent.components.models.contracts import (
 from rpent.utils.rpc import RpcClient
 
 
+class ActionModelClient(Protocol):
+    """Minimal lifecycle and statelessness contract shared by all action-model clients."""
+
+    @property
+    def is_stateless(self) -> bool: ...
+
+    def reset(self) -> None: ...
+
+
 class BaseAMClient:
-    """Hold an RPC transport plus the connection's one-time metadata lookup."""
+    """Shared timeout, statelessness, reset, and close lifecycle for AM clients."""
 
-    PREDICT_METHOD: str
-    MODEL_META_METHOD: str
-    is_stateless: bool = False
+    DEFAULT_TIMEOUT_S: float = 30.0
+    PREDICTION_TIMEOUT_S: float = 120.0
+    _IS_STATELESS: ClassVar[bool] = False
 
-    def __init__(self, client: Any, *, timeout_s: float) -> None:
+    def __init__(self, client: Any, *, timeout_s: float | None = None) -> None:
         self._client = client
-        self._timeout_s = float(timeout_s)
+        default = self.PREDICTION_TIMEOUT_S
+        self._timeout_s = float(default if timeout_s is None else timeout_s)
 
-    @cached_property
-    def model_meta(self) -> Any:
-        """Query the worker once and reuse the answer for this connection."""
-        return self._client.call(self.MODEL_META_METHOD, timeout_s=30.0)
-
-    def _predict(self, *args: Any) -> Any:
-        """Forward the subclass's prediction arguments without conversion."""
-        return self._client.call(
-            self.PREDICT_METHOD, args=args, timeout_s=self._timeout_s
-        )
+    @property
+    def is_stateless(self) -> bool:
+        """Whether each prediction is independent of prior calls."""
+        return self._IS_STATELESS
 
     def reset(self) -> None:
         """Clear any session state before a new episode."""
@@ -60,22 +64,38 @@ class BaseAMClient:
         self._client.close()
 
 
-class BaseVLAClient(BaseAMClient):
+class _RpcAMClient(BaseAMClient):
+    """Request-response RPC client with one-time metadata lookup."""
+
+    PREDICT_METHOD: str
+    MODEL_META_METHOD: str
+
+    @cached_property
+    def model_meta(self) -> Any:
+        """Query the worker once and reuse the answer for this connection."""
+        return self._client.call(
+            self.MODEL_META_METHOD, timeout_s=self.DEFAULT_TIMEOUT_S
+        )
+
+    def _predict(self, *args: Any) -> Any:
+        """Forward the subclass's prediction arguments without conversion."""
+        return self._client.call(
+            self.PREDICT_METHOD, args=args, timeout_s=self._timeout_s
+        )
+
+
+class BaseVLAClient(_RpcAMClient):
     """Preserve the VLA RPC contract for existing model clients."""
 
     PREDICT_METHOD = "vla.predict"
     MODEL_META_METHOD = "vla.get_model_meta"
-    _TIMEOUT_S: dict[str, float] = {"default": 30.0, "predict": 120.0}
 
-    def __init__(self, client: Any) -> None:
-        super().__init__(client, timeout_s=self._TIMEOUT_S["predict"])
-
-    def predict(self, obs: Any, options: dict | None = None) -> Any:
+    def predict(self, obs: Any, options: dict[str, Any] | None = None) -> Any:
         """Request a single VLA action chunk from observations and options."""
         return self._predict(obs, options)
 
 
-class BaseWAMClient(BaseAMClient):
+class BaseWAMClient(_RpcAMClient):
     """Client for ``wam.*`` RPCs, with metadata fetched once on connection."""
 
     PREDICT_METHOD = "wam.predict"
@@ -84,16 +104,8 @@ class BaseWAMClient(BaseAMClient):
 
     model_meta: WAMModelMeta
 
-    def __init__(
-        self,
-        client: RpcClient,
-        *,
-        timeout_s: float | None = None,
-    ) -> None:
-        super().__init__(
-            client,
-            timeout_s=timeout_s if timeout_s is not None else self.PREDICTION_TIMEOUT_S,
-        )
+    def __init__(self, client: RpcClient, *, timeout_s: float | None = None) -> None:
+        super().__init__(client, timeout_s=timeout_s)
         # Reading the property connects immediately, and a worker may declare a
         # longer budget than the default. A pinned timeout still wins over it.
         if timeout_s is None:
@@ -114,12 +126,13 @@ class BaseWAMClient(BaseAMClient):
         return not self.uses_sessions
 
     def validate_contract(self, expected: AMControlSpec) -> None:
-        """Require the platform's native control contract in cached metadata."""
+        """Require matching control metadata and a bool ``uses_sessions`` flag."""
         actual = self.model_meta["control"]
         if actual != expected:
             raise ValueError(
                 f"WAM control mismatch: expected={expected!r}, actual={actual!r}"
             )
+        _ = self.uses_sessions
 
     def predict(self, request: WAMRequest) -> WAMPrediction:
         """Request actions and check their shape and values before execution."""

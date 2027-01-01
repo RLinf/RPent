@@ -28,7 +28,11 @@ from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.media import recorded_image
-from rpent.tools.robot import action_model as am
+from rpent.tools.robot.action_model import (
+    ActionModelProvider,
+    EpisodeState,
+    step_actions_with_cancel,
+)
 from rpent.tools.toolkit import Toolkit
 
 
@@ -77,13 +81,13 @@ class RoboLabToolkit(Toolkit):
                 segment_notes=ROBOLAB_ACTION_SEGMENT_NOTES,
             )
         )
-        self._action_model: am.ActionModelProvider | None = None
+        self._action_model: ActionModelProvider | None = None
         if model is not None:
-            self._action_model = am.ActionModelProvider(
+            self._action_model = ActionModelProvider(
                 "robolab.pi05",
                 self.pi05_act,
                 model=model,
-                check_cancelled=lambda: self.raise_if_cancelled(),
+                check_cancelled=self.raise_if_cancelled,
                 episode_state=self._episode_state,
             )
             self.mount(self._action_model)
@@ -167,7 +171,7 @@ class RoboLabToolkit(Toolkit):
             }
         )
 
-    def _episode_state(self) -> am.EpisodeState:
+    def _episode_state(self) -> EpisodeState:
         return (bool(self.env.terminated), bool(self.env.truncated))
 
     @tool(requires_action_model=True, preserve_result=True)
@@ -198,7 +202,7 @@ class RoboLabToolkit(Toolkit):
         res = self._action_model.run(
             prepare_input=lambda: self.env.last_obs,
             decode_actions=_decode,
-            execute_actions=lambda a: am.step_actions_with_cancel(
+            execute_actions=lambda a: step_actions_with_cancel(
                 a,
                 self.env.step,
                 check_cancelled=self.raise_if_cancelled,

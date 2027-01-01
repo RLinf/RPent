@@ -101,9 +101,14 @@ class FakeEnv:
 
 
 class FakeModel:
+    is_stateless = False
+
     def predict(self, observation):
         assert observation["task_descriptions"] == "pick up the cube"
         return np.zeros((2, 7), dtype=np.float32)
+
+    def reset(self) -> None:
+        pass
 
 
 def _primitives(env: FakeEnv, *, model=None, check_cancelled=lambda: None):
@@ -229,6 +234,9 @@ def test_vla_grasp_validates_args_and_wraps_stateless_predict_error():
 
         def predict(self, obs):
             raise RuntimeError("predict boom")
+
+        def reset(self) -> None:
+            pass
 
     stateless = _primitives(env, model=StatelessBoomModel())
     with pytest.raises(ToolPreExecutionError, match="predict boom") as exc_info:

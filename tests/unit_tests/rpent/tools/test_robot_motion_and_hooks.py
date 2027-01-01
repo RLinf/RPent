@@ -580,6 +580,7 @@ def test_close_runtime_clients_and_metaworld_borrows_clients(tmp_path) -> None:
     env.is_success.return_value = False
     wam = Mock()
     wam.predict = Mock()
+    wam.reset = Mock()
     wam.is_stateless = True
 
     tk = build_metaworld_toolkit(

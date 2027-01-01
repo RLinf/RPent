@@ -23,6 +23,7 @@ from typing import Any
 import imageio.v2 as imageio
 import numpy as np
 
+from components.models.rldx.client import RLDXRequest
 from rpent.tools.robot.action_model import (
     ActionModelProvider,
     ChunkOutcome,
@@ -59,6 +60,11 @@ class RLDXSkill:
         self._video_fps = int(os.environ.get("RLDX_VIDEO_FPS", "20"))
         self._video_idx = 0
         self._frames: list[np.ndarray] | None = None
+
+    @property
+    def last_run_committed(self) -> bool:
+        """Whether the most recent ``run()`` committed state to the env or VLA."""
+        return self._last_run_committed
 
     def _load(self) -> None:
         if self._vdi is not None:
@@ -232,18 +238,20 @@ class RLDXSkill:
         last_cmd_close = False
         pending_closes: list[bool] = []
 
-        def _prepare_input() -> dict[str, Any]:
+        def _prepare_input() -> RLDXRequest:
             nonlocal pending_reset, sent_reset
+            reset_flag = pending_reset
             if pending_reset:
                 pending_reset = False
                 sent_reset = True
-                req_reset = getattr(self._vla_client, "request_reset", None)
-                if callable(req_reset):
-                    req_reset()
-            return self._build_obs(prompt)
+            return RLDXRequest(self._build_obs(prompt), {"reset_memory": [reset_flag]})
 
         def _decode_actions(prediction: dict[str, Any]) -> list[Any]:
-            nonlocal pending_closes
+            nonlocal pending_closes, sent_reset, reset_completed
+            if sent_reset:
+                sent_reset = False
+                reset_completed = True
+                self._last_run_committed = True
             horizon = prediction["action.gripper_close"].shape[1]
             eef_pos = np.asarray(prediction["action.end_effector_position"])[0]
             eef_rot = np.asarray(prediction["action.end_effector_rotation"])[0]
@@ -269,8 +277,8 @@ class RLDXSkill:
             return actions
 
         def _execute_actions(actions: Any) -> ChunkOutcome:
-            nonlocal applied, grasp_ever, grasp_obj, last_cmd_close, reset_completed
-            nonlocal eef_min_z, peak_lift, settled, eef_prev, grip_prev, sent_reset
+            nonlocal applied, grasp_ever, grasp_obj, last_cmd_close
+            nonlocal eef_min_z, peak_lift, settled, eef_prev, grip_prev
             step_idx = 0
 
             def _step_one(action: Any) -> None:
@@ -289,10 +297,6 @@ class RLDXSkill:
             outcome = step_actions_with_cancel(
                 actions, _step_one, check_cancelled=self._check_cancelled
             )
-            if sent_reset:
-                sent_reset = False
-                reset_completed = True
-                self._last_run_committed = True
             g_now, g_obj = self._grasp_contact()
             if g_now:
                 grasp_ever = True
@@ -338,6 +342,8 @@ class RLDXSkill:
             run_result.stop_reason == "stopped" and run_result.stop_detail == "settled"
         ):
             status = "settled"
+        elif run_result.stop_reason == "empty_actions":
+            status = "empty_actions"
         else:
             status = "cap"
 
@@ -347,7 +353,7 @@ class RLDXSkill:
         held_apart = bool(last_cmd_close and 0.004 < grip < 0.039)
         grasped_now = bool(grasp_now or held_apart)
         result: dict[str, Any] = {
-            "ok": True,
+            "ok": status != "empty_actions",
             "prompt": prompt,
             "status": status,
             "chunks": run_result.chunks_executed,
@@ -368,9 +374,12 @@ class RLDXSkill:
         return result
 
     def reset(self) -> None:
-        if self._action_model is not None:
+        target = (
+            self._action_model if self._action_model is not None else self._vla_client
+        )
+        if target is not None:
             try:
-                self._action_model.reset()
+                target.reset()
             except Exception:
                 logger.warning(
                     "VLA reset RPC failed; RLDX memory/RTC state may "

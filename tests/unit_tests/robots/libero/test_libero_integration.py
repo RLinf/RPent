@@ -98,6 +98,8 @@ class _Env:
 
 
 class _Model:
+    is_stateless = False
+
     def predict(self, observation):
         assert observation["task_descriptions"] == "pick up the bowl"
         return np.ones((2, 7), np.float32)
@@ -106,12 +108,12 @@ class _Model:
         pass
 
 
-def _primitives(env, molmo_client=None):
+def _primitives(env, molmo_client=None, check_cancelled=lambda: None):
     return LiberoPrimitives(
         env=env,
         model=_Model(),
         sam3_client=SimpleNamespace(),
-        check_cancelled=lambda: None,
+        check_cancelled=check_cancelled,
         molmo_client=molmo_client,
     )
 
@@ -121,7 +123,11 @@ def test_wam_refreshes_observations_and_stops_on_native_end(terminated, truncate
     env = Mock(terminated=False, truncated=False, return_all_frames=False)
     env.raw_obs.side_effect = [{"position": 0}, {"position": 1}]
     env.reset.return_value = (_obs(0), {})
-    model = Mock(predict=Mock(return_value=np.zeros((16, 7))), is_stateless=False)
+    model = Mock(
+        predict=Mock(return_value=np.zeros((16, 7))),
+        reset=Mock(),
+        is_stateless=False,
+    )
     model.wam.model_meta = {"backend": "test"}
     primitives = LiberoPrimitives(env, model, Mock(), lambda: None, policy_kind="wam")
     primitives.reset()
@@ -159,7 +165,7 @@ def test_wam_toolkit_rejects_motion_after_episode_end(tmp_path, monkeypatch, ter
     toolkit = libero_toolkit.LiberoToolkit(
         runtime_kwargs={
             "env": env,
-            "model": Mock(predict=Mock(), is_stateless=False),
+            "model": Mock(predict=Mock(), reset=Mock(), is_stateless=False),
             "sam3_client": Mock(),
         },
         dashboard_events=NullDashboardEventSink(),
@@ -355,11 +361,11 @@ def test_action_capture_keeps_confirmed_prefix(
             Mock(side_effect=[(_obs(1), 0, False, False, {}), RuntimeError("step")]),
         )
     elif failure == "cancel":
-        monkeypatch.setattr(
-            primitives,
-            "_check_cancelled",
-            Mock(side_effect=[None, ToolCancelled("cancel")]),
+        primitives = _primitives(
+            primitives.env,
+            check_cancelled=Mock(side_effect=[None, ToolCancelled("cancel")]),
         )
+        primitives.reset()
     else:
         primitives.start_recording()
         monkeypatch.setattr(
@@ -409,14 +415,14 @@ def test_policy_actions_survive_video_failure(
 
 
 def test_cancelling_a_prediction_before_execution_records_no_actions(
-    captured_primitives, monkeypatch
+    captured_primitives,
 ):
     primitives, capture = captured_primitives
-    monkeypatch.setattr(
-        primitives,
-        "_check_cancelled",
-        Mock(side_effect=[None, None, ToolCancelled("cancel")]),
+    primitives = _primitives(
+        primitives.env,
+        check_cancelled=Mock(side_effect=[None, None, ToolCancelled("cancel")]),
     )
+    primitives.reset()
     with capture.bind(), pytest.raises(ToolCancelled):
         primitives._vlm_chunk("pick up the bowl")
     (prediction,) = capture.state.prediction_records()

@@ -457,10 +457,10 @@ def test_awomo05_predict_base_exception_propagates_and_invalidates(
 
     env, policy, primitive = policy_runtime("awomo05")
 
-    def boom(_obs=None):
+    def boom():
         raise exc_cls("interrupted")
 
-    policy.predict = boom
+    policy.get_action = boom
     with pytest.raises(exc_cls):
         primitive.awomo05_act(max_chunks=1)
     with pytest.raises(ExecutionSyncError):
@@ -472,10 +472,10 @@ def test_awomo05_predict_tool_refused_propagates_without_invalidating(policy_run
 
     env, policy, primitive = policy_runtime("awomo05")
 
-    def refuse(_obs=None):
+    def refuse():
         raise ToolRefusedError("early refusal", code="early_refusal")
 
-    policy.predict = refuse
+    policy.get_action = refuse
     with pytest.raises(ToolRefusedError, match="early refusal") as exc_info:
         primitive.awomo05_act(max_chunks=1)
     assert exc_info.value.code == "early_refusal"

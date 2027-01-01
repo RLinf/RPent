@@ -14,17 +14,25 @@
 
 """Action-model rollout engine and :class:`ActionModelProvider`."""
 
+from __future__ import annotations
+
+import inspect
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
-from typing import Any, Literal, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn
 
 import numpy as np
 
-from rpent import tools as rt
 from rpent.session.env_capture import CapturingEnvClient
+from rpent.tools.base import Tool, ToolPreExecutionError, ToolRefusedError
+from rpent.tools.protocol import BaseToolProvider
+from rpent.tools.toolkit import ToolCancelled
 
-_POST_STEP_ERRORS = (rt.ToolRefusedError, rt.ToolPreExecutionError)
-_PASSTHROUGH_ERRORS = (rt.ToolCancelled, *_POST_STEP_ERRORS)
+if TYPE_CHECKING:
+    from rpent.components.models.client import ActionModelClient
+
+_POST_STEP_ERRORS = (ToolRefusedError, ToolPreExecutionError)
+_PASSTHROUGH_ERRORS = (ToolCancelled, *_POST_STEP_ERRORS)
 EpisodeState = tuple[bool, bool]
 
 
@@ -62,11 +70,21 @@ def _read_state(fn: Callable[[], EpisodeState] | None) -> EpisodeState:
     if (
         isinstance(state, tuple)
         and len(state) == 2
-        and type(state[0]) is bool
-        and type(state[1]) is bool
+        and all(type(flag) is bool for flag in state)
     ):
         return state
     raise TypeError(f"Expected (terminated, truncated) bool pair, got {state!r}")
+
+
+def _require_attr(model: Any, attr: str, *, require_callable: bool = True) -> None:
+    try:
+        member = inspect.getattr_static(model, attr)
+    except AttributeError as exc:
+        raise TypeError(f"Model must define {attr!r}") from exc
+    if require_callable and not (
+        callable(member) or isinstance(member, (staticmethod, classmethod))
+    ):
+        raise TypeError(f"Model.{attr} must be callable")
 
 
 def _reraise_post_step_error(steps_executed: int, exc: BaseException) -> NoReturn:
@@ -83,19 +101,7 @@ def step_actions_with_cancel(
     episode_state: Callable[[], EpisodeState] | None = None,
     stop_when: Callable[[int, Any], bool | str | None] | None = None,
 ) -> ChunkOutcome:
-    """Step through one chunk with cancellation and early-stop checks.
-
-    Args:
-        actions: Non-string sequence or 1D+ array of actions to execute.
-        step_action: Callable that executes a single action.
-        check_cancelled: Optional cancellation callback invoked before each step.
-        episode_state: Optional ``() -> (terminated, truncated)`` probe.
-        stop_when: Optional ``(steps_executed, step_output) -> bool | str | None``
-            predicate that ends the chunk early when truthy.
-
-    Returns:
-        A :class:`ChunkOutcome` summarizing executed steps and stop state.
-    """
+    """Step through one chunk with cancellation, episode-end, and stop checks."""
     steps = 0
     try:
         for action in _validate_actions(actions):
@@ -113,14 +119,14 @@ def step_actions_with_cancel(
     return ChunkOutcome(steps, *_read_state(episode_state))
 
 
-class ActionModelProvider(rt.BaseToolProvider):
+class ActionModelProvider(BaseToolProvider):
     """Own an action-model client, rollout engine, and tool registration."""
 
     def __init__(
         self,
         namespace: str,
-        *tools: rt.Tool[Any],
-        model: Any,
+        *tools: Tool[Any],
+        model: ActionModelClient,
         env: Any = None,
         check_cancelled: Callable[[], None] | None = None,
         episode_state: Callable[[], EpisodeState] | None = None,
@@ -128,7 +134,9 @@ class ActionModelProvider(rt.BaseToolProvider):
         """Bind an action-model client, rollout hooks, and tool declarations."""
         if model is None or not tools:
             raise ValueError("ActionModelProvider requires a model and >= 1 tool")
-        if not all(isinstance(t, rt.Tool) and t.requires_action_model for t in tools):
+        _require_attr(model, "reset")
+        _require_attr(model, "is_stateless", require_callable=False)
+        if not all(isinstance(t, Tool) and t.requires_action_model for t in tools):
             raise TypeError("ActionModelProvider requires action-model Tools")
         super().__init__(namespace)
         self._model = model
@@ -137,54 +145,53 @@ class ActionModelProvider(rt.BaseToolProvider):
         self._episode_state = episode_state
         self._tools = tuple(tools)
 
+    def with_tools(self, *tools: Tool[Any]) -> ActionModelProvider:
+        """Return a sibling provider sharing this model and runtime hooks."""
+        return ActionModelProvider(
+            self.name,
+            *tools,
+            model=self._model,
+            env=self._env,
+            check_cancelled=self._cancel,
+            episode_state=self._episode_state,
+        )
+
     def reset(self) -> None:
         """Reset any session state held by the underlying model client."""
         self._model.reset()
 
-    def tools(self) -> Sequence[rt.Tool[Any]]:
+    def tools(self) -> Sequence[Tool[Any]]:
         """Return the action-model tools published by this provider."""
         return self._tools
-
-    def _predict(self, obs: Any, *, steps: int, stateless: bool) -> Any:
-        try:
-            return self._model.predict(obs)
-        except Exception as exc:
-            if steps > 0 or not stateless or isinstance(exc, _PASSTHROUGH_ERRORS):
-                raise
-            raise rt.ToolPreExecutionError(
-                str(exc), code="action_model_predict_failed"
-            ) from exc
 
     def run(
         self,
         *,
-        prepare_input: Callable[[], Any],
+        prepare_input: Callable[[], Any] | None = None,
         execute_actions: Callable[[Any], ChunkOutcome],
+        predict: Callable[[], Any] | None = None,
         decode_actions: Callable[[Any], Any] | None = None,
         max_chunks: int = 1,
         capture_label: str | Callable[[Any], str] | None = None,
     ) -> RunResult:
-        """Run up to ``max_chunks`` bounded predict-and-execute cycles.
-
-        Handles cancellation, episode-end checks, stateless pre-execution error
-        wrapping, optional :class:`CapturingEnvClient` prediction tagging across
-        both prediction and execution, and post-step error escalation.
-        """
+        """Run up to ``max_chunks`` bounded predict-and-execute cycles."""
         if type(max_chunks) is not int or max_chunks < 1:
             raise ValueError(f"max_chunks must be a positive int, got {max_chunks!r}")
-        stateless = getattr(self._model, "is_stateless", False)
-        if not isinstance(stateless, bool):
+        if predict is None:
+            if prepare_input is None:
+                raise ValueError("prepare_input is required when predict is omitted")
+            _require_attr(self._model, "predict")
+        stateless = self._model.is_stateless
+        if type(stateless) is not bool:
             raise ValueError(f"model.is_stateless must be a bool, got {stateless!r}")
         capturing = isinstance(self._env, CapturingEnvClient)
-        chunks = 0
-        steps = 0
-        state: EpisodeState = (False, False)
+        chunks, steps, state = 0, 0, (False, False)
         try:
             for _ in range(max_chunks):
                 self._cancel()
                 if any(state := _read_state(self._episode_state)):
                     return RunResult(chunks, steps, *state, "episode_ended")
-                obs = prepare_input()
+                obs = prepare_input() if prepare_input is not None else None
                 self._cancel()
                 if any(state := _read_state(self._episode_state)):
                     return RunResult(chunks, steps, *state, "episode_ended")
@@ -195,7 +202,20 @@ class ActionModelProvider(rt.BaseToolProvider):
                     else nullcontext()
                 )
                 with ctx:
-                    pred = self._predict(obs, steps=steps, stateless=stateless)
+                    try:
+                        pred = (
+                            predict()
+                            if predict is not None
+                            else self._model.predict(obs)
+                        )
+                    except _PASSTHROUGH_ERRORS:
+                        raise
+                    except Exception as exc:
+                        if steps == 0 and stateless:
+                            raise ToolPreExecutionError(
+                                str(exc), code="action_model_predict_failed"
+                            ) from exc
+                        raise
                     raw = pred.get("actions") if isinstance(pred, Mapping) else pred
                     actions = _validate_actions(
                         decode_actions(pred) if decode_actions is not None else raw

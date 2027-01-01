@@ -25,7 +25,7 @@ from pydantic import BeforeValidator, Field
 
 from robots.franka.tools import FrankaPrimitives, coerce_vec3
 from rpent.session import EnvState, StepRecord
-from rpent.tools import Tool, ToolResult, tool
+from rpent.tools import ToolResult, tool
 from rpent.tools.media import recorded_image
 from rpent.tools.robot.action_model import (
     ActionModelProvider,
@@ -87,9 +87,8 @@ class DualFrankaPrimitives(FrankaPrimitives):
         check_cancelled: Callable[[], None],
         sam3_client: Any | None = None,
         vla_instruction: str | None = None,
-        wrap_action_model: Callable[[Tool[Any]], Tool[Any]] | None = None,
     ) -> None:
-        super().__init__(
+        self._init_base(
             env=env,
             model=model,
             task_description=task_description,
@@ -97,16 +96,18 @@ class DualFrankaPrimitives(FrankaPrimitives):
         )
         self._sam3_client = sam3_client
         self._vla_instruction = vla_instruction or task_description
-        if model is not None:
-            vla_tools = (self.vla_right_grasp, self.vla_handoff, self.vla_left_place)
-            if wrap_action_model is not None:
-                vla_tools = tuple(wrap_action_model(t) for t in vla_tools)
-            self.action_model = ActionModelProvider(
+        self.action_model = (
+            ActionModelProvider(
                 "dual_franka.vla",
-                *vla_tools,
+                self.vla_right_grasp,
+                self.vla_handoff,
+                self.vla_left_place,
                 model=model,
                 check_cancelled=check_cancelled,
             )
+            if model is not None
+            else None
+        )
 
     @tool
     def move_delta(

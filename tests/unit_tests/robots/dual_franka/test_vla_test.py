@@ -59,7 +59,7 @@ def make_session(tmp_path, *, fail=False, terminate=False):
     }
     s = DeploymentTest(
         env,
-        SimpleNamespace(predict=predict),
+        SimpleNamespace(predict=predict, reset=lambda: None, is_stateless=False),
         tmp_path,
         workspace,
         "pick",

@@ -148,6 +148,8 @@ def test_dashboard_lists_wam_component_only_with_endpoint(endpoint, tmp_path):
 
 
 def test_runtime_owner_releases_worker_when_toolkit_construction_fails(tmp_path):
+    from unittest.mock import create_autospec
+
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.memory import MemoryManager
     from tests.unit_tests.robots.metaworld.test_contracts import adapter_harness
@@ -155,7 +157,7 @@ def test_runtime_owner_releases_worker_when_toolkit_construction_fails(tmp_path)
     _, _, env, _ = adapter_harness()
     env.last_obs = {**observation(), "steps": 0, "camera": {}}
     env.get_obs = Mock(side_effect=RuntimeError("state capture failed"))
-    wam = Mock(spec=MetaWorldWAMClient)
+    wam = create_autospec(MetaWorldWAMClient, instance=True)
     wam.is_stateless = True
     runtime_kwargs = {"env_client": env, "wam_client": wam}
     with pytest.raises(RuntimeError, match="state capture failed"):
