@@ -25,13 +25,9 @@ from pydantic import BeforeValidator, Field
 
 from robots.franka.tools import FrankaPrimitives, coerce_vec3
 from rpent.session import EnvState, StepRecord
-from rpent.tools import ToolResult, tool
+from rpent.tools import Tool, ToolResult, tool
 from rpent.tools.media import recorded_image
-from rpent.tools.robot.action_model import (
-    ActionModelProvider,
-    ChunkOutcome,
-    step_actions_with_cancel,
-)
+from rpent.tools.robot.action_model import ChunkOutcome, step_actions_with_cancel
 
 
 def coerce_arm(value: Any) -> str:
@@ -87,26 +83,22 @@ class DualFrankaPrimitives(FrankaPrimitives):
         check_cancelled: Callable[[], None],
         sam3_client: Any | None = None,
         vla_instruction: str | None = None,
+        wrap_action_tool: Callable[[Tool[Any]], Tool[Any]] | None = None,
     ) -> None:
-        self._init_base(
+        self._sam3_client = sam3_client
+        self._vla_instruction = vla_instruction or task_description
+        super().__init__(
             env=env,
             model=model,
             task_description=task_description,
             check_cancelled=check_cancelled,
-        )
-        self._sam3_client = sam3_client
-        self._vla_instruction = vla_instruction or task_description
-        self.action_model = (
-            ActionModelProvider(
-                "dual_franka.vla",
+            action_model_namespace="dual_franka.vla",
+            action_model_tools=(
                 self.vla_right_grasp,
                 self.vla_handoff,
                 self.vla_left_place,
-                model=model,
-                check_cancelled=check_cancelled,
-            )
-            if model is not None
-            else None
+            ),
+            wrap_action_tool=wrap_action_tool,
         )
 
     @tool

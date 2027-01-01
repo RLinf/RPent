@@ -99,6 +99,7 @@ def make_primitive(robot, action_size=None, model=None):
         primitive = RoboCasaPrimitives.__new__(RoboCasaPrimitives)
         primitive.env = env
         primitive._check_cancelled = lambda: None
+        primitive._rldx = SimpleNamespace(desync=False)
         primitive._vla_desync = False
         primitive.action_model = (
             ActionModelProvider(
@@ -301,24 +302,81 @@ def test_robotwin_rejects_wrong_layout_and_terminal_episode():
 
 
 def test_robocasa_reseeds_vla_after_direct_action():
+    from robots.robocasa.rldx_skill import RLDXSkill
+
     primitive = make_primitive("robocasa")
-    primitive._rldx = SimpleNamespace(run=Mock(return_value={}))
+    primitive.env.last_obs.update(
+        {
+            "language": "open drawer",
+            "robot0_eef_pos": np.zeros(3),
+            "robot0_base_pos": np.zeros(3),
+            "robot0_base_quat": np.array([0.0, 0.0, 0.0, 1.0]),
+            "robot0_gripper_qpos": np.zeros(2),
+            "robot0_base_to_eef_pos": np.zeros(3),
+            "robot0_base_to_eef_quat": np.array([0.0, 0.0, 0.0, 1.0]),
+        }
+    )
+    primitive.env.grasp_contact = lambda: (False, None)
+    primitive.env.check_success = lambda: False
+    primitive.env.reassemble_env_action = lambda action: np.zeros(12)
+    primitive.env.render_camera = lambda *args, **kwargs: np.zeros(
+        (4, 4, 3), dtype=np.uint8
+    )
+
+    class _Vla:
+        is_stateless = False
+
+        def __init__(self) -> None:
+            self.reset_flags: list[list[bool]] = []
+
+        def reset(self) -> None:
+            pass
+
+        def get_modality_config(self) -> dict[str, object]:
+            return {"video_delta_indices": [0], "hist_maxlen": 2}
+
+        def predict(self, obs, options=None) -> dict[str, np.ndarray]:
+            self.reset_flags.append(list((options or {}).get("reset_memory", [])))
+            return {
+                "action.end_effector_position": np.zeros((1, 1, 3)),
+                "action.end_effector_rotation": np.zeros((1, 1, 3)),
+                "action.gripper_close": np.zeros((1, 1, 1)),
+                "action.base_motion": np.zeros((1, 1, 4)),
+                "action.control_mode": np.zeros((1, 1, 1)),
+            }
+
+    vla = _Vla()
+    primitive.action_model = ActionModelProvider(
+        "robocasa.rldx",
+        primitive.rldx_skill,
+        primitive.rldx_arm,
+        model=vla,
+        env=primitive.env,
+    )
+    primitive._rldx = RLDXSkill(
+        primitive.env, vla_client=vla, action_model=primitive.action_model
+    )
+    primitive._rldx.VLA_OBS_RES = 4
+    primitive._rldx._unmap = lambda _fields: np.zeros(12)
+    primitive._vla_desync = False
+
     primitive.execute_action([0.0] * 12)
-    primitive.env.last_obs["language"] = "open drawer"
+    assert primitive._vla_desync is True
     kwargs = {
         "base_clip": None,
         "max_chunks": 1,
         "use_prompt": False,
-        "prompt": None,
+        "prompt": "open drawer",
         "force_reset": False,
         "n_action_steps": 1,
         "settle_patience": 1,
         "settle_eps": 0.0,
     }
     primitive.run_rldx_skill(**kwargs)
-    assert primitive._rldx.run.call_args.kwargs["force_reset"] is True
+    assert vla.reset_flags == [[True]]
+    assert primitive._vla_desync is False
     primitive.run_rldx_skill(**kwargs)
-    assert primitive._rldx.run.call_args.kwargs["force_reset"] is False
+    assert vla.reset_flags == [[True], [False]]
 
 
 def test_cancelled_direct_action_does_not_step(robot):

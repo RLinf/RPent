@@ -554,18 +554,8 @@ class DualFrankaToolkit(FrankaToolkit):
             ),
         ]
 
-    def _mount_action_model(self) -> None:
-        provider = self._primitives.action_model
-        if provider is None:
-            return
-        self.mount(
-            provider.with_tools(
-                *(
-                    t.with_handler(partial(self._guard_motion, t))
-                    for t in provider.tools()
-                )
-            )
-        )
+    def _wrap_action_tool(self, definition: Tool[Any]) -> Tool[Any]:
+        return definition.with_handler(partial(self._guard_motion, definition))
 
     def _register_tools(self) -> None:
         state_handlers = {

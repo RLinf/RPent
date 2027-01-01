@@ -27,7 +27,7 @@ from components.models.awomo05.client import REPLAN_STEPS as AWOMO05_REPLAN_STEP
 from components.models.awomo05.client import Awomo05Client
 from components.models.lingbot.client import LingBotVLAClient
 from components.models.openpi.client import Pi05VLAClient
-from components.models.rldx.client import RLDXRequest, RoboCasaVLAClient
+from components.models.rldx.client import RoboCasaVLAClient
 from components.models.vpp2.client import (
     ACTION_HORIZON as VPP2_ACTION_HORIZON,
 )
@@ -234,10 +234,11 @@ def test_vpp2_single_arg_predict_validates_instruction_and_output() -> None:
         client.predict({"instruction": "pick block"})
 
 
-def test_rldx_request_and_reset() -> None:
+def test_rldx_predict_and_reset() -> None:
     assert list(inspect.signature(RoboCasaVLAClient.predict).parameters) == [
         "self",
-        "request",
+        "obs",
+        "options",
     ]
     rpc = Mock(call=Mock(return_value={"actions": np.zeros((1, 12))}))
     client = RoboCasaVLAClient(rpc)
@@ -247,17 +248,13 @@ def test_rldx_request_and_reset() -> None:
     assert not hasattr(client, "request_reset")
     assert not hasattr(client, "reset_session")
 
-    # Single-arg RLDXRequest without options sends None.
-    client.predict(RLDXRequest({"obs": 1}))
+    # predict without options sends None.
+    client.predict({"obs": 1})
     assert rpc.call.call_args.kwargs["args"] == ({"obs": 1}, None)
 
-    # Single-arg RLDXRequest with options forwards them.
-    client.predict(RLDXRequest({"obs": 2}, {"reset_memory": [True]}))
+    # predict with options forwards them.
+    client.predict({"obs": 2}, {"reset_memory": [True]})
     assert rpc.call.call_args.kwargs["args"] == ({"obs": 2}, {"reset_memory": [True]})
-
-    # Non-RLDXRequest inputs are rejected.
-    with pytest.raises(TypeError, match="Expected RLDXRequest"):
-        client.predict({"obs": 3})  # type: ignore[arg-type]
 
     # Metadata and reset use DEFAULT_TIMEOUT_S.
     client.get_modality_config()

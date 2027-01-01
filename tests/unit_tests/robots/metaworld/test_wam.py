@@ -233,12 +233,12 @@ def test_rejects_incompatible_worker_before_prediction(change):
     ("uses_sessions", "expected_stateless"),
     [(False, True), (True, False)],
 )
-def test_wam_client_uses_sessions_and_is_stateless(uses_sessions, expected_stateless):
+def test_wam_client_is_stateless(uses_sessions, expected_stateless):
     rpc = Mock()
     rpc.call.return_value = metadata(uses_sessions=uses_sessions)
     model = MetaWorldWAMClient(rpc)
-    assert model.uses_sessions is uses_sessions
     assert model.is_stateless is expected_stateless
+    assert not hasattr(model, "uses_sessions")
 
 
 @pytest.mark.parametrize("bad_value", [None, "false", 0])

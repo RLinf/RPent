@@ -16,16 +16,9 @@
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import Any
 
 from rpent.components.models.client import BaseAMClient
-
-
-class RLDXRequest(NamedTuple):
-    """Single-argument prediction bundle for :class:`RoboCasaVLAClient`."""
-
-    obs: dict[str, Any]
-    options: dict[str, Any] | None = None
 
 
 class RoboCasaVLAClient(BaseAMClient):
@@ -42,13 +35,15 @@ class RoboCasaVLAClient(BaseAMClient):
             timeout_s=self.DEFAULT_TIMEOUT_S,
         )
 
-    def predict(self, request: RLDXRequest) -> dict[str, Any]:
-        """Run inference from an ``RLDXRequest``; returns raw actions dict."""
-        if not isinstance(request, RLDXRequest):
-            raise TypeError(f"Expected RLDXRequest, got {type(request).__name__}")
+    def predict(
+        self,
+        obs: dict[str, Any],
+        options: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Run inference from an observation dict; returns raw actions dict."""
         return self._client.call(
             "vla.predict",
-            args=(request.obs, request.options),
+            args=(obs, options),
             timeout_s=self._timeout_s,
         )
 

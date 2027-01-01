@@ -93,6 +93,7 @@ class MetaWorldAdapter:
         self.env = env
         self.obs = env.last_obs
         self.check_cancelled = check_cancelled
+        self.action_model: ActionModelProvider | None = None
         self._world_frame_id = f"metaworld_world/{uuid4().hex[:12]}"
         # MetaWorld Sawyer action[3] is an effort command in [-1=open, +1=close];
         # retain the last effort so gripper=None preserves clamping force instead
@@ -198,25 +199,23 @@ class MetaWorldAdapter:
         """Read the native MetaWorld success accumulator for finalization."""
         return bool(self.env.is_success())
 
-
-class _MetaWorldWamTools:
-    """Hold MetaWorld WAM tool state without a forward-captured provider closure."""
-
-    def __init__(
+    def bind_wam(
         self,
-        adapter: MetaWorldAdapter,
-        *,
         wam_client: Any,
-        check_cancelled: Callable[[], None],
-    ) -> None:
-        self._adapter = adapter
+        *,
+        check_cancelled: Callable[[], None] | None = None,
+    ) -> ActionModelProvider:
+        """Bind a WAM client and return its :class:`ActionModelProvider`."""
         self.action_model = ActionModelProvider(
             "metaworld.wam",
             self.wam_act,
             model=wam_client,
-            check_cancelled=check_cancelled,
-            episode_state=adapter.episode_state,
+            check_cancelled=self.check_cancelled
+            if check_cancelled is None
+            else check_cancelled,
+            episode_state=self.episode_state,
         )
+        return self.action_model
 
     @tool(requires_action_model=True, preserve_result=True)
     def wam_act(
@@ -237,9 +236,11 @@ class _MetaWorldWamTools:
         Returns ``tool_result`` with ``chunks_executed``, ``steps_executed``,
         ``terminated``, ``truncated``, and ``stop_reason``.
         """
+        if self.action_model is None:
+            raise RuntimeError("wam_act requires a WAM client")
         res = self.action_model.run(
-            prepare_input=self._adapter.get_policy_observation,
-            execute_actions=self._adapter.execute_action_chunk,
+            prepare_input=self.get_policy_observation,
+            execute_actions=self.execute_action_chunk,
             max_chunks=max_chunks,
         )
         return ToolResult(
@@ -300,12 +301,9 @@ def build_metaworld_toolkit(
         )
         toolkit.mount(PerceptionToolProvider(store, segmenter=sam3, state=env_state))
         if wam_client is not None:
-            wam_tools = _MetaWorldWamTools(
-                adapter,
-                wam_client=wam_client,
-                check_cancelled=toolkit.raise_if_cancelled,
+            toolkit.mount(
+                adapter.bind_wam(wam_client, check_cancelled=toolkit.raise_if_cancelled)
             )
-            toolkit.mount(wam_tools.action_model)
         toolkit.capture_initial_state()
         return toolkit
     except BaseException:

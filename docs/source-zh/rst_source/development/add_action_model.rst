@@ -25,7 +25,7 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
      -> encode -> predict_native -> decode
      -> action chunk -> env_client.chunk_step / step_actions_with_cancel -> simulator
 
-所有 WAM 与 VLA 客户端均满足 ``ActionModelClient``\ （``reset()`` 以及布尔字段或属性 ``is_stateless``）：请求-响应式客户端同时暴露 ``predict(observation)``\ （包括 ``BaseWAMClient``、``MetaWorldWAMClient``、``LiberoWAMClient``、``RoboTwinWAMClient``、``Pi05VLAClient``、``LingBotVLAClient``、``VPP2Client``、``RoboCasaVLAClient`` 与 ``XPolicyLabVLAClient``）；推拉式 ``Awomo05Client`` 则经 ``ActionModelProvider.run(..., predict=...)`` 调用 ``update_obs`` / ``get_action``。
+所有 WAM 与 VLA 客户端均暴露 ``reset()`` 以及布尔字段或属性 ``is_stateless``：请求-响应式客户端同时暴露 ``predict(...)``\ （包括 ``BaseWAMClient``、``MetaWorldWAMClient``、``LiberoWAMClient``、``RoboTwinWAMClient``、``Pi05VLAClient``、``LingBotVLAClient``、``VPP2Client``、``RoboCasaVLAClient`` 与 ``XPolicyLabVLAClient``）；``RoboCasaVLAClient``\ （双参数 ``predict(obs, options=None)``）与推拉式 ``Awomo05Client``\ （``update_obs`` / ``get_action``）经 ``ActionModelProvider.run(..., predict=...)`` 调用。
 
 全部九个动作模型机器人（``metaworld``、``libero``、``robolab``、``franka``、``yam``、``dual_franka``、``robotwin``、``robocasa`` 与 ``robodojo``）均声明标准的 ``@tool(requires_action_model=True, ...)`` 方法，经 ``Toolkit.mount(ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...))`` 挂载，并通过 ``ActionModelProvider.run(...)`` 与 ``step_actions_with_cancel`` 执行有界推理循环。平台 toolkit 负责注册、取消、状态采集和录制；需要单次调用校验或回执的机器人可在传入 ``ActionModelProvider`` 前或挂载后包装工具。
 
@@ -49,7 +49,7 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
    * - ``rpent/components/models/backends.py``
      - 统一注册公共部署参数，将 VLA/WAM 配置解析为 ``AMConfig``，按指定 Python、工作目录和 GPU 启动 worker。
    * - ``rpent/tools/robot/action_model.py``
-     - 定义消费端静态协议 ``ActionModelClient``\ （``is_stateless``、``reset``）、``EpisodeState``、``ChunkOutcome``、``RunResult``、``step_actions_with_cancel`` 与 ``ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...)``，提供有界动作模型执行、预测采集、取消检查、重置与错误映射。
+     - 定义 ``EpisodeState``、``ChunkOutcome``、``RunResult``、``step_actions_with_cancel`` 与 ``ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...)``，提供有界动作模型执行、预测采集、取消检查、重置与错误映射。
    * - ``components/models/openpi/client.py``
      - 为 Pi0.5 适配平台观测和模型输出；其他 VLA 接入提供各自的模型客户端。
    * - ``<model>/runtime_config.py``
@@ -65,9 +65,9 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
 
   ``EpisodeState`` 是 ``tuple[bool, bool]`` 的类型别名（表示 ``(terminated, truncated)``）；``ChunkOutcome`` 为包含 ``steps_executed``、``terminated``、``truncated``、``stopped`` 与 ``stop_detail`` 的 ``NamedTuple``；``RunResult`` 为包含 ``chunks_executed``、``steps_executed``、``terminated``、``truncated``、``stop_reason`` 与 ``stop_detail`` 的 ``NamedTuple``。
 
-  ``Pi05VLAClient`` 与 ``XPolicyLabVLAClient`` 继承 ``BaseVLAClient``\ （保留 ``predict(obs, options=None)`` 与 ``vla.get_model_meta`` 契约）。``LingBotVLAClient`` 与 ``VPP2Client``\ （单参数 ``observation``）、``RoboCasaVLAClient``\ （结构化 ``RLDXRequest(obs, options=None)`` ``NamedTuple``，拒绝其他类型）以及 ``Awomo05Client``\ （推拉式 ``update_obs`` / ``get_action`` RPC，不定义 ``predict``）均直接继承 ``BaseAMClient``。``BaseAMClient._IS_STATELESS`` 默认为 ``False``\ （通过只读属性 ``is_stateless`` 暴露，保守处理），``BaseAMClient.reset()`` 默认为空操作：``Pi05VLAClient``、``LingBotVLAClient``、``VPP2Client`` 设为 ``_IS_STATELESS = True``，``RoboCasaVLAClient``、``Awomo05Client``、``XPolicyLabVLAClient`` 继承 ``_IS_STATELESS = False``。
+  ``Pi05VLAClient`` 与 ``XPolicyLabVLAClient`` 继承 ``BaseVLAClient``\ （保留 ``predict(obs, options=None)`` 与 ``vla.get_model_meta`` 契约）。``LingBotVLAClient`` 与 ``VPP2Client``\ （单参数 ``observation``）、``RoboCasaVLAClient``\ （双参数 ``predict(obs, options=None)``）以及 ``Awomo05Client``\ （推拉式 ``update_obs`` / ``get_action`` RPC，不定义 ``predict``）均直接继承 ``BaseAMClient``。``BaseAMClient._IS_STATELESS`` 默认为 ``False``\ （通过只读属性 ``is_stateless`` 暴露，保守处理），``BaseAMClient.reset()`` 默认为空操作：``Pi05VLAClient``、``LingBotVLAClient``、``VPP2Client`` 设为 ``_IS_STATELESS = True``，``RoboCasaVLAClient``、``Awomo05Client``、``XPolicyLabVLAClient`` 继承 ``_IS_STATELESS = False``。
 
-  ``BaseWAMClient.uses_sessions`` 校验 ``model_meta`` 中的布尔字段 ``uses_sessions``，``BaseWAMClient.validate_contract`` 一并校验 ``control`` 与 ``uses_sessions``，``BaseWAMClient.is_stateless`` 返回 ``not self.uses_sessions``\ （``LiberoWAMClient`` 和 ``RoboTwinWAMClient`` 转发 ``is_stateless``）。``ActionModelProvider`` 将 ``model`` 标注为静态 ``Protocol`` ``ActionModelClient``，在 ``__init__`` 中用 ``inspect.getattr_static`` 静态校验 ``reset`` 与 ``is_stateless``\ （不触发 property getter），未传入 ``predict=`` 钩子时在 ``run()`` 中校验可调用的 ``predict``，并在 ``run()`` 中直接读取 ``self._model.is_stateless``，值非 ``bool`` 时抛出 ``ValueError``。
+  ``BaseWAMClient.is_stateless`` 校验 ``model_meta`` 中的布尔字段 ``uses_sessions`` 并取反（``BaseWAMClient.validate_contract`` 一并校验 ``control`` 与 ``uses_sessions``；``LiberoWAMClient`` 和 ``RoboTwinWAMClient`` 转发 ``is_stateless``）。``ActionModelProvider`` 在 ``__init__`` 中用 ``inspect.getattr_static`` 静态校验 ``reset`` 与 ``is_stateless``\ （不触发 property getter），未传入 ``predict=`` 钩子时在 ``run()`` 中校验可调用的 ``predict``，并在 ``run()`` 中直接读取 ``self._model.is_stateless``，值非 ``bool`` 时抛出 ``ValueError``。
 
 - **取消检查归属。** ``ActionModelProvider.run`` 仅在片段边界调用 ``check_cancelled``\ （读取回合状态前、进入预测采集前以及调用 ``execute_actions`` 前）；平台工具将 ``check_cancelled`` 传给 ``step_actions_with_cancel``\ （或各适配器的单步取消钩子），保证每步仅检查一次，避免重复轮询。
 
@@ -95,7 +95,7 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
 
 - **Provider 注册。**
 
-  ``ActionModelProvider(namespace, *tools, model=..., env=None, check_cancelled=None, episode_state=None)`` 继承 ``BaseToolProvider``，要求传入非 ``None`` 的 ``ActionModelClient`` ``model``\ （静态定义可调用的 ``reset`` 以及 ``is_stateless``）和至少一个带 ``@tool(requires_action_model=True, ...)`` 的 ``Tool``\ （拒绝普通可调用对象与非动作模型工具）。可用 ``provider.with_tools(*tools)`` 派生共享同一模型与运行时钩子的同级 provider。``provider.tools()`` 返回已注册工具元组，``provider.reset()`` 调用 ``model.reset()``\ （已接入 ``LiberoPrimitives.reset()`` 与 ``RLDXSkill.reset()`` 等平台重置路径）。在 toolkit 中通过 ``self.mount(provider)`` 挂载。
+  ``ActionModelProvider(namespace, *tools, model=..., env=None, check_cancelled=None, episode_state=None)`` 继承 ``BaseToolProvider``，要求传入非 ``None`` 的 ``model``\ （静态定义可调用的 ``reset`` 以及 ``is_stateless``）和至少一个带 ``@tool(requires_action_model=True, ...)`` 的 ``Tool``\ （拒绝普通可调用对象与非动作模型工具）。``provider.tools()`` 返回已注册工具元组，``provider.reset()`` 调用 ``model.reset()``\ （已接入 ``LiberoPrimitives.reset()`` 与 ``RLDXSkill.reset()`` 等平台重置路径）。在 toolkit 中通过 ``self.mount(provider)`` 挂载（需要单次调用门禁的 toolkit 可在构造待挂载的 provider 时包装工具处理器）。
 
 - **预测记录。** 向 ``ActionModelProvider`` 传入 ``env=self.env`` 并在 ``.run(...)`` 中传入 ``capture_label=...``\ （字符串或 ``(obs) -> str`` 可调用对象）后，若 ``env`` 为 ``CapturingEnvClient``，会自动进入 ``with self.env.prediction(label):`` 上下文，同时包裹推理与动作执行，并在提前退出时避免留下孤立预测记录。
 

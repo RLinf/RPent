@@ -32,7 +32,7 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.session.video import EpisodeVideoRecorder
-from rpent.tools import ToolResult, iter_tools
+from rpent.tools import Tool, ToolResult, iter_tools
 from rpent.tools.base import tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.exploration import (
@@ -153,22 +153,17 @@ class LiberoToolkit(Toolkit):
                 else partial(self._execute_primitive, definition)
             )
             self.add_tool(definition.with_handler(handler))
-        provider = self._primitives.action_model
-        if provider is not None:
-            if self._require_native_success:
-                provider = provider.with_tools(
-                    *(
-                        t.with_handler(partial(self._execute_primitive, t))
-                        for t in provider.tools()
-                    )
-                )
-            self.mount(provider)
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
             finish = self._tools["finish"]
             self.add_tool(
                 finish.with_handler(partial(self._guarded_finish, finish)), replace=True
             )
+
+    def _wrap_action_tool(self, definition: Tool[Any]) -> Tool[Any]:
+        return definition.with_handler(partial(self._execute_primitive, definition))
 
     def _execute_primitive(
         self, handler: Callable[..., ToolResult], **kwargs: Any
@@ -286,6 +281,9 @@ class LiberoToolkit(Toolkit):
         primitives = libero_tools.LiberoPrimitives(
             check_cancelled=self.raise_if_cancelled,
             policy_kind=self._policy_kind,
+            wrap_action_tool=self._wrap_action_tool
+            if self._require_native_success
+            else None,
             **runtime_kwargs,
         )
         primitives.reset()

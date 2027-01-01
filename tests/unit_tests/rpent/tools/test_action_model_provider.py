@@ -993,7 +993,7 @@ def test_toolkit_formats_pre_execution_and_refused_errors_without_uncertainty() 
         tk.close()
 
 
-def test_with_tools_and_custom_predict_hook(tmp_path: Any) -> None:
+def test_custom_predict_hook(tmp_path: Any) -> None:
     class _PushPullModel:
         is_stateless = True
 
@@ -1005,18 +1005,15 @@ def test_with_tools_and_custom_predict_hook(tmp_path: Any) -> None:
 
     model = _PushPullModel()
     am_a = _am_tool("act_a")
-    am_b = _am_tool("act_b")
     capture, env = _make_capture(tmp_path)
-    base = ActionModelProvider("robot.pp", am_a, model=model, env=env)
-    sibling = base.with_tools(am_b)
-    assert base.tools() == (am_a,)
-    assert sibling.tools() == (am_b,)
-    assert sibling.name == "robot.pp"
-    sibling.reset()
+    provider = ActionModelProvider("robot.pp", am_a, model=model, env=env)
+    assert provider.tools() == (am_a,)
+    assert provider.name == "robot.pp"
+    provider.reset()
     assert model.reset_calls == 1
 
     # Custom predict= works without prepare_input.
-    res_no_prep = sibling.run(
+    res_no_prep = provider.run(
         predict=lambda: [1, 2],
         execute_actions=lambda acts: ChunkOutcome(steps_executed=len(acts)),
     )
@@ -1025,7 +1022,7 @@ def test_with_tools_and_custom_predict_hook(tmp_path: Any) -> None:
     # prepare_input runs outside env.prediction.
     predict_mock = Mock(return_value=[1])
     with pytest.raises(RuntimeError, match="not ready"):
-        sibling.run(
+        provider.run(
             prepare_input=Mock(side_effect=RuntimeError("not ready")),
             predict=predict_mock,
             execute_actions=Mock(),
@@ -1035,7 +1032,7 @@ def test_with_tools_and_custom_predict_hook(tmp_path: Any) -> None:
     # predict= runs inside CapturingEnvClient.prediction and wraps stateless 0-step errors.
     seen_pid: list[str | None] = []
     with capture.bind():
-        res_cap = sibling.run(
+        res_cap = provider.run(
             prepare_input=lambda: {"label": "pp-step"},
             predict=lambda: (
                 seen_pid.append(current_tool_call.get().prediction_id),  # type: ignore[union-attr]
@@ -1049,8 +1046,9 @@ def test_with_tools_and_custom_predict_hook(tmp_path: Any) -> None:
 
     boom = ValueError("get_action failed")
     with pytest.raises(ToolPreExecutionError) as info:
-        sibling.run(
+        provider.run(
             predict=Mock(side_effect=boom),
             execute_actions=Mock(),
         )
+    assert info.value.code == "action_model_predict_failed"
     assert info.value.__cause__ is boom

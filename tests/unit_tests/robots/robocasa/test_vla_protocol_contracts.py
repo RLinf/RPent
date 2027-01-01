@@ -26,7 +26,6 @@ from typing import Any
 import numpy as np
 import pytest
 
-from components.models.rldx.client import RLDXRequest
 from components.models.rldx.server import _normalize_legacy_processor_geometry
 from components.sim.robocasa.env_server import DEFAULT_CAMS, RoboCasaEnvFacade
 from components.tools.flywheel.flywheel import select_vla_segments
@@ -52,6 +51,7 @@ from rpent.utils.rpc import RpcError
 class _RecordingRldx:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.desync: bool = True
 
     def run(
         self,
@@ -60,12 +60,15 @@ class _RecordingRldx:
         n_action_steps: int,
         **kwargs: Any,
     ) -> dict[str, Any]:
+        effective_reset = bool(kwargs.get("force_reset")) or self.desync
+        self.desync = False
         self.calls.append(
             {
                 "prompt": prompt,
                 "max_chunks": max_chunks,
                 "n_action_steps": n_action_steps,
                 **kwargs,
+                "force_reset": effective_reset,
             }
         )
         return {"ok": True, "prompt": prompt, "status": "cap"}
@@ -410,9 +413,6 @@ class _VLA:
         return {"video_delta_indices": [-2, 0], "hist_maxlen": 3}
 
     def predict(self, obs, options=None):
-        if isinstance(obs, RLDXRequest):
-            options = obs.options
-            obs = obs.obs
         self.inputs.append((deepcopy(obs), deepcopy(options)))
         return {
             "action.end_effector_position": np.full((1, 4, 3), 0.25),

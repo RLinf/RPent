@@ -302,12 +302,8 @@ class RoboDojoPrimitives:
             if not isinstance(exc, Exception):
                 raise
             if isinstance(exc, ToolRefusedError):
-                if executed == 0:
-                    raise
-                result.update(
-                    success=False, stop_reason="runtime_failure", error=str(exc)
-                )
-            elif isinstance(exc, ToolCancelled):
+                raise
+            if isinstance(exc, ToolCancelled):
                 self.env.pause_execution()
                 result.update(
                     success=False,

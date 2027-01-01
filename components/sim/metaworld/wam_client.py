@@ -39,16 +39,15 @@ class MetaWorldWAMClient(BaseWAMClient):
                 ):
                     raise
             else:
-                if not model.uses_sessions:
+                if model.is_stateless:
                     return model
             rpc.close()
             rpc = make_rpc_client(endpoint, enable_sessions=True)
             wait_for_ready(rpc, timeout_s=30)
             model = cls(rpc)
-            if not model.uses_sessions:
+            if model.is_stateless:
                 raise ValueError(
-                    "Session-bound WAM worker must declare uses_sessions=True, "
-                    f"got {model.uses_sessions!r}"
+                    "Session-bound WAM worker must declare uses_sessions=True"
                 )
             model.reset()
             return model

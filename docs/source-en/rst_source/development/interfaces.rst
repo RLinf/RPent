@@ -271,7 +271,7 @@ Request-response clients with ``model_meta`` inherit the internal
 ``XPolicyLabVLAClient``) or ``BaseWAMClient`` (``BaseWAMClient.validate_contract``
 checks both ``control`` and ``uses_sessions``).
 ``LingBotVLAClient`` and ``VPP2Client`` (single ``observation`` argument),
-``RoboCasaVLAClient`` (single ``RLDXRequest(obs, options=None)``), and
+``RoboCasaVLAClient`` (2-arg ``predict(obs, options=None)``), and
 ``Awomo05Client`` (push/pull RPCs used with
 ``ActionModelProvider.run(..., predict=...)``) subclass ``BaseAMClient``
 directly.

@@ -25,7 +25,7 @@ from robots.franka import tools as franka_tools
 from robots.franka.flash.common import fingerprint
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
-from rpent.tools import ToolResult, iter_tools
+from rpent.tools import Tool, ToolResult, iter_tools
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
 
@@ -60,6 +60,7 @@ class FrankaToolkit(Toolkit):
         )
         self._primitives = self._primitives_cls(
             check_cancelled=self.raise_if_cancelled,
+            wrap_action_tool=self._wrap_action_tool,
             **runtime_kwargs,
         )
         self._register_tools()
@@ -73,6 +74,9 @@ class FrankaToolkit(Toolkit):
             elapsed_s=None,
         )
         self._publish_step(record)
+
+    def _wrap_action_tool(self, definition: Tool[Any]) -> Tool[Any]:
+        return definition
 
     def _mount_action_model(self) -> None:
         if self._primitives.action_model is not None:

@@ -23,7 +23,7 @@ import numpy as np
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from rpent.session import EnvState, StepRecord
-from rpent.tools import ToolResult, tool
+from rpent.tools import Tool, ToolResult, tool
 from rpent.tools.media import recorded_image
 from rpent.tools.robot.action_model import ActionModelProvider, ChunkOutcome
 
@@ -75,19 +75,6 @@ class _GripperArgs(BaseModel):
 class FrankaPrimitives:
     """Safe agent-facing operations over a remote Franka environment."""
 
-    def _init_base(
-        self,
-        *,
-        env: Any,
-        model: Any | None = None,
-        task_description: str,
-        check_cancelled: Callable[[], None],
-    ) -> None:
-        self.env = env
-        self.model = model
-        self.task_description = task_description
-        self._check_cancelled = check_cancelled
-
     def __init__(
         self,
         *,
@@ -95,17 +82,21 @@ class FrankaPrimitives:
         model: Any | None = None,
         task_description: str,
         check_cancelled: Callable[[], None],
+        action_model_namespace: str = "franka.vla",
+        action_model_tools: Sequence[Tool[Any]] | None = None,
+        wrap_action_tool: Callable[[Tool[Any]], Tool[Any]] | None = None,
     ) -> None:
-        self._init_base(
-            env=env,
-            model=model,
-            task_description=task_description,
-            check_cancelled=check_cancelled,
-        )
+        self.env = env
+        self.model = model
+        self.task_description = task_description
+        self._check_cancelled = check_cancelled
+        tools = (self.vla_grasp,) if action_model_tools is None else action_model_tools
+        if wrap_action_tool is not None:
+            tools = tuple(wrap_action_tool(t) for t in tools)
         self.action_model = (
             ActionModelProvider(
-                "franka.vla",
-                self.vla_grasp,
+                action_model_namespace,
+                *tools,
                 model=model,
                 check_cancelled=check_cancelled,
             )

@@ -33,7 +33,7 @@ _PASSTHROUGH_ERRORS = (ToolCancelled, *_POST_STEP_ERRORS)
 EpisodeState = tuple[bool, bool]
 
 
-class ActionModelClient(Protocol):
+class _ActionModelClient(Protocol):
     """Minimal client contract required by :class:`ActionModelProvider`."""
 
     @property
@@ -132,7 +132,7 @@ class ActionModelProvider(BaseToolProvider):
         self,
         namespace: str,
         *tools: Tool[Any],
-        model: ActionModelClient,
+        model: _ActionModelClient,
         env: Any = None,
         check_cancelled: Callable[[], None] | None = None,
         episode_state: Callable[[], EpisodeState] | None = None,
@@ -150,17 +150,6 @@ class ActionModelProvider(BaseToolProvider):
         self._cancel = check_cancelled or (lambda: None)
         self._episode_state = episode_state
         self._tools = tuple(tools)
-
-    def with_tools(self, *tools: Tool[Any]) -> ActionModelProvider:
-        """Return a sibling provider sharing this model and runtime hooks."""
-        return ActionModelProvider(
-            self.name,
-            *tools,
-            model=self._model,
-            env=self._env,
-            check_cancelled=self._cancel,
-            episode_state=self._episode_state,
-        )
 
     def reset(self) -> None:
         """Reset any session state held by the underlying model client."""

@@ -23,7 +23,6 @@ from typing import Any
 import imageio.v2 as imageio
 import numpy as np
 
-from components.models.rldx.client import RLDXRequest
 from rpent.tools.robot.action_model import (
     ActionModelProvider,
     ChunkOutcome,
@@ -55,16 +54,11 @@ class RLDXSkill:
         self._hist: deque[dict[str, Any]] | None = None
         self._unmap: Any = None
         self._last_prompt: str | None = None
-        self._last_run_committed: bool = False
+        self.desync: bool = True
         self._video_dir = os.environ.get("RLDX_VIDEO_DIR") or None
         self._video_fps = int(os.environ.get("RLDX_VIDEO_FPS", "20"))
         self._video_idx = 0
         self._frames: list[np.ndarray] | None = None
-
-    @property
-    def last_run_committed(self) -> bool:
-        """Whether the most recent ``run()`` committed state to the env or VLA."""
-        return self._last_run_committed
 
     def _load(self) -> None:
         if self._vdi is not None:
@@ -215,15 +209,15 @@ class RLDXSkill:
         self._load()
         self._frames = [] if self._video_dir is not None else None
         prev_last_prompt = self._last_prompt
-        new_task = bool(force_reset) or prompt != self._last_prompt
+        new_task = bool(force_reset) or self.desync or prompt != self._last_prompt
         self._last_prompt = prompt
-        self._last_run_committed = False
         if new_task or not self._hist:
             self._seed_hist(prompt)
 
         pending_reset = new_task
         sent_reset = False
         reset_completed = False
+        last_obs: dict[str, Any] | None = None
         base0 = np.asarray(self.env.current_raw_obs["robot0_base_pos"], np.float64)[
             :2
         ].copy()
@@ -238,20 +232,25 @@ class RLDXSkill:
         last_cmd_close = False
         pending_closes: list[bool] = []
 
-        def _prepare_input() -> RLDXRequest:
+        def _prepare_input() -> dict[str, Any]:
+            nonlocal last_obs
+            last_obs = self._build_obs(prompt)
+            return last_obs
+
+        def _predict() -> dict[str, Any]:
             nonlocal pending_reset, sent_reset
             reset_flag = pending_reset
             if pending_reset:
                 pending_reset = False
                 sent_reset = True
-            return RLDXRequest(self._build_obs(prompt), {"reset_memory": [reset_flag]})
+            return self._vla_client.predict(last_obs, {"reset_memory": [reset_flag]})
 
         def _decode_actions(prediction: dict[str, Any]) -> list[Any]:
             nonlocal pending_closes, sent_reset, reset_completed
             if sent_reset:
                 sent_reset = False
                 reset_completed = True
-                self._last_run_committed = True
+                self.desync = False
             horizon = prediction["action.gripper_close"].shape[1]
             eef_pos = np.asarray(prediction["action.end_effector_position"])[0]
             eef_rot = np.asarray(prediction["action.end_effector_rotation"])[0]
@@ -287,7 +286,7 @@ class RLDXSkill:
                     last_cmd_close = pending_closes[step_idx]
                 step_idx += 1
                 self.env.step(action)
-                self._last_run_committed = True
+                self.desync = False
                 if recording and record_frame is not None:
                     record_frame()
                 applied += 1
@@ -325,6 +324,7 @@ class RLDXSkill:
         try:
             run_result = self._action_model.run(
                 prepare_input=_prepare_input,
+                predict=_predict,
                 decode_actions=_decode_actions,
                 execute_actions=_execute_actions,
                 max_chunks=max_chunks,
@@ -387,7 +387,7 @@ class RLDXSkill:
                     exc_info=True,
                 )
         self._last_prompt = None
-        self._last_run_committed = False
+        self.desync = True
         self._frames = None
         if self._hist is not None:
             self._hist.clear()

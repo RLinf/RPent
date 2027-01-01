@@ -93,15 +93,18 @@ class RoboCasaPrimitives:
             check_cancelled=check_cancelled,
             action_model=self.action_model,
         )
-        # "mid-call" desync guard: True whenever a NON-VLA primitive (move/navigate/
-        # manual grasp) or a reset has stepped the env since the last rldx_skill call.
-        # The next rldx_skill then reseeds its per-sim-step frame history (else the VLA
-        # sees a pre-manual history stitched onto a post-manual current frame -> OOD).
-        # Consecutive VLA calls with NO manual step in between keep history continuity.
-        self._vla_desync = True
         # Recording (off by default — zero overhead when not recording)
         self._recording = False
         self._frames = []
+
+    @property
+    def _vla_desync(self) -> bool:
+        """Whether non-VLA motion or reset invalidated the VLA frame history."""
+        return self._rldx.desync
+
+    @_vla_desync.setter
+    def _vla_desync(self, value: bool) -> None:
+        self._rldx.desync = value
 
     # ---- recording methods ----
     def start_recording(self):
@@ -606,25 +609,17 @@ class RoboCasaPrimitives:
             }
 
         prompt_overridden = prompt != task_lang
-        prev_desync = self._vla_desync
-        fr = bool(force_reset) or prev_desync
-        self._vla_desync = False
-        try:
-            result = self._rldx.run(
-                task_lang,
-                max_chunks,
-                n_action_steps,
-                base_clip=base_clip,
-                settle_patience=settle_patience,
-                settle_eps=settle_eps,
-                force_reset=fr,
-                recording=self._recording,
-                record_frame=self.record_frame,
-            )
-        except BaseException:
-            if not self._rldx.last_run_committed:
-                self._vla_desync = prev_desync
-            raise
+        result = self._rldx.run(
+            task_lang,
+            max_chunks,
+            n_action_steps,
+            base_clip=base_clip,
+            settle_patience=settle_patience,
+            settle_eps=settle_eps,
+            force_reset=bool(force_reset),
+            recording=self._recording,
+            record_frame=self.record_frame,
+        )
         result["effective_prompt"] = task_lang
         result["effective_max_chunks"] = max_chunks
         result["effective_n_action_steps"] = n_action_steps

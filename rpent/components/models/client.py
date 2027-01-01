@@ -105,16 +105,11 @@ class BaseWAMClient(_RpcAMClient):
             )
 
     @property
-    def uses_sessions(self) -> bool:
-        """Whether the remote WAM worker maintains cross-call session state."""
-        if not isinstance(raw := self.model_meta.get("uses_sessions"), bool):
-            raise ValueError(f"uses_sessions must be a bool, got {raw!r}")
-        return raw
-
-    @property
     def is_stateless(self) -> bool:
         """Whether each prediction is independent of prior calls."""
-        return not self.uses_sessions
+        if not isinstance(raw := self.model_meta.get("uses_sessions"), bool):
+            raise ValueError(f"uses_sessions must be a bool, got {raw!r}")
+        return not raw
 
     def validate_contract(self, expected: AMControlSpec) -> None:
         """Require matching control metadata and a bool ``uses_sessions`` flag."""
@@ -123,7 +118,7 @@ class BaseWAMClient(_RpcAMClient):
             raise ValueError(
                 f"WAM control mismatch: expected={expected!r}, actual={actual!r}"
             )
-        _ = self.uses_sessions
+        _ = self.is_stateless
 
     def predict(self, request: WAMRequest) -> WAMPrediction:
         """Request actions and check their shape and values before execution."""
