@@ -19,7 +19,7 @@ Select a backend with ``--planner`` and follow its setup section:
      - Authentication and endpoint
    * - :ref:`api <planner-api>` (default)
      - Connect directly to a model API, choosing a prefix for its protocol.
-     - Environment variables; ``--base-url`` overrides the endpoint.
+     - Environment variables; ``--base-url`` overrides the endpoint and ``--model-settings`` overrides request settings.
    * - :ref:`claude_code <planner-claude-code>`
      - Use Claude Code with an Anthropic Messages-compatible service.
      - Claude login, or ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``.
@@ -39,7 +39,7 @@ Select a backend with ``--planner`` and follow its setup section:
 
 Configuration depends on the backend:
 
-- ``--base-url`` applies to ``api`` only; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` reject it.
+- ``--base-url`` and ``--model-settings`` apply to ``api`` only; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` reject them.
 - RPent starts and manages CLI backends automatically, so you do not need to
   start a background process yourself.
 
@@ -106,6 +106,92 @@ count if your endpoint has a different limit.
 
 If the model supports only text, add ``--no-images``. The planner must then rely
 on textual state, which may reduce task performance.
+
+.. _planner-model-settings:
+
+Override Model Request Settings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To override sampling parameters or pass server-specific fields (for example
+``chat_template_kwargs`` on vLLM or SGLang), pass ``--model-settings`` with a
+JSON object or ``@path/to/file.json``. Supported fields are
+``parallel_tool_calls``, ``temperature``, ``top_p``, ``presence_penalty``,
+``seed``, ``omit_reasoning_effort``, and ``extra_body``. When
+``--record-trajectory`` is set, RPent records the overrides in ``task.json``
+and the Dashboard task record, so do not put secrets in ``extra_body``.
+
+For a local service, start vLLM with ``--served-model-name Qwen/Qwen3-32B``
+and export ``OPENAI_API_KEY=EMPTY`` before running the example below. Use
+``EMPTY`` only for a local service that needs no authentication:
+
+.. code-block:: bash
+
+   export OPENAI_API_KEY=EMPTY
+   rpent --robot libero --planner api --model openai-chat:Qwen/Qwen3-32B \
+     --base-url http://127.0.0.1:8000/v1 \
+     --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
+     --suite libero_goal_task --task 1 --seed 0
+
+With ``--record-trajectory``, inspect ``model_overrides`` in ``task.json`` to
+confirm the normalized values RPent recorded.
+
+.. dropdown:: Request Override Rules
+
+   Unknown keys and empty strings are rejected; an empty object ``{}`` or an
+   input with every field at its default leaves the request unchanged.
+
+   RPent forwards ``extra_body`` to the provider as given, but rejects keys it
+   controls itself:
+
+   - tool selection: ``tool_choice``, ``tools``, ``functions``,
+     ``parallel_tool_calls``;
+   - request limits: ``max_tokens``, ``max_completion_tokens``;
+   - sampling keys also supported at the top level: ``temperature``, ``top_p``,
+     ``presence_penalty``, ``seed``.
+
+   Keys outside that list, such as ``top_k``, ``chat_template_kwargs``, and
+   ``thinking``, are forwarded unchanged.
+
+   Reasoning settings follow three rules:
+
+   - ``extra_body.reasoning_effort`` must equal the effort RPent resolves for
+     the run: ``--reasoning-effort`` when you pass it, otherwise the planner
+     default (``high`` for ``api``). A different value is rejected.
+   - ``omit_reasoning_effort`` suppresses RPent's own reasoning parameter. Use
+     it when the server takes reasoning through ``extra_body`` instead.
+     Setting both ``omit_reasoning_effort`` and
+     ``extra_body.reasoning_effort`` is rejected.
+   - RPent also suppresses its own reasoning parameter when
+     ``extra_body.chat_template_kwargs.enable_thinking`` is ``false``, when
+     ``extra_body.thinking.type`` is ``"disabled"``, or when
+     ``--reasoning-effort none`` runs with any ``chat_template_kwargs`` or
+     ``thinking`` key in ``extra_body``. Providing
+     ``extra_body.reasoning_effort`` under any of these conditions is rejected
+     even when the values match.
+
+   Whenever ``extra_body`` contains a ``thinking`` key, RPent stops writing its
+   own ``thinking`` parameter and forwards the value as given. When
+   ``extra_body.thinking`` is not ``disabled`` on an Anthropic model, any
+   ``budget_tokens`` value must be a finite number less than the request
+   ``max_tokens`` RPent sends (8192 by default, set by ``--max-tokens``).
+
+   In default ``--context-strategy`` runs, the ``api`` planner honors
+   ``parallel_tool_calls``. In ``--context-strategy reconstructed_history`` runs,
+   each decision accepts a single Python submission, so
+   ``parallel_tool_calls: true`` is rejected. In ``reconstructed_history`` runs,
+   an Anthropic model with extended thinking enabled receives
+   ``tool_choice: auto`` instead of a forced Python-tool choice, so the model
+   decides when to call the Python tool.
+
+   Anthropic models do not support top-level ``presence_penalty`` or ``seed``,
+   so RPent rejects them before sending a request. Sampling values must be
+   finite JSON numbers, not booleans or strings; integers are accepted for
+   float fields. ``top_p`` must lie in ``(0, 1]``, and ``seed`` must be an
+   integer. Invalid keys or values and conflicting reasoning settings fail
+   before any request is sent, with an error that names the rejected fields.
+
+   Overrides apply to planner model requests; automatic history compaction uses
+   its own request settings with capped summary tokens and thinking disabled.
 
 .. _planner-claude-code:
 
@@ -355,7 +441,8 @@ also uses ``--json`` to produce diagnostic output for scripts:
 The exit code is ``0`` on success and ``1`` on failure. If it fails, follow the hints
 to check authentication, the model ID, endpoint, or network. A successful check
 only confirms basic connectivity; tool use, image input, and robot tasks still
-need separate verification.
+need separate verification. ``rpent-check-llm`` does not accept
+``--model-settings``; it checks connectivity with the default request settings.
 
 .. dropdown:: Diagnostic Timeouts and JSON Status Values
 

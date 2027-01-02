@@ -77,7 +77,9 @@ Dashboard
 
 The Dashboard supports the ``api``, ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` planners.
 Configure ``--planner`` and ``--model`` on the command line as for a normal
-run; see :doc:`configure_planner`.
+run; see :doc:`configure_planner`. With ``api``, ``--model-settings`` passed
+when launching the Dashboard applies to Dashboard task runs; other planners
+reject it.
 
 With ``api`` or ``codex``, ``--dashboard`` also supports
 ``--policy-mode code --context-strategy reconstructed_history`` for running and

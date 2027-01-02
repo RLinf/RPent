@@ -2355,3 +2355,48 @@ def test_interrupted_tool_arguments_are_retained_without_execution(
     assert call.arguments.data == '{ "position":'
     assert call.arguments.completeness == "partial"
     assert call.status == "not_executed" and toolkit.calls == []
+
+
+def test_api_agent_loop_applies_model_overrides_and_omits_thinking(tmp_path):
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.api_loop import ApiAgentLoop
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    seen_settings: list[dict] = []
+
+    async def stream(messages, info):
+        del messages
+        seen_settings.append(dict(info.model_settings or {}))
+        yield finish()
+
+    overrides = ModelRequestOverrides(
+        temperature=0.25,
+        top_p=0.9,
+        seed=99,
+        parallel_tool_calls=False,
+        omit_reasoning_effort=True,
+        extra_body={"chat_template_kwargs": {"enable_thinking": True}},
+    )
+    planner = ApiAgentLoop(
+        model=FunctionModel(stream_function=stream),
+        dashboard_events=NullDashboardEventSink(),
+        max_tokens=2048,
+        reasoning_effort="high",
+        model_overrides=overrides,
+    )
+    events = NullDashboardEventSink()
+    result = planner.solve(
+        system_prompt="sys",
+        user_message="go",
+        toolkit=RobotToolkit(events, state=EnvState(tmp_path / "state")),
+        max_turns=5,
+    )
+    assert result.error is None
+    assert len(seen_settings) == 1
+    settings = seen_settings[0]
+    assert settings["temperature"] == 0.25
+    assert settings["top_p"] == 0.9
+    assert settings["seed"] == 99
+    assert settings["parallel_tool_calls"] is False
+    assert settings["extra_body"] == {"chat_template_kwargs": {"enable_thinking": True}}
+    assert "thinking" not in settings
