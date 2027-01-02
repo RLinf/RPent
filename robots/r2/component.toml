@@ -1,0 +1,18 @@
+schema = 2
+name = "robot-r2"
+probe = "robots.r2"
+planner = true
+python = ">=3.10,<3.13"
+# Control-machine component for Robbyant R2 real-world Rubik's Cube solving.
+# On the R2 robot host, ROS 2 Humble, RFrame (/opt/robby/r-types), and optional
+# NVlabs/FoundationPose supply the hardware transport and GPU 6D pose estimator
+# used by robots.r2.env_server.
+
+dependencies = [
+  "mujoco>=3.2,<4",
+  "opencv-python-headless>=4.8",
+  "Pillow>=10.0",
+  "scipy>=1.10",
+  "trimesh>=4.0",
+  "imageio-ffmpeg",
+]

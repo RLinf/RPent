@@ -46,6 +46,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 
 ## What's NEW!
 
+- [2026/12] 🔥 RPent supports real-world dual-arm 3x3 Rubik's Cube solving on the Robbyant R2 humanoid robot with three-camera RGB-D FoundationPose 6D tracking and 96-state DP move compilation. See the [Robbyant R2 Guide](https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/r2.html).
 - [2026/12] 🔥 Upgraded `--policy-mode code` to run isolated Python cells in a built-in [`pydantic-monty`](https://github.com/pydantic/monty) sandbox (no manual setup), saving JSON `memo` state across cells when a cell completes cleanly. Doc: [Code as Policy](https://rpent.readthedocs.io/en/latest/rst_source/guides/code_as_policy.html).
 - [2026/12] 🎉 Released **Lento 1.0**, our first open-source System 2 embodied brain built on RPent with the Minimal-Complete Agent-Robot Interface (Min ARI) and the [RUAInfer](https://github.com/RLinf/RUAInfer) serving engine. Fine-tuned solely on simulation trajectories, Lento 1.0 raises Base Qwen from **7.04%** to **52.44%** across 8 simulation benchmarks (10 splits, 3 seeds) while retaining **93.96%** on AIME 2026, and transfers zero-shot to physical Franka, ARX X5, and YAM robots (**82.5%**, 33/40 on single-arm Franka at **0.89 s** steady-state per-action latency excluding network transport, **12.5×** faster than GPT-6 Astra). Resources: [Lento 1.0 Docs](https://rpent.readthedocs.io/en/latest/rst_source/resources/lento.html) · [Project Page](https://lento-1.github.io/) · [Weights](https://huggingface.co/RLinf/Lento-1.0) · [`dev/rpent-lento`](https://github.com/RLinf/RPent/tree/dev/rpent-lento).
 - [2026/12] 🔥 Added `--context-strategy reconstructed_history` for `--policy-mode code` (`api` and `codex`), rebuilding each turn's prompt from structured execution history for long-horizon runs. Doc: [Reconstructed History Context Strategy](https://rpent.readthedocs.io/en/latest/rst_source/guides/code_as_policy.html#code-as-policy-stateless).
@@ -151,6 +152,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/franka.html">Single-Arm Franka</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/dual_franka.html">Dual-Arm Franka</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/yam.html">YAM</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/r2.html">Robbyant R2</a> ✅</li>
           <li><a href="https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-en/rst_source/real_world_robots/arx5.rst">ARX X5</a> (<code>dev/rpent-lento</code>) ✅</li>
         </ul>
       </td>

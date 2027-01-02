@@ -1,0 +1,197 @@
+Robbyant R2
+===========
+
+使用 RPent 在 Robbyant R2 双臂人形机器人真机上完成三阶魔方拾取、递交与闭环还原任务，全程依靠机载 RGB-D 相机与 FoundationPose 6D 位姿跟踪，无需外部动捕或改装魔方。
+
+概览
+----
+
+.. grid:: 2 4 4 4
+   :gutter: 2
+
+   .. grid-item-card:: 动作模型
+
+      无需 VLA 权重（兼容\ ``--no-am``）；采用解析逆运动学、96 状态 DP 动作编译与 FoundationPose 6D 位姿跟踪。
+
+   .. grid-item-card:: 规划器
+
+      ``api``、``claude_code``、``codex``、``gemini_cli``、``opencode``、``--policy-mode code``
+
+   .. grid-item-card:: 任务
+
+      4 类真机流程：手持魔方还原、人工递交并还原、桌面自主拾取并还原、原语与健康态自检。
+
+   .. grid-item-card:: 硬件
+
+      Linux（Ubuntu 22.04）、ROS 2 Humble、RFrame 共享内存、支持 CUDA 与 EGL 的 NVIDIA GPU、Robbyant R2 真机（21 个身体轴 + 双平行夹爪 + 3 路 Orbbec RGB-D 相机）。
+
+任务
+~~~~
+
+通过\ ``--task``\ 选择运行流程。
+
+.. list-table::
+   :header-rows: 1
+
+   * - 任务
+     - 初始获取方式
+     - 说明
+   * - ``solve_held``
+     - 夹爪已持握魔方
+     - 读取当前手持三阶魔方状态，推导 Singmaster 还原序列并闭环还原全部 6 个面。
+   * - ``handoff_and_solve``
+     - 人工递交魔方
+     - 双臂移至张爪起始位，等待操作员按\ ``Enter``\ 确认后夹紧递入的魔方，完成 6D 定位并还原全部 6 个面。
+   * - ``pickup_and_solve``
+     - 桌面四阶段自主拾取
+     - 用头部与右腕相机扫描桌面，对齐偏航角后抓取抬升并摆正魔方，空中交接至左爪后还原全部 6 个面。
+   * - ``primitive_check``
+     - 已持握或起始位
+     - 检查控制器健康态、双臂正运动学、6D 位姿跟踪及单步拧层与换手原语，不计入魔方还原成功判定。
+
+观测与动作
+~~~~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+
+   * - 项目
+     - 说明
+   * - 观测
+     - ``view_env_state``\ 返回控制器健康状态、全身 21 轴关节与双爪读数、``base_link``\ 下的融合 6D 魔方位姿、54 色块\ ``URFDLB``\ 状态与单步前向结果表、2x3 彩色展开图（``cube_net.png``）以及 2x2 多相机 6D 叠加画面（``vision_hud.png``）。
+   * - 动作
+     - ``compile_moves``\ 不驱动机械臂，仅预览 96 状态 DP 编译计划与换手次数；``apply_moves``\ 将 Singmaster 序列编译为\ ``reorient_y``、``switch_holder``、``twist_top``\ 与\ ``twist_side``\ 原语并配合视觉滑移归中执行。获取、观测与恢复工具包括\ ``move_to_start``、``handoff_cube``、``pickup_cube``、``recenter_cube``、``normalize_posture``、``observe``、``diagnose_robot``\ 与\ ``recover_robot``。
+   * - 奖励与成功判定
+     - 魔方还原任务仅在环境返回\ ``terminated=true``\ （已持握魔方且全部 6 个面各自同色）时判定成功。规划器调用\ ``finish``\ 不会覆盖\ ``terminated``。
+   * - 任务指令
+     - 根据所选\ ``--task``、``--scramble-steps``\ 与\ ``--seed``\ 自动生成。
+
+安装与资源准备
+--------------
+
+在 R2 控制主机上准备运行环境（也可在远端运行 RPent 并通过\ ``--env-endpoint``\ 连接机载服务）：
+
+1. 在独立虚拟环境中安装\ ``robot-r2``\ 组件（R2 机载主机需指定 Python 3.10 以匹配 ROS 2 Humble，并运行\ ``setup_r2_host.sh``\ 防止\ ``PYTHONPATH``\ 中的\ ``/opt/py310``\ 遮蔽虚拟环境依赖；通过\ ``--env-endpoint``\ 远端接入的规划主机可省略）：
+
+   .. code-block:: bash
+
+      ./rpent-install.sh install robot-r2 --python 3.10 --venv .venv-r2
+      bash robots/r2/setup_r2_host.sh --venv .venv-r2
+      source .venv-r2/bin/activate
+
+2. 确认 R2 机载运行时依赖已就绪：
+
+   - ROS 2 Humble（``/opt/ros/humble/setup.bash``）与 RFrame 消息包（``/opt/robby/r-types/setup.bash``），正常发布\ ``/robotic/joint_states``、``/robot_description``\ 和\ ``/robby/sensors/camera/{head,wrist_left,wrist_right}``。
+   - ``/mnt/ssd/calib/{Head,LeftWrist,RightWrist}MonoDepthCamera/color_intrinsic_params.json``\ 下的单机 Orbbec 出厂内参。
+   - 默认的\ ``--pose-source foundationpose``\ 模式需将\ ``FOUNDATIONPOSE_DIR``\ 指向含预训练权重的\ ``NVlabs/FoundationPose``\ 目录。
+
+安全须知
+--------
+
+.. warning::
+
+   R2 驱动上电期间，操作员须全程守在物理急停按钮（E-stop）旁。运行\ ``--unlock``、``move_to_start``、``pickup_cube``\ 或\ ``apply_moves``\ 前，确认躯干前方 0.8 m 工作空间无障碍物。软件中断（``Ctrl+C``）会立即在\ ``/robotic/servoj_data``\ 上锁存当前关节姿态，不能替代物理急停。物理急停触发后，须先排查工作空间并旋开物理急停按钮，切勿在此之前运行\ ``--unlock --force``。
+
+硬件自检与标定
+--------------
+
+启动规划器前，用\ ``robots/r2/run_r2_cube.sh``\ 检查驱动电源、21 个 EtherCAT 身体轴、双臂正运动学与多相机 6D 定位精度：
+
+.. code-block:: bash
+
+   # 只读查看控制器健康态、运行模式与全身关节角
+   bash robots/r2/run_r2_cube.sh --stage recover --status-only
+
+   # 驱动上电、清错、等待退出 FAULT（state != 4）并使能 21 个身体轴
+   bash robots/r2/run_r2_cube.sh --stage recover
+
+   # 只读对比双臂编码器 FK 与控制器上报 TCP 偏差
+   bash robots/r2/run_r2_cube.sh --stage check
+
+   # 机械臂保持静止，连续采样 5 帧验证多相机 FoundationPose 定位精度
+   bash robots/r2/run_r2_cube.sh --stage vision_static --vision-samples 5 --save-video
+
+运行以下命令进入交互式关节、笛卡尔、腰颈与夹爪诊断工具（连接时不移动机械臂）：
+
+.. code-block:: bash
+
+   python -m robots.r2.check_env --unlock --no-move
+
+运行一个任务
+------------
+
+按\ :doc:`../guides/configure_planner`\ 配置规划器密钥后，对已夹持在夹爪中的魔方（``--already-holding``）运行闭环还原。在装有 ROS 2 Humble 的 R2 主机上，RPent 会自动启动机载环境服务：
+
+.. code-block:: bash
+
+   rpent --robot r2 --task solve_held \
+     --already-holding --unlock \
+     --scramble-steps 4 --seed 42 \
+     --pose-source foundationpose \
+     --planner api --model openai-chat:deepseek-v4.1-flash
+
+无 R2 真机或 ROS 2 环境时，传入\ ``--dummy``\ 可离线验证规划器与 96 状态 DP 编译流程：
+
+.. code-block:: bash
+
+   rpent --robot r2 --task solve_held \
+     --dummy --scramble-steps 4 --seed 42 \
+     --planner codex --model gpt-6-astra
+
+常用可调参数：
+
+- ``--task``：可选\ ``solve_held``\ （默认）、``handoff_and_solve``、``pickup_and_solve``\ 或\ ``primitive_check``。
+- ``--scramble-steps`` / ``--scramble-moves`` / ``--no-scramble``：设置随机打乱步数、指定打乱公式，或声明实物魔方已打乱。
+- ``--pose-source``：``foundationpose``\ （默认，3 路 RGB-D 6D 融合定位）或\ ``encoder``\ （全身关节编码器正运动学兜底）。
+- ``--unlock``：连接前自动开启驱动电源、清除可恢复故障并使能全部 21 个身体轴。
+- ``--no-prompt``：在\ ``handoff_and_solve``\ 流程中跳过闭合左臂夹爪前的终端\ ``Enter``\ 交互确认。
+- ``--env-endpoint``：连接预先通过\ ``bash robots/r2/run_r2_env_server.sh --port 8120``\ 启动的外部环境服务。
+
+追加\ ``--policy-mode code``\ 可启用沙箱化 Python\ :doc:`Code as Policy 模式 <../guides/code_as_policy>`，追加\ ``--dashboard``\ 可打开网页监控与手动原语面板（见\ :doc:`../guides/dashboard`）。
+
+查看结果
+--------
+
+每次\ ``rpent --robot r2``\ 运行会在\ ``--output-dir``\ （默认为\ ``logs/<timestamp>_r2_<task>_k<steps>_s<seed>/``）下保存结果文件：
+
+- ``result.json``：分别记录环境原生成功结果（``eval_success``\ 与\ ``environment_success``，对应三阶魔方还原的\ ``terminated``）和规划器结束状态\ ``planner_finish_status``。
+- ``states.json``\ 及每步生成的\ ``cube_net.png``、``vision_hud.png``、``head_rgb.png``、``wrist_left_rgb.png``、``wrist_right_rgb.png``：保存每步动作后的 54 色块状态、2x2 6D 位姿叠加图与三路相机图像。
+- ``episode.mp4``\ 与\ ``r2_env_server.log``：保存全程 2x2 6D 跟踪视频与底层控制器运行日志。
+- ``transcript_*.json``\ 与\ ``run.log``：保存规划器推理过程与工具调用明细。
+
+分阶段直控与原子动作验证
+------------------------
+
+无需启动 RPent 规划器，直接执行人工递交、单步原语测试、桌面四阶段拾取或脚本化闭环还原时，可通过\ ``robots/r2/run_r2_cube.sh --stage``\ 运行：
+
+.. code-block:: bash
+
+   # 双臂移至起始位 -> 人工放入魔方 -> 左爪闭合夹紧并完成 6D 初始定位
+   bash robots/r2/run_r2_cube.sh --stage handoff --save-video
+
+   # 手持魔方状态下评测闭环原语
+   bash robots/r2/run_r2_cube.sh --stage twist_top --already-holding --roundtrip --trials 3 --save-video
+   bash robots/r2/run_r2_cube.sh --stage twist_side --already-holding --roundtrip --trials 3 --save-video
+   bash robots/r2/run_r2_cube.sh --stage switch_holder --already-holding --roundtrip --save-video
+   bash robots/r2/run_r2_cube.sh --stage reorient_y --already-holding --save-video
+
+   # 桌面四阶段自主视觉拾取
+   bash robots/r2/run_r2_cube.sh --stage pickup --table-height 0.90 --save-video
+
+   # 独立端到端打乱与闭环还原验证
+   bash robots/r2/run_r2_cube.sh --unlock --stage solve --already-holding --scramble-steps 4 --seed 42 --save-video
+
+任务记忆与探索模式
+------------------
+
+传入\ ``--explore``\ 可在\ ``--memory-dir``\ 下积累可复用的魔方求解经验与恢复记录（R2 默认使用\ ``--memory-profile local``）：
+
+.. code-block:: bash
+
+   rpent --robot r2 --task solve_held \
+     --already-holding --scramble-steps 4 --seed 42 \
+     --explore --explore-attempts-per-session 3 \
+     --memory-profile local --memory-dir ./memory/r2 \
+     --planner codex --model gpt-6-astra
+
+还原成功的回合会导出\ ``<recipe_tag>_recipe.jsonl``\ 与\ ``<recipe_tag>.json``\ 并合并有效记忆条目，目录结构与复用方式见\ :doc:`../guides/memory`。
