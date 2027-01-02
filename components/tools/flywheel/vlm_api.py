@@ -219,7 +219,13 @@ def api_turn_to_sample(task: dict[str, Any], planner: dict[str, Any]) -> VLMSamp
         raise TurnConversionError(
             "incomplete_response", "Expected complete API request and response payloads"
         )
-    reply = response.get("data") or {}
+    reply = response.get("data")
+    if reply is None:
+        reply = {}
+    if not isinstance(reply, dict):
+        raise ValueError(
+            f"Expected an object for response.data, got {type(reply).__name__}"
+        )
     if reply.get("state", "complete") != "complete" or reply.get("finish_reason") in {
         "length",
         "content_filter",
@@ -231,6 +237,10 @@ def api_turn_to_sample(task: dict[str, Any], planner: dict[str, Any]) -> VLMSamp
 
     data = request["data"]
     parameters = data["model_request_parameters"]
+    if not isinstance(parameters, dict):
+        raise ValueError(
+            f"Expected an object for model_request_parameters, got {type(parameters).__name__}"
+        )
     if parameters.get("instruction_parts") or parameters.get("native_tools"):
         raise ValueError("Separate API instructions and native tools are unsupported")
     messages = []

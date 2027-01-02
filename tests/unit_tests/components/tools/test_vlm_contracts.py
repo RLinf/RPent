@@ -431,6 +431,28 @@ def test_vlm_cli_exports_without_lerobot_or_pydantic_ai(api_opening, tmp_path):
     assert sample == asdict(api_turn_to_sample({"task_id": root.name}, api_opening))
 
 
+@pytest.mark.parametrize("field", ["response", "parameters"])
+def test_vlm_export_skips_malformed_api_containers(api_opening, tmp_path, field):
+    """A malformed payload must not discard valid turns from the same episode."""
+    bad = deepcopy(api_opening)
+    bad["planner_id"] = "P2"
+    if field == "response":
+        bad["response"]["data"] = ["invalid"]
+    else:
+        bad["request"]["data"]["model_request_parameters"] = ["invalid"]
+    root = tmp_path / "source"
+    _write_vlm_episode(
+        root, {"data": {"environment_success": True}}, [bad, api_opening]
+    )
+    output = tmp_path / "dataset"
+    report = export_vlm_samples(root, output)
+    assert report["sample_count"] == 1
+    assert report["excluded_turn_counts"]["invalid_turn"] == 1
+    assert report["excluded"][0]["turn_id"] == "P2"
+    saved = json.loads((output / "samples.jsonl").read_text())
+    assert saved["turn_id"] == api_opening["planner_id"]
+
+
 def test_vlm_export_excludes_nan_tool_arguments_instead_of_crashing(
     api_opening, tmp_path
 ):
