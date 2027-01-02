@@ -204,6 +204,24 @@ Adjust the Lento run with these options:
 - **Budgets**: ``--max-episode-steps`` defaults to ``6000`` in Lento mode; ``--max-cells`` caps Python cells per episode (default ``120``, set to ``60`` above).
 - **Reused environment**: pass ``--env-endpoint <url>`` only to a RoboLab server started with ``--lento-extensions`` and the same task, seed, and step limit.
 
+If your planner uses vLLM, save these sampling settings as ``robolab-sampling.json`` and add ``--model-settings @robolab-sampling.json`` to the Lento command above. The ``--seed`` flag sets the RoboLab environment seed. To set the model’s sampling seed, add ``seed`` at the top level of the JSON object.
+
+.. code-block:: json
+
+   {
+     "temperature": 0.7,
+     "top_p": 0.8,
+     "presence_penalty": 1.5,
+     "extra_body": {
+       "top_k": 20,
+       "min_p": 0.0,
+       "repetition_penalty": 1.0,
+       "chat_template_kwargs": {
+         "enable_thinking": false
+       }
+     }
+   }
+
 The external shoulder (``agentview``) and wrist (``wrist``) cameras supply 512 × 288 RGB-D frames. Lento provides these primitives:
 
 - ``ground`` measures a point on a visible surface.
