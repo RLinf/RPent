@@ -313,27 +313,24 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 使用 RLinf 训练 VLA
 -------------------
 
-上述 LIBERO 示例中，可使用 ``--vla`` 导出的 LeRobot 数据集，在独立的 RLinf 环境中监督微调 Pi0.5。RPent 负责采集和导出；模型训练、日志和权重保存由 RLinf 管理。
+用 ``--vla`` 导出的 LIBERO 数据集微调 Pi0.5。将 ``data.train_data_paths`` 指向导出的 ``train/`` 目录，其中应包含 ``meta/info.json``。
 
-环境安装和训练配置请参考 `RLinf OpenPI 监督微调指南 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/sft_openpi.html>`_。将 ``data.train_data_paths`` 设为导出目录下的 ``train/`` 子目录，其中包含 ``meta/info.json``。
+参照 `RLinf OpenPI 监督微调指南 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/sft_openpi.html>`_ 搭建独立的 RLinf 环境。按 :doc:`../get_started/quickstart` 设置 ``PI05_CHECKPOINT_PATH``，复用原模型的权重和归一化统计量。
 
-先准备支持 LIBERO LeRobot 数据加载的 RLinf 环境，并将 Pi0.5 LIBERO SFT 配置保存为 ``/path/to/sft-config/libero_pi05_sft.yaml``，再运行：
+运行以下命令，使用 RLinf 内置的 LIBERO 配置启动训练。
 
 .. code-block:: bash
 
    cd /path/to/RLinf
-   unset PYTHONPATH
-   export PYTHONPATH="$PWD"
-   export EMBODIED_PATH="$PWD/examples/sft"
+   source .venv/bin/activate
 
-   .venv/bin/python examples/sft/train_vla_sft.py \
-     --config-path /path/to/sft-config \
-     --config-name libero_pi05_sft \
+   rlinf train libero_sft_openpi_pi05 \
+     --log-dir /path/to/new-training-output \
      data.train_data_paths=/path/to/lerobot/goal-task-00/train \
-     actor.model.model_path=/path/to/pi05-checkpoint \
-     runner.logger.log_path=/path/to/new-training-output
+     actor.model.model_path="$PI05_CHECKPOINT_PATH" \
+     actor.model.openpi_data.norm_stats_path="$PI05_CHECKPOINT_PATH/physical-intelligence/libero/norm_stats.json"
 
-根据可用 GPU 设置配置中的资源分配和 batch size，并使用与所选模型和数据集相匹配的 checkpoint 及归一化设置。
+RLinf 将训练日志和 checkpoint 保存到 ``--log-dir`` 指定的目录。
 
 .. _flywheel-sft-results:
 
