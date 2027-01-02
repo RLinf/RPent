@@ -78,7 +78,8 @@ class LiberoToolkit(Toolkit):
             dashboard_events=dashboard_events,
             state=state,
             memory=memory,
-            action_model_available=policy_kind is not None,
+            action_model_available=policy_kind is not None
+            and runtime_kwargs.get("model") is not None,
         )
         self._mode = mode
         self._policy_kind = policy_kind
@@ -265,10 +266,11 @@ class LiberoToolkit(Toolkit):
         *,
         runtime_kwargs: dict[str, Any],
     ) -> None:
-        """Wipe stale run artifacts, build the LiberoPrimitives, dump step 0."""
+        """Record step zero from a fresh episode or the restored observation."""
         self._state.reset()
 
         runtime_kwargs = dict(runtime_kwargs)
+        reset_on_init = runtime_kwargs.pop("reset_on_init", True)
         if self._policy_kind is None:
             runtime_kwargs["model"] = None
         if self._mode == "evaluation":
@@ -283,7 +285,10 @@ class LiberoToolkit(Toolkit):
             policy_kind=self._policy_kind,
             **runtime_kwargs,
         )
-        primitives.reset()
+        if reset_on_init:
+            primitives.reset()
+        else:
+            primitives.set_obs(primitives.env.last_obs)
         self._video = EpisodeVideoRecorder(primitives, self._state)
         self._video.start()
         record = libero_tools.dump_state(primitives, self._state, log=None)

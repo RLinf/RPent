@@ -21,6 +21,7 @@ import os
 import socket
 import sys
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -41,9 +42,10 @@ from rpent.components.models.backends import (
 )
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import DashboardSpec
+from rpent.evaluation.motion import MoveToReplay
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
-from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.robot_spec import ReplaySpec, RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
     stop_owned_daemons,
@@ -163,6 +165,60 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     }
 
 
+def _read_xyz(env: Any, arm: str | None) -> Sequence[float] | None:
+    if arm not in ("left", "right"):
+        return None
+    return env.last_info["robot_state"][f"{arm}_eef_pose"][:3]
+
+
+def _is_terminal_action(action: dict[str, Any]) -> bool:
+    result = action.get("result") or {}
+    if result.get("format") != "robotwin.step_result":
+        return False
+    data = result.get("data") or {}
+    missing = result.get("missing", {})
+    return "" not in missing and any(
+        data.get(key) is True and f"/{key}" not in missing
+        for key in ("terminated", "truncated")
+    )
+
+
+def replay_robotwin_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
+    """Replay recorded RoboTwin ``ee``/``qpos`` entries via grouped ``chunk_step``."""
+    if not actions:
+        return
+    import numpy as np
+
+    prefix = "robotwin.action."
+    batch_size = 64
+    idx = 0
+    while idx < len(actions):
+        fmt = str(actions[idx].get("format") or "")
+        if not fmt.startswith(prefix):
+            raise ValueError(f"expected '{prefix}*', got {fmt!r}")
+        action_type = fmt[len(prefix) :]
+        batch: list[np.ndarray] = []
+        while (
+            idx < len(actions)
+            and len(batch) < batch_size
+            and actions[idx].get("format") == fmt
+        ):
+            batch.append(np.asarray(actions[idx]["data"], dtype=np.float64))
+            idx += 1
+        _, _, _, _, info = env.chunk_step(
+            np.stack(batch, axis=0),
+            action_type=action_type,
+            return_all_frames=False,
+        )
+        if env.terminated or env.truncated:
+            raise RuntimeError("RoboTwin episode ended during prefix replay")
+        executed = info["executed_actions"]
+        if executed != len(batch):
+            raise RuntimeError(
+                f"RoboTwin prefix replay executed {executed} of {len(batch)} actions in a batch"
+            )
+
+
 def get_robot_spec() -> RobotSpec:
     return RobotSpec(
         name="robotwin",
@@ -174,6 +230,17 @@ def get_robot_spec() -> RobotSpec:
         init_runtime=_init_runtime,
         resolve_dashboard=_resolve_dashboard,
         flywheel=FLYWHEEL_CONFIG,
+        replay=ReplaySpec(
+            replay_actions=replay_robotwin_actions,
+            is_terminal_action=_is_terminal_action,
+            tools={
+                "move_to": MoveToReplay(
+                    read_xyz=_read_xyz,
+                    observation_xyz_path=("robot_state", "{arm}_eef_pose"),
+                ),
+            },
+            scene_arg_keys=("task_name", "task_config", "seed", "max_episode_steps"),
+        ),
         supports_exploration=True,
         supports_no_am=True,
         validate_args=validate_options,

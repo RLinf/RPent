@@ -171,6 +171,7 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
     config = configure_policy(robot_spec.parse_config(args), args)
     client = None if no_am else object()
     runtime = {
+        "libero": {"env": primitive.env, "model": client, "sam3_client": None},
         "robotwin": {"env": primitive.env, "model": client},
         "robocasa": {"vla_client": client},
     }.get(robot, {})

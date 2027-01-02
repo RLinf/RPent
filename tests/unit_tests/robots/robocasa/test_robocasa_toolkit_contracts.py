@@ -100,12 +100,17 @@ def test_toolkit_falls_back_to_memory_root(
     assert robot_toolkit.memory.root == memory_dir.resolve()
 
 
-@pytest.mark.parametrize("mode", ["evaluation", "exploration"])
+@pytest.mark.parametrize(
+    ("mode", "restored", "expected_resets"),
+    [("evaluation", False, 1), ("evaluation", True, 0), ("exploration", False, 0)],
+)
 def test_toolkit_constructs_and_classifies_tools_with_a_fake(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     fake_single_arm_primitives: type[Any],
     mode: str,
+    restored: bool,
+    expected_resets: int,
 ) -> None:
     monkeypatch.delenv("RLDX_MAX_CHUNKS", raising=False)
     monkeypatch.delenv("RLDX_SETTLE_PATIENCE", raising=False)
@@ -137,6 +142,8 @@ def test_toolkit_constructs_and_classifies_tools_with_a_fake(
         render_camera=Mock(return_value=np.zeros((4, 4, 3), dtype=np.uint8)),
     )
     runtime_kwargs = {"env_client": env, "vla_client": object()}
+    if restored:
+        runtime_kwargs.update(robot_spec.get_robot_spec().replay.toolkit_defaults)
     robot_toolkit = toolkit.RoboCasaToolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=NullDashboardEventSink(),
@@ -157,7 +164,7 @@ def test_toolkit_constructs_and_classifies_tools_with_a_fake(
     assert write_decl.observation_mode == "none"
     assert dumped == fake_single_arm_primitives.instances
     primitive = fake_single_arm_primitives.instances[0]
-    assert primitive.reset_calls == (1 if mode == "evaluation" else 0)
+    assert primitive.reset_calls == expected_resets
     assert primitive.kwargs["allow_reset"] is (mode == "exploration")
     assert runtime_kwargs["env_client"] is env
     if mode == "evaluation":

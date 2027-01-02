@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import json
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -23,7 +23,6 @@ import pytest
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from components.tools.flywheel.flywheel import select_vla_segments
-from components.tools.flywheel.reader import iter_trajectories
 from robots.libero import robot_spec
 from robots.libero import toolkit as libero_toolkit
 from robots.libero.tools import LiberoPrimitives
@@ -31,8 +30,10 @@ from rpent.components.env.action_spec import validate_action
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.planner.api_loop import ApiAgentLoop
+from rpent.robots import RunConfig, get_toolkit
 from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
+from rpent.session.trajectory_reader import iter_trajectories
 from rpent.tools import ToolResult
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.rpc import RpcError
@@ -95,6 +96,27 @@ class _Env:
         result = self._chunk_step(actions, return_all_frames=all_frames)
         self.last_obs = result[0][-1] if all_frames else result[0]
         return result
+
+
+@pytest.mark.parametrize("prefix_length", [1, 65])
+def test_prefix_replay_rejects_terminal_episode(prefix_length):
+    env = _Env()
+    env.chunk_step = Mock(wraps=env.chunk_step)
+    actions = [{"format": "libero.action", "data": [0.0] * 7}] * prefix_length
+    with pytest.raises(RuntimeError, match="episode ended"):
+        robot_spec.replay_libero_actions(env, actions)
+    env.chunk_step.assert_called_once()
+
+
+def test_prefix_replay_preserves_actions_across_chunks():
+    env = Mock(spec=_Env, terminated=False, truncated=False)
+    vectors = np.linspace(-1, 1, 65 * 7, dtype=np.float32).reshape(65, 7)
+    actions = [{"format": "libero.action", "data": v.tolist()} for v in vectors]
+    robot_spec.replay_libero_actions(env, actions)
+
+    first, last = env.chunk_step.call_args_list
+    np.testing.assert_array_equal(first.args[0], vectors[:64])
+    np.testing.assert_array_equal(last.args[0], vectors[64:])
 
 
 class _Model:
@@ -651,6 +673,48 @@ class _LiberoBackend:
 
 
 @pytest.mark.parametrize(
+    "task_desc",
+    [{}, {"policy_kind": None}, {"policy_kind": "vla"}, {"policy_kind": "wam"}],
+)
+def test_replay_toolkit_starts_from_the_last_libero_observation(
+    make_server_and_client, tmp_path, monkeypatch, task_desc
+):
+    from components.sim.libero.env_server import LiberoEnvFacade
+    from robots.libero.env_client import LiberoEnvClient
+
+    monkeypatch.setattr(
+        "robots.libero.tools._save_observation_artifacts", lambda *_: None
+    )
+    backend = _LiberoBackend()
+    backend.task_descriptions = ["put the bowl on the plate"]
+    replay = robot_spec.get_robot_spec().replay
+    with make_server_and_client(LiberoEnvFacade(backend, meta={}), "socket") as rpc:
+        env = LiberoEnvClient(rpc, expected_meta={})
+        replay.replay_actions(env, [{"format": "libero.action", "data": [0.1] * 7}])
+        backend.current_raw_obs[0].update(
+            robot0_eef_pos=env.last_obs["states"][:3],
+            robot0_eef_quat=[0, 0, 0, 1],
+            robot0_gripper_qpos=[0, 0],
+        )
+        toolkit = get_toolkit(
+            "libero",
+            runtime_kwargs={**replay.toolkit_defaults, "env": env},
+            config=RunConfig("replay", tmp_path, {}, task_desc, use_memory=False),
+            dashboard_events=NullDashboardEventSink(),
+            state_output_dir=tmp_path,
+        )
+        with closing(toolkit):
+            assert toolkit.primitives.policy_kind == task_desc.get("policy_kind")
+            assert toolkit.get_tool("pi0_pick") is None
+            assert toolkit.get_tool("wam_act") is None
+            assert toolkit.state.get(0).state["robot0_eef_pos"] == [1.0] * 3
+            result = toolkit.get_tool("move_to")(xyz=[1.0] * 3, max_steps=0)
+            assert result.data["reached"]
+        assert backend.reset_count == 1
+        assert len(backend.executed) == 1
+
+
+@pytest.mark.parametrize(
     ("record", "all_frames", "default_all_frames"),
     [(True, False, True), (True, None, True), (False, None, False)],
 )
@@ -658,8 +722,8 @@ def test_libero_client_facade_capture_and_raw_trajectory_roundtrip(
     make_server_and_client, tmp_path, all_frames, default_all_frames, record
 ):
     from components.sim.libero.env_server import LiberoEnvFacade
-    from components.tools.flywheel.reader import read_array
     from robots.libero.env_client import LiberoEnvClient
+    from rpent.session.trajectory_reader import read_array
 
     backend = _LiberoBackend()
     state = EnvState(tmp_path)

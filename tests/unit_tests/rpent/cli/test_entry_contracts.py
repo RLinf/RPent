@@ -52,6 +52,8 @@ def test_entry_help_version_and_validation_errors(capsys) -> None:
         "check-llm",
         "memory",
         "flywheel",
+        "tool-cases",
+        "tool-eval",
     ):
         assert cmd in help_out
 
@@ -185,6 +187,16 @@ def test_entry_dispatches_install_subcommands_in_process_and_via_script(
         ),
         (["memory", "validate"], "rpent.cli.memory", ["rpent memory", "validate"]),
         (["flywheel", "--help"], "rpent.cli.flywheel", ["rpent flywheel", "--help"]),
+        (
+            ["tool-cases", "move_to", "--help"],
+            "rpent.cli.tool_cases",
+            ["rpent tool-cases", "move_to", "--help"],
+        ),
+        (
+            ["tool-eval", "move_to", "--help"],
+            "rpent.cli.tool_eval",
+            ["rpent tool-eval", "move_to", "--help"],
+        ),
     ],
 )
 def test_entry_dispatches_runtime_subcommands_and_direct_flags(
@@ -312,6 +324,8 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
         ("check-llm", ["--planner", "api"]),
         ("memory", ["validate"]),
         ("flywheel", ["--help"]),
+        ("tool-cases", ["move_to", "--help"]),
+        ("tool-eval", ["move_to", "--help"]),
     ):
         with pytest.raises(_ExecCalled):
             entry.main([subcmd, "--venv", str(venv), *extra], repo_root=tmp_path)
@@ -530,7 +544,9 @@ def test_rpent_cli_launcher_checkout_discovery_and_zero_deps(
     assert rpent_cli.main(["--version"]) == 0
     assert capsys.readouterr().out.startswith("rpent-cli ")
     assert rpent_cli.main(["--help"]) == 0
-    assert "RPent CLI launcher" in capsys.readouterr().out
+    help_text = capsys.readouterr().out
+    assert "RPent CLI launcher" in help_text
+    assert "tool-cases" in help_text and "tool-eval" in help_text
     assert rpent_cli.main(["install"]) == 2
     assert "Could not locate an RPent repository checkout" in capsys.readouterr().err
     assert rpent_cli.main(["--root", str(REPO_ROOT), "--help"]) == 0

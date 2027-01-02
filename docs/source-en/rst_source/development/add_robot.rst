@@ -849,6 +849,82 @@ robots. The runners do not handle these environment details. See
 ``robots/libero/robot_spec.py`` and ``robots/robocasa/robot_spec.py`` for the
 reference pattern.
 
+.. _add-robot-tool-evaluation:
+
+Add Tool Evaluation (Optional)
+------------------------------
+
+To support tool evaluation, create a ``ReplaySpec`` in
+``robots/<name>/robot_spec.py`` and register it with
+``RobotSpec(..., replay=replay)``. To evaluate ``move_to``, make sure
+``init_runtime`` initializes only the environment when it receives
+``components={"env"}``.
+
+Adapt the callbacks in this example from ``robots/libero/robot_spec.py``
+to your robot's action and observation formats.
+
+.. code-block:: python
+
+   from rpent.robots import ReplaySpec
+   from rpent.evaluation.motion import MoveToReplay
+
+   replay = ReplaySpec(
+       replay_actions=replay_libero_actions,
+       toolkit_defaults={"reset_on_init": False, "model": None, "sam3_client": None},
+       is_terminal_action=_is_terminal_action,
+       tools={
+           "move_to": MoveToReplay(
+               read_xyz=lambda env, _arm: env.last_obs["states"][:3],
+               observation_xyz_path=("states",),
+           ),
+       },
+       scene_arg_keys=(
+           "suite", "task", "seed", "libero_type", "max_episode_steps",
+       ),
+   )
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 68
+
+   * - ``ReplaySpec`` field
+     - What to supply
+   * - ``scene_arg_keys``
+     - List the arguments needed to recreate the scene. Recorded values
+       override the corresponding CLI arguments on replay.
+   * - ``replay_actions``
+     - In ``replay_actions(env, actions)``, use each action's ``format`` and
+       ``data`` to replay the sequence in order. Raise an exception if
+       you cannot replay the full sequence.
+   * - ``toolkit_defaults``
+     - Supply defaults for building the toolkit on the restored environment.
+       The toolkit must preserve that state. Values from ``init_runtime``
+       take precedence.
+   * - ``tools``
+     - Map each tool name to its replay configuration. For ``move_to``,
+       specify how to read the end-effector position.
+   * - ``is_terminal_action``
+     - Identify actions that end the episode. LIBERO checks ``terminated``
+       and ``truncated``. Once the episode ends, the exporter skips
+       subsequent calls until the next reset completes.
+   * - ``respawn_env_per_case``
+     - If a reset samples a new scene, as in RoboCasa365, set this to
+       ``True`` to start a fresh environment process for each case.
+   * - ``unsupported_scene_flags``
+     - Include flags that prevent scene reconstruction here and in
+       ``scene_arg_keys``. RoboDojo sets ``("random",)`` to skip trajectories
+       recorded with ``--random`` and reject replay with that flag enabled.
+
+In ``MoveToReplay``, set ``observation_xyz_path`` relative to the recorded
+observation's ``payload.data``. The exporter reads the first three values
+at that path as the end-effector position in world coordinates (meters).
+Return the live position in the same frame and units from ``read_xyz(env, arm)``.
+For dual-arm robots, use ``{arm}`` in the path and return ``None`` from
+``read_xyz`` if the arguments do not identify a single arm.
+
+To check the integration, :doc:`export cases and run the evaluation
+<../guides/tool_evaluation>`.
+
 Save a Run Result (Optional)
 ----------------------------
 

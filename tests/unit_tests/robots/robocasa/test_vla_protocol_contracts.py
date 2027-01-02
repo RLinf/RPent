@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
@@ -29,7 +29,6 @@ import pytest
 from components.models.rldx.server import _normalize_legacy_processor_geometry
 from components.sim.robocasa.env_server import DEFAULT_CAMS, RoboCasaEnvFacade
 from components.tools.flywheel.flywheel import select_vla_segments
-from components.tools.flywheel.reader import iter_trajectories, read_array
 from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.primitives import RoboCasaPrimitives
 from robots.robocasa.prompt_bundle import system_prompt
@@ -39,8 +38,10 @@ from rpent.components.env.facade import BaseEnvFacade
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.prompt.utils import format_prompt
+from rpent.robots import RunConfig, get_robot_spec, get_toolkit
 from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
+from rpent.session.trajectory_reader import iter_trajectories, read_array
 from rpent.tools import Toolkit, ToolResult, iter_tools
 from rpent.tools.direct_action import direct_action_tool
 from rpent.utils.rpc import RpcError
@@ -372,6 +373,36 @@ def facade(monkeypatch):
     }
     BaseEnvFacade.__init__(facade)
     return facade
+
+
+def test_replay_toolkit_preserves_the_restored_robocasa_scene(
+    facade, make_server_and_client, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "robots.robocasa.tools._save_observation_artifacts", lambda *_: None
+    )
+    replay = get_robot_spec("robocasa").replay
+    with make_server_and_client(facade, "socket") as rpc:
+        env = RoboCasaEnvClient(rpc, expected_meta=facade._meta)
+        replay.replay_actions(env, [{"format": "robocasa.action", "data": [0.1] * 12}])
+        toolkit = get_toolkit(
+            "robocasa",
+            runtime_kwargs={
+                **replay.toolkit_defaults,
+                "env_client": env,
+                "workdir": tmp_path,
+                "hi_res": None,
+            },
+            config=RunConfig("replay", tmp_path, {}, {}, use_memory=False),
+            dashboard_events=NullDashboardEventSink(),
+            state_output_dir=tmp_path,
+        )
+        with closing(toolkit):
+            assert toolkit.state.get(0).state["robot0_eef_pos"] == [1.0] * 3
+            result = toolkit.get_tool("move_to")(xyz=[1.0] * 3, max_steps=0)
+            assert result.data["reached"]
+        assert facade.env.reset_count == 1
+        assert len(facade.env.executed) == 1
 
 
 def _primitives(env, tmp_path):

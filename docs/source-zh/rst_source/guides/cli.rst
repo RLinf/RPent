@@ -11,7 +11,7 @@
 子命令
 ------
 
-``rpent`` 将环境管理（``install``、``list``、``check``、``doctor``）、任务运行（``run``）和常用工具（``check-llm``、``memory``、``flywheel``）统一在同一入口下。
+``rpent`` 将环境管理（``install``、``list``、``check``、``doctor``）、任务运行（``run``）和常用工具（``check-llm``、``memory``、``flywheel``、``tool-cases``、``tool-eval``）统一在同一入口下。
 
 .. list-table::
    :header-rows: 1
@@ -33,14 +33,20 @@
      - 校验、合并或重建本地任务记忆索引（见 :doc:`memory`）。
    * - ``rpent flywheel``
      - 导出采集轨迹用于 VLA 或 VLM 训练（见 :doc:`flywheel`）。
+   * - ``rpent tool-cases``
+     - 从录制的轨迹中导出工具评测用例（见 :doc:`tool_evaluation`）。
+   * - ``rpent tool-eval``
+     - 回放用例，评测工具表现。
 
 .. dropdown:: 环境选择与 ``--venv``
 
    ``rpent`` 按以下优先级选择目标虚拟环境：
 
-   1. 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory`` 或 ``rpent flywheel`` 之后的显式 ``--venv <目录>`` 参数。
+   1. 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory``、``rpent flywheel``、``rpent tool-cases`` 或 ``rpent tool-eval`` 之后的显式 ``--venv <目录>`` 参数。
    2. 当前已激活的虚拟环境（``VIRTUAL_ENV``）。
    3. 仓库 ``.rpent/venvs/`` 下匹配的默认环境：``rpent run --robot <名称>`` 匹配 ``robot-<名称>``\ （或唯一包含该机器人的组合环境），``rpent flywheel`` 匹配 ``tool-flywheel``，``rpent check-llm`` 选用包含规划器依赖的环境，``rpent memory`` 选用任一已安装的默认环境。
+
+   运行 ``rpent tool-cases`` 或 ``rpent tool-eval`` 时，启动器不会自动选择默认环境。
 
    ``rpent doctor --robot <名称>`` 始终直接检查 ``robot-<名称>`` 对应的默认环境，不受当前已激活虚拟环境影响。若多个组合默认环境同时包含同一组件，请传入 ``--venv <目录>`` 指定目标环境。
 
@@ -49,6 +55,7 @@
       rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
       rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
       rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
+      rpent tool-eval --venv .venv-libero move_to --help
 
 常用参数
 ------------
@@ -258,6 +265,11 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
 模型与资源路径由各环境读取，例如 LIBERO 的 ``PI05_CHECKPOINT_PATH``、``SAM3_CHECKPOINT_PATH``，RoboCasa365 的 ``ROBOCASA_ASSETS_PATH``，以及 RoboTwin 的 ``ROBOTWIN_ASSETS_PATH``、``LINGBOT_MODEL_PATH``。
 
 使用 ``--mcp-config`` 接入外部 MCP 服务时，环境变量 ``MCP_CALL_TIMEOUT_S``\ （正数，单位为秒，默认 ``60``）用于设置单次工具发现与调用的超时时间；如果 YAML 中已为单个服务配置 ``timeout_s``，则优先以 YAML 为准（见 :ref:`external-mcp-servers`\ ）。
+
+工具评测
+--------
+
+在评测模式下用 ``--record-trajectory`` 录制轨迹后，先用 ``rpent tool-cases`` 导出用例，再用 ``rpent tool-eval`` 评测工具。支持的工具、命令示例和报告解读见 :doc:`tool_evaluation`。
 
 .. _run-output-files:
 

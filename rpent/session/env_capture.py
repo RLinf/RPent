@@ -218,11 +218,24 @@ class CapturingEnvClient:
             before_id = after_id
         self._observation_id = before_id
         tool_call = self.state.get_tool_call(capture.tool_call_id)
+        # A retry can confirm the final state but cannot recover the call's start.
+        missing_before = None
+        if tool_call.before_observation_id is None:
+            for key in ("before_observation_id", "after_observation_id"):
+                reason = tool_call.missing.get(key)
+                if reason is not None and reason.reason == "capture_failed":
+                    missing_before = reason
+                    break
         self.state.update_tool_call(
             capture.tool_call_id,
-            before_observation_id=tool_call.before_observation_id or first_before_id,
+            before_observation_id=None
+            if missing_before
+            else tool_call.before_observation_id or first_before_id,
             after_observation_id=before_id,
-            missing={"before_observation_id": None, "after_observation_id": None},
+            missing={
+                "before_observation_id": missing_before,
+                "after_observation_id": None,
+            },
         )
         # A policy can fail to consume feedback after the environment confirmed a step.
         if (error := response.get("post_execution_error")) is not None:

@@ -192,10 +192,9 @@ class RoboCasaToolkit(Toolkit):
             check_cancelled=self.raise_if_cancelled,
             **runtime_kwargs,
         )
-        # RoboCasaPrimitives initializes the environment in its constructor.
-        # Keep the legacy evaluation call (where reset is disabled), but avoid
-        # sampling and immediately discarding a second episode in exploration.
-        if self._mode == "evaluation":
+        # Keep the disabled reset call for fresh evaluations only. In exploration
+        # it would discard the scene sampled by the constructor.
+        if self._mode == "evaluation" and runtime_kwargs.get("reset_on_init", True):
             primitives.reset()
         self._video = EpisodeVideoRecorder(primitives, self._state)
         self._video.start()

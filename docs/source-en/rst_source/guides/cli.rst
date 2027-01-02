@@ -13,7 +13,7 @@ for an environment's full task options.
 Subcommands
 -----------
 
-``rpent`` groups environment management (``install``, ``list``, ``check``, ``doctor``), task execution (``run``), and utilities (``check-llm``, ``memory``, ``flywheel``) under one command.
+``rpent`` groups environment management (``install``, ``list``, ``check``, ``doctor``), task execution (``run``), and utilities (``check-llm``, ``memory``, ``flywheel``, ``tool-cases``, ``tool-eval``) under one command.
 
 .. list-table::
    :header-rows: 1
@@ -35,14 +35,20 @@ Subcommands
      - Validate, merge, or reindex local task memory (see :doc:`memory`).
    * - ``rpent flywheel``
      - Export recorded trajectories for VLA or VLM training (see :doc:`flywheel`).
+   * - ``rpent tool-cases``
+     - Export tool evaluation cases from recorded trajectories (see :doc:`tool_evaluation`).
+   * - ``rpent tool-eval``
+     - Replay the cases and measure tool performance.
 
 .. dropdown:: Environment Selection and ``--venv``
 
    ``rpent`` selects a target virtual environment in this order:
 
-   1. An explicit ``--venv <dir>`` passed immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``, or ``rpent flywheel``.
+   1. An explicit ``--venv <dir>`` passed immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``, ``rpent flywheel``, ``rpent tool-cases``, or ``rpent tool-eval``.
    2. The active virtual environment (``VIRTUAL_ENV``).
    3. A matching default environment under ``.rpent/venvs/`` in the checkout: ``rpent run --robot <name>`` matches ``robot-<name>`` (or a unique composed environment containing it), ``rpent flywheel`` matches ``tool-flywheel``, ``rpent check-llm`` picks an environment with planner dependencies, and ``rpent memory`` uses any installed checkout environment.
+
+   The launcher does not look for a default environment for ``rpent tool-cases`` or ``rpent tool-eval``.
 
    ``rpent doctor --robot <name>`` always targets the default environment for ``robot-<name>`` directly, ignoring ``VIRTUAL_ENV``. If multiple composed default environments contain the same component, pass ``--venv <dir>`` to choose one.
 
@@ -51,6 +57,7 @@ Subcommands
       rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
       rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
       rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
+      rpent tool-eval --venv .venv-libero move_to --help
 
 Common Options
 --------------
@@ -299,6 +306,14 @@ See :doc:`configure_planner` for model selection, endpoint precedence, and local
 Each environment reads its own resource variables, including LIBERO’s ``PI05_CHECKPOINT_PATH`` and ``SAM3_CHECKPOINT_PATH``, RoboCasa365’s ``ROBOCASA_ASSETS_PATH``, and RoboTwin’s ``ROBOTWIN_ASSETS_PATH`` and ``LINGBOT_MODEL_PATH``.
 
 When using external MCP servers via ``--mcp-config``, ``MCP_CALL_TIMEOUT_S`` (positive number of seconds, default ``60``) sets the per-request timeout for tool discovery and tool calls. A server's ``timeout_s`` setting in YAML takes precedence over this variable (see :ref:`external-mcp-servers`).
+
+Tool Evaluation
+---------------
+
+Use ``rpent tool-cases`` to export cases from trajectories recorded in
+evaluation mode with ``--record-trajectory``. Run ``rpent tool-eval`` to
+evaluate the tool on those cases. See :doc:`tool_evaluation` for supported
+tools, example commands, and help reading the report.
 
 .. _run-output-files:
 

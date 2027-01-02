@@ -20,6 +20,7 @@ import argparse
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from contextlib import suppress
 from datetime import datetime
 from functools import partial
@@ -35,9 +36,10 @@ from rpent.components.models.backends import (
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
+from rpent.evaluation.motion import MoveToReplay
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
-from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.robot_spec import ReplaySpec, RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
     stop_owned_daemons,
@@ -193,6 +195,46 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def _read_xyz(env: Any, arm: str | None) -> Sequence[float] | None:
+    if arm not in ("left", "right"):
+        return None
+    return env.get_motion_state()[f"{arm}_eef_pose"][:3]
+
+
+def _is_terminal_action(action: dict[str, Any]) -> bool:
+    result = action.get("result") or {}
+    if result.get("format") != "robodojo.step_result":
+        return False
+    data = result.get("data") or {}
+    missing = result.get("missing", {})
+    if "" in missing:
+        return False
+    if data.get("done") is True and "/done" not in missing:
+        return True
+    # RoboDojo reports truncation only in info, even when done is false.
+    info = data.get("info")
+    return (
+        isinstance(info, dict)
+        and "/info" not in missing
+        and any(
+            info.get(key) is True and f"/info/{key}" not in missing
+            for key in ("terminated", "truncated")
+        )
+    )
+
+
+def replay_robodojo_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
+    """Replay recorded ``robodojo.action.*`` entries via ``env.step``."""
+    prefix = "robodojo.action."
+    for item in actions:
+        fmt = str(item.get("format") or "")
+        if not fmt.startswith(prefix):
+            raise ValueError(f"expected '{prefix}*', got {fmt!r}")
+        env.step(item["data"])
+        if env.episode_ended:
+            raise RuntimeError("RoboDojo episode ended during prefix replay")
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the RoboDojo robot identity, prompt bundle, and runner hooks."""
     return RobotSpec(
@@ -205,6 +247,25 @@ def get_robot_spec() -> RobotSpec:
         init_runtime=_init_runtime,
         resolve_dashboard=lambda args: ROBODOJO_DASHBOARD_SPEC,
         flywheel=FLYWHEEL_CONFIG,
+        replay=ReplaySpec(
+            replay_actions=replay_robodojo_actions,
+            is_terminal_action=_is_terminal_action,
+            tools={
+                "move_to": MoveToReplay(
+                    read_xyz=_read_xyz,
+                    observation_xyz_path=("state", "{arm}_ee_pose"),
+                ),
+            },
+            scene_arg_keys=(
+                "task",
+                "layout",
+                "seed",
+                "env_cfg_type",
+                "max_episode_steps",
+                "random",
+            ),
+            unsupported_scene_flags=("random",),
+        ),
         validate_args=_validate_args,
         finalize_run=finalize_run,
         supports_exploration=True,

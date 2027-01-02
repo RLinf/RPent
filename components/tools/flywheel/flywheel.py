@@ -19,11 +19,11 @@ from typing import Any
 
 import numpy as np
 
-from components.tools.flywheel.reader import (
+from rpent.robots import get_robot_spec
+from rpent.session.trajectory_reader import (
     has_confirmed_environment_success,
     read_array,
 )
-from rpent.robots import get_robot_spec
 
 
 class UnsupportedActionFormatError(ValueError):
