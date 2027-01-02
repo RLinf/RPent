@@ -34,6 +34,7 @@ import pytest
 from pydantic_ai import (
     BinaryContent,
     ModelRequest,
+    RetryPromptPart,
     SystemPromptPart,
     TextPart,
     ToolReturnPart,
@@ -577,6 +578,76 @@ def test_schema_validation_and_sequential_physical_tools(tmp_path):
         "move",
         "finish",
     ]
+
+
+@pytest.mark.parametrize(
+    "name,args,feedback",
+    [
+        ("move", {"position": "bad"}, "Invalid arguments for move"),
+        ("missing", {}, "Unknown tool name"),
+    ],
+)
+def test_repeated_tool_errors_allow_correction_without_replay(
+    tmp_path, name, args, feedback
+):
+    toolkit = capturing_toolkit(tmp_path)
+    positions = []
+
+    @declare_tool
+    def move(position: int) -> ToolResult:
+        positions.append(position)
+        return ToolResult(data={"position": position})
+
+    toolkit.add_tool(move)
+    toolkit.get_env_state = lambda **kwargs: ToolResult(data=kwargs["result"])
+    replies = iter(
+        [
+            tool("move", {"position": 1}) | tool(name, args, 1),
+            tool(name, args),
+            tool("move", {"position": 2}),
+            finish(),
+        ]
+    )
+
+    retries = []
+
+    async def stream(messages, info):
+        retries.extend(
+            part for part in messages[-1].parts if isinstance(part, RetryPromptPart)
+        )
+        yield next(replies)
+
+    result, _, _ = solve(
+        tmp_path, FunctionModel(stream_function=stream), toolkit, max_turns=4
+    )
+    assert result.error is None
+    assert result.finish_result == {"_finish": True, **FINISH_ARGS}
+    assert positions == [1, 2]
+    assert result.stats["turns_used"] == 3
+    assert [part.tool_name for part in retries] == [name, name]
+    assert all(feedback in part.content for part in retries)
+
+
+@pytest.mark.parametrize(
+    "names", [("observe",) * 3, ("unknown",) * 3, ("a", "b", "c"), ("finish",) * 3]
+)
+def test_rejected_tools_stop_at_retry_budget(tmp_path, names):
+    requests = []
+
+    async def stream(messages, info):
+        name = names[len(requests)]
+        requests.append(name)
+        yield tool(name, {"extra": True})
+
+    result, toolkit, _ = solve(
+        tmp_path, FunctionModel(stream_function=stream), max_turns=3
+    )
+    assert result.error is None
+    assert result.stop_reason == "tool_limit"
+    assert result.finish_result is None
+    assert requests == list(names)
+    assert result.stats["turns_used"] == 0
+    assert toolkit.calls == [("observe", {"extra": True})] * names.count("observe")
 
 
 def test_finish_skips_sibling_actions_using_native_end_strategy(tmp_path):
