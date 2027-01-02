@@ -265,9 +265,7 @@ def _extract_arm_snapshots(
             if not isinstance(av, Mapping):
                 continue
             c_info = av.get("contact")
-            contacts = (
-                c_info.get("contacts") if isinstance(c_info, Mapping) else None
-            )
+            contacts = c_info.get("contacts") if isinstance(c_info, Mapping) else None
             lc = len(contacts.get("left") or ()) if isinstance(contacts, Mapping) else 0
             rc = (
                 len(contacts.get("right") or ()) if isinstance(contacts, Mapping) else 0
@@ -456,9 +454,7 @@ def summarize_epoch_facts(
                             tr["holding"] = True
                             tr["had_transport_in_hold"] = False
                             tr["hold_start_xyz"] = (
-                                eef
-                                if isinstance(eef, list) and len(eef) == 3
-                                else None
+                                eef if isinstance(eef, list) and len(eef) == 3 else None
                             )
                         elif (
                             tr["hold_start_xyz"] is not None

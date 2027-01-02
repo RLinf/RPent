@@ -199,12 +199,8 @@ def resolve_working_memory_config(
         default_mode=default_mode,
     )
 
-    profile_soft = (
-        resolved_profile.soft_cells if resolved_profile is not None else None
-    )
-    profile_hard = (
-        resolved_profile.hard_cells if resolved_profile is not None else None
-    )
+    profile_soft = resolved_profile.soft_cells if resolved_profile is not None else None
+    profile_hard = resolved_profile.hard_cells if resolved_profile is not None else None
     profile_keep = (
         resolved_profile.keep_recent_cells if resolved_profile is not None else None
     )
