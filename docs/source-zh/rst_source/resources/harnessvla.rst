@@ -63,6 +63,13 @@ Harness VLA 的评估覆盖标准和扰动后的桌面操作、家庭厨房长�
 
 Harness VLA / Opus-4.7 在标准 LIBERO 上取得 96.0% 的成功率，与 π\ :sub:`RLinf` 的 95.3% 相当；在 LIBERO-PRO 上达到 82.4%（GPT-6 Astra 为 **92.63%**），超过 π\ :sub:`RLinf` 的 50.0%。Cap-X 和 RATS 仅报告六项评测，其有效分项成绩在排行榜的完整结果表中单独列出。在 RoboCasa365 上，Harness VLA 将任务加权总体成功率从 RLDX-1 的 30.0% 提升至 GPT-5.5 的 57.2% 和 GPT-6 Astra 的 **59.20%**。在 RoboTwin C2R 上，Harness VLA / Opus-4.7 达到 58.4%，超过 LingBot-VLA 的 50.4%。这些提升来自三种相互配合的机制：Planner 完成语义重新定位，在重新预置位后对 VLA 做稀疏且有针对性的重试，以及使用 Analytic Primitives 隔离非接触执行。
 
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/robodojo_leaderboard.png
+   :alt: RPent-HarnessVLA 平均得分 76.85，平均成功率 71.81%
+   :align: center
+   :width: 100%
+
+   RPent-HarnessVLA / GPT-6.2 Astra 在 `RoboDojo Agent 赛道 <https://robodojo-benchmark.com/leaderboard/>`_\ 的评测结果。
+
 真机实验
 --------
 

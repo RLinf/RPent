@@ -119,6 +119,14 @@ complementary mechanisms: semantic re-grounding by the planner, sparse and
 targeted VLA retries after restaging, and Analytic Primitives that isolate
 non-contact execution.
 
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/robodojo_leaderboard.png
+   :alt: RPent-HarnessVLA averaged 76.85 points and 71.81% success.
+   :align: center
+   :width: 100%
+
+   RPent-HarnessVLA / GPT-6.2 Astra results on the
+   `RoboDojo Agent Track <https://robodojo-benchmark.com/leaderboard/>`_.
+
 Real-World Deployment
 ---------------------
 
