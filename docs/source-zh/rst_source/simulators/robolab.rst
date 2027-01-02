@@ -173,6 +173,12 @@ Molmo 的依赖与策略环境中的 OpenPI 冲突。请像 RUAInfer 那样，�
 - **预算**：Lento 模式下 ``--max-episode-steps`` 默认为 ``6000``；``--max-cells`` 限制每局的 Python cell 数（默认 ``120``，上面示例设为 ``60``）。
 - **复用仿真服务**：``--env-endpoint <url>`` 只能指向以 ``--lento-extensions`` 启动的 RoboLab 服务，且任务、种子和步数上限都要一致。
 
+规划器使用 vLLM 时，可在上面的 Lento 命令中添加以下参数来调整采样设置。
+
+.. code-block:: bash
+
+   --model-settings '{"temperature":0.7,"top_p":0.8,"presence_penalty":1.5,"extra_body":{"top_k":20,"min_p":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"enable_thinking":false}}}'
+
 外部肩部相机（``agentview``）和腕部相机（``wrist``）都提供 512 × 288 的 RGB-D 图像。Lento 提供以下原语：
 
 - ``ground`` 测量可见表面上的点。
