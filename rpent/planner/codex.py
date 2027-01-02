@@ -52,6 +52,7 @@ from rpent.planner._codex_shared import (
 )
 from rpent.planner._codex_shared import (
     _resolve_sandbox,
+    resolve_codex_base_url,
 )
 from rpent.planner._codex_shared import (
     build_codex_config as build_codex_config,
@@ -103,6 +104,7 @@ class CodexPlanner(Planner):
         extra_dirs: list[str] | None = None,
         output_path: str | Path | None = None,
         model: str | None = None,
+        base_url: str | None = None,
         reasoning_effort: str = "none",
         sandbox: str = "full-access",
     ):
@@ -113,7 +115,7 @@ class CodexPlanner(Planner):
         self._extra_dirs = extra_dirs or []
         self._output_path = Path(output_path) if output_path else None
         self._model = model or os.environ.get("CODEX_MODEL", None)
-        self._base_url = os.environ.get("CODEX_BASE_URL", None)
+        self._base_url = resolve_codex_base_url(base_url)
         self._api_key = os.environ.get("CODEX_API_KEY", None)
         self._service_tier = os.environ.get("CODEX_SERVICE_TIER", None)
         self._dashboard_events = dashboard_events
@@ -766,7 +768,7 @@ def build_probe_config(base_url: str | None = None) -> Any:
     """
     return build_codex_config(
         mcp_url=None,
-        base_url=base_url or os.environ.get("CODEX_BASE_URL", None),
+        base_url=resolve_codex_base_url(base_url),
         api_key=os.environ.get("CODEX_API_KEY", None),
         cwd=str(get_repo_root()),
     )

@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from typing import Any
 
 import httpx
 import pytest
@@ -372,3 +373,99 @@ def test_planner_cancellation_closed_loop_does_not_raise() -> None:
     cancellation.cancel()
     assert cancellation.requested is True
     task._log_destroy_pending = False
+
+
+def _codex_provider_base_urls(planner: Any) -> list[str]:
+    from rpent.planner._codex_shared import PROVIDER_ID
+
+    prefix = f"model_providers.{PROVIDER_ID}.base_url="
+    config = planner._build_config("http://fake.invalid/mcp/")
+    return [
+        entry.removeprefix(prefix).strip('"')
+        for entry in config.config_overrides
+        if entry.startswith(prefix)
+    ]
+
+
+def test_build_planner_forwards_base_url_to_codex(tmp_path, monkeypatch):
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import build_planner
+
+    monkeypatch.setenv("CODEX_BASE_URL", "https://env.example.invalid/v1")
+    planner = build_planner(
+        "codex",
+        output_dir=tmp_path,
+        recipe_tag="demo",
+        robot_name="libero",
+        base_url="https://override.example.invalid/v1",
+        model="gpt-5.5",
+        use_memory=False,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    assert _codex_provider_base_urls(planner) == ["https://override.example.invalid/v1"]
+
+
+def test_build_planner_codex_falls_back_to_codex_base_url_env(tmp_path, monkeypatch):
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import build_planner
+
+    monkeypatch.setenv("CODEX_BASE_URL", "https://env.example.invalid/v1")
+    planner = build_planner(
+        "codex",
+        output_dir=tmp_path,
+        recipe_tag="demo",
+        robot_name="libero",
+        base_url=None,
+        model="gpt-5.5",
+        use_memory=False,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    assert _codex_provider_base_urls(planner) == ["https://env.example.invalid/v1"]
+
+    monkeypatch.setenv("CODEX_BASE_URL", "   ")
+    blank_env = build_planner(
+        "codex",
+        output_dir=tmp_path,
+        recipe_tag="demo",
+        robot_name="libero",
+        base_url=None,
+        model="gpt-5.5",
+        use_memory=False,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    assert _codex_provider_base_urls(blank_env) == []
+
+
+@pytest.mark.parametrize(
+    ("base_url", "env_url", "expected"),
+    [
+        (
+            "https://override.example.invalid/v1",
+            "https://env.example.invalid/v1",
+            "https://override.example.invalid/v1",
+        ),
+        (None, "https://env.example.invalid/v1", "https://env.example.invalid/v1"),
+        ("   ", "https://env.example.invalid/v1", "https://env.example.invalid/v1"),
+        (None, "   ", None),
+    ],
+)
+def test_build_planner_forwards_base_url_to_stateless_codex(
+    tmp_path, monkeypatch, base_url, env_url, expected
+):
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import build_planner
+
+    monkeypatch.setenv("CODEX_BASE_URL", env_url)
+    planner = build_planner(
+        "codex",
+        output_dir=tmp_path,
+        recipe_tag="demo",
+        robot_name="libero",
+        context_strategy="reconstructed_history",
+        base_url=base_url,
+        model="gpt-5.5",
+        use_memory=False,
+        dashboard_events=NullDashboardEventSink(),
+        reasoning_effort=None,
+    )
+    assert planner.backend.base_url == expected

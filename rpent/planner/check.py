@@ -45,6 +45,10 @@ try:
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
+from rpent.planner._codex_shared import (
+    CODEX_BASE_URL_ENV,
+    resolve_codex_base_url,
+)
 from rpent.utils.logging import get_logger
 
 logger = get_logger("check")
@@ -88,12 +92,14 @@ CHECK_STATUSES = (
 #: CLI backends sharing the ACP session driver and connection probe.
 ACP_PLANNERS = ("gemini_cli", "opencode")
 
-#: Backends whose endpoint is configured outside RPent, not by ``--base-url``.
-#: ``build_planner`` forwards ``base_url`` to the api model alone, so these
-#: backends reject the flag rather than dropping it silently — a check
-#: that honoured an endpoint the run ignores would be testing the wrong
-#: thing.
+#: Non-API CLI/SDK backends whose model and auth are configured externally.
+#: ``--base-url`` support is governed separately by :data:`BASE_URL_PLANNERS`
+#: (``api`` and ``codex``); other external backends reject the flag rather
+#: than dropping it silently.
 EXTERNALLY_CONFIGURED_PLANNERS = ("claude_code", "codex", *ACP_PLANNERS)
+
+#: Planner backends that accept ``--base-url`` overrides.
+BASE_URL_PLANNERS = ("api", "codex")
 
 #: Planner backends this module can probe.
 CHECK_PLANNERS = ("api", *EXTERNALLY_CONFIGURED_PLANNERS)
@@ -157,7 +163,6 @@ _API_BASE_URL_ENV = {
 _CLAUDE_CODE_KEY_ENV = "ANTHROPIC_API_KEY"
 _CLAUDE_CODE_BASE_URL_ENV = "ANTHROPIC_BASE_URL"
 _CODEX_KEY_ENV = "CODEX_API_KEY"
-_CODEX_BASE_URL_ENV = "CODEX_BASE_URL"
 #: Cap on how much provider error text is carried in ``detail``.
 _DETAIL_LIMIT = 2000
 
@@ -185,7 +190,8 @@ class LlmCheckRequest:
         planner: Backend to probe; one of :data:`CHECK_PLANNERS`.
         model: Model id. Required (and provider-prefixed) for ``api``;
             optional for external agent backends.
-        base_url: Base URL override for the ``api`` backend.
+        base_url: Base URL override for backends in :data:`BASE_URL_PLANNERS`
+            (``api`` and ``codex``).
         timeout_s: Wall-clock cap. Defaults per backend when ``None``.
     """
 
@@ -351,11 +357,14 @@ def redact_secrets(text: str) -> str:
     return text
 
 
-def _has_cli_login(planner: str) -> bool:
+def _has_cli_login(planner: str, *, base_url: str | None = None) -> bool:
     """Whether a CLI login file exists for ``planner`` (best effort).
 
     Args:
         planner: The backend being probed.
+        base_url: Optional endpoint override. For ``codex``, a non-blank
+            override replaces the configured provider, so cached login files
+            and keychain entries no longer authenticate the probe.
 
     Returns:
         True when a known login file is present, or when Codex is configured
@@ -363,6 +372,8 @@ def _has_cli_login(planner: str) -> bool:
         a login", not "not logged in": a backend may keep its credential
         somewhere this module does not look.
     """
+    if planner == "codex" and (base_url or "").strip():
+        return False
     for candidate in _CLI_LOGIN_FILES.get(planner, ()):
         try:
             if Path(candidate).expanduser().is_file():
@@ -378,13 +389,14 @@ def _codex_provider_skips_openai_login() -> bool:
     """Whether Codex's ``config.toml`` selects a provider that needs no OpenAI login.
 
     Such providers carry their credential in the config itself (for example
-    ``http_headers``), where this module cannot see it. ``CODEX_BASE_URL``
-    replaces the configured provider with RPent's own, so it disables this.
+    ``http_headers``), where this module cannot see it. A non-blank
+    ``CODEX_BASE_URL`` replaces the configured provider with RPent's own, so
+    it disables this.
 
     Returns:
         True when the selected provider does not require OpenAI auth.
     """
-    if os.environ.get(_CODEX_BASE_URL_ENV):
+    if (os.environ.get(CODEX_BASE_URL_ENV) or "").strip():
         return False
     home = Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser()
     try:
@@ -829,7 +841,7 @@ def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
     """Probe the Codex SDK with one turn and no MCP server attached."""
     model = (request.model or "").strip() or os.environ.get("CODEX_MODEL") or None
     key_present = bool(os.environ.get(_CODEX_KEY_ENV))
-    base_url = os.environ.get(_CODEX_BASE_URL_ENV) or None
+    base_url = resolve_codex_base_url(request.base_url)
 
     def _result(status: str, **kwargs: Any) -> LlmCheckResult:
         return LlmCheckResult(
@@ -840,7 +852,7 @@ def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
             credential_env=_CODEX_KEY_ENV,
             credential_present=key_present,
             base_url=base_url,
-            base_url_env=_CODEX_BASE_URL_ENV,
+            base_url_env=CODEX_BASE_URL_ENV,
             **kwargs,
         )
 
@@ -849,14 +861,18 @@ def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
     except ImportError as exc:
         return _result(STATUS_SDK_ERROR, detail=_describe(exc))
 
-    if not key_present and not _has_cli_login("codex"):
+    if not key_present and not _has_cli_login("codex", base_url=base_url):
         # Nothing to authenticate with, so the probe can only time out. The
         # env var alone is not enough to conclude this: both backends accept
         # an interactive CLI login, which is why the login check is here too.
-        return _result(
-            STATUS_MISSING_API_KEY,
-            detail=f"{_CODEX_KEY_ENV} is not set and no CLI login was found.",
-        )
+        if base_url:
+            detail = (
+                f"{_CODEX_KEY_ENV} is not set. A custom endpoint requires "
+                f"{_CODEX_KEY_ENV} and does not use cached Codex login."
+            )
+        else:
+            detail = f"{_CODEX_KEY_ENV} is not set and no CLI login was found."
+        return _result(STATUS_MISSING_API_KEY, detail=detail)
     timeout_s = _sdk_probe_budget(request, cli_login_only=not key_present)
     started = time.monotonic()
     try:
