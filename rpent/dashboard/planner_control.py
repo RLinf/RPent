@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 from rpent.dashboard.interaction import DashboardInteractionPort, PlannerSessionDriver
 from rpent.planner.base import cancel_and_wait
@@ -62,13 +63,20 @@ class PlannerInteractionControl:
 
     async def run(self, driver: PlannerSessionDriver) -> None:
         """Forward queued input and commands until the interaction ends."""
-        version = self._interaction.interaction_version
-        while self._interaction.planner_activity != "ended":
-            await self._process(driver)
-            version = await asyncio.to_thread(
-                self._interaction.wait_for_interaction_change,
-                version,
-            )
+        # An interrupt must not queue behind the tools it needs to cancel.
+        loop = asyncio.get_running_loop()
+        listener = ThreadPoolExecutor(max_workers=1, thread_name_prefix="planner-input")
+        try:
+            version = self._interaction.interaction_version
+            while self._interaction.planner_activity != "ended":
+                await self._process(driver)
+                version = await loop.run_in_executor(
+                    listener, self._interaction.wait_for_interaction_change, version
+                )
+        finally:
+            # On cancellation the caller may still need the loop to seal input
+            # and wake the listener.
+            listener.shutdown(wait=False)
 
     async def complete(
         self, driver: PlannerSessionDriver, *, wait_for_interrupt: bool = False
