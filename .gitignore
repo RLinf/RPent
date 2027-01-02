@@ -33,3 +33,7 @@ dist/
 # Environments the installation guide creates inside the checkout
 # (`.venv-libero`, `.venv-dev`, ...) and the standalone calibration one.
 .venv-*/
+
+# Offline tool benchmark recordings and generated reports.
+/tool_test/samples/
+/tool_test/reports/
