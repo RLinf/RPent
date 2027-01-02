@@ -1374,6 +1374,17 @@ class Toolkit:
         """
         return {}
 
+    @property
+    def direct_verdict_requested(self) -> bool:
+        """Whether an operator requested an immediate run verdict."""
+        return False
+
+    def finalize_direct_verdict(self) -> dict[str, Any]:
+        """Record and return the operator-requested verdict when supported."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement finalize_direct_verdict()"
+        )
+
     def write_recipe(self, recipe_tag: str) -> str | None:
         """Write a replay recipe for this robot, if supported."""
         return None

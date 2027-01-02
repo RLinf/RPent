@@ -173,8 +173,10 @@ def test_web_confirmation_and_task_completion(
                 reader.close()
         return PlannerResult()
 
+    from rpent.cli import runner as cli_runner
+
     monkeypatch.setattr(
-        dashboard,
+        cli_runner,
         "build_planner",
         lambda *a, **kw: SimpleNamespace(
             solve=solve,

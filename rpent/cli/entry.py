@@ -37,6 +37,7 @@ from pathlib import Path
 from rpent.cli.checkout import (
     CheckoutNotFoundError,
     exec_process,
+    extract_flag_value,
     find_default_component_venvs,
     installed_default_venvs,
     read_venv_fingerprint,
@@ -45,7 +46,13 @@ from rpent.cli.checkout import (
 )
 
 INSTALL_SUBCOMMANDS = frozenset({"install", "list", "check", "doctor"})
-RUNTIME_SUBCOMMANDS = frozenset({"run", "check-llm", "memory", "flywheel"})
+_RUNTIME_MODULES: dict[str, tuple[str, str]] = {
+    "run": ("rpent.cli.main", "rpent run"),
+    "check-llm": ("rpent.cli.check_llm", "rpent check-llm"),
+    "memory": ("rpent.cli.memory", "rpent memory"),
+    "flywheel": ("rpent.cli.flywheel", "rpent flywheel"),
+}
+RUNTIME_SUBCOMMANDS = frozenset(_RUNTIME_MODULES)
 ALL_SUBCOMMANDS = INSTALL_SUBCOMMANDS | RUNTIME_SUBCOMMANDS
 
 _REEXEC_ENV = "RPENT_CLI_REEXEC"
@@ -236,18 +243,22 @@ def _peel_leading_options(
     while idx < len(items):
         token = items[idx]
         if token == "--root":
-            if idx + 1 >= len(items):
+            if idx + 1 >= len(items) or not items[idx + 1] or items[idx + 1] == "--":
                 raise ValueError("--root requires a directory argument")
+            if root_args:
+                raise ValueError("--root specified more than once")
             root_args = ["--root", items[idx + 1]]
             idx += 2
         elif token.startswith("--root="):
             raw_root = token.split("=", 1)[1]
             if not raw_root:
                 raise ValueError("--root requires a directory argument")
+            if root_args:
+                raise ValueError("--root specified more than once")
             root_args = [token]
             idx += 1
         elif token == "--venv":
-            if idx + 1 >= len(items):
+            if idx + 1 >= len(items) or not items[idx + 1] or items[idx + 1] == "--":
                 raise ValueError("--venv requires a directory argument")
             if venv_path is not None:
                 raise ValueError("--venv specified more than once")
@@ -405,15 +416,13 @@ def _dispatch_runtime(
     explicit_venv: Path | None,
     repo_root: Path | None,
 ) -> int:
-    if command in RUNTIME_SUBCOMMANDS:
-        sub_root, sub_venv, sub_rest = _peel_leading_options(rest)
-        if sub_root:
-            raise ValueError("--root applies only to install, list, check, and doctor")
-        if sub_venv is not None:
-            if explicit_venv is not None:
-                raise ValueError("--venv specified more than once")
-            explicit_venv = sub_venv
-            rest = sub_rest
+    if _has_option(rest, "--root"):
+        raise ValueError("--root applies only to install, list, check, and doctor")
+    raw_venv, rest = extract_flag_value(rest, "--venv")
+    if raw_venv is not None:
+        if explicit_venv is not None:
+            raise ValueError("--venv specified more than once")
+        explicit_venv = Path(raw_venv)
 
     robot_name = _extract_robot_name(rest) if command in {"run", "direct"} else None
 
@@ -437,14 +446,11 @@ def _dispatch_runtime(
         reexec_args = [command, *rest] if command in RUNTIME_SUBCOMMANDS else list(rest)
         return _reexec_in_venv(target_venv, reexec_args, repo_root=repo_root)
 
-    module_map = {
-        "run": ("rpent.cli.main", "rpent run"),
-        "direct": ("rpent.cli.main", "rpent"),
-        "check-llm": ("rpent.cli.check_llm", "rpent check-llm"),
-        "memory": ("rpent.cli.memory", "rpent memory"),
-        "flywheel": ("rpent.cli.flywheel", "rpent flywheel"),
-    }
-    module_name, prog = module_map[command]
+    module_name, prog = (
+        ("rpent.cli.main", "rpent")
+        if command == "direct"
+        else _RUNTIME_MODULES[command]
+    )
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as exc:

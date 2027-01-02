@@ -162,6 +162,7 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
     class Toolkit:
         memory = SimpleNamespace(merge_memory=lambda **kwargs: merges.append(kwargs))
         closed = False
+        direct_verdict_requested = False
 
         def cancel_active_and_wait(self):
             pass
@@ -227,16 +228,17 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
         "--output-dir",
         str(tmp_path / "run"),
     ]
-    runner = cli if entrypoint == "cli" else dashboard
+    from rpent.cli import runner as cli_runner
+
     monkeypatch.setattr(
-        runner,
+        cli_runner,
         "build_planner",
         lambda *a, **kw: SimpleNamespace(
             solve=solve,
             effective_system_prompt=lambda base_prompt, toolkit=None: base_prompt,
         ),
     )
-    monkeypatch.setattr(runner, "get_toolkit", lambda *a, **kw: toolkit)
+    monkeypatch.setattr(cli_runner, "get_toolkit", lambda *a, **kw: toolkit)
     native = outcome.stop_reason or outcome.stats.get("stop_reason")
     reason = (outcome.stats.get("stop_info") or {}).get("reason") or native
     expected_error = None
@@ -536,7 +538,8 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
         str(tmp_path / "run"),
         "--record-trajectory",
     ]
-    runner = cli if entrypoint == "cli" else dashboard
+    from rpent.cli import runner as cli_runner
+
     built_models = []
 
     def build(*args, model, **kwargs):
@@ -546,8 +549,8 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
             effective_system_prompt=lambda base_prompt, toolkit=None: base_prompt,
         )
 
-    monkeypatch.setattr(runner, "build_planner", build)
-    monkeypatch.setattr(runner, "get_toolkit", lambda *a, **kw: toolkit)
+    monkeypatch.setattr(cli_runner, "build_planner", build)
+    monkeypatch.setattr(cli_runner, "get_toolkit", lambda *a, **kw: toolkit)
     if entrypoint == "cli":
         monkeypatch.setattr(cli, "get_robot_spec", lambda name: spec)
         monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
