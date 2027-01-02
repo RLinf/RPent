@@ -237,6 +237,8 @@ class Pi05VLAClient(BaseVLAClient):
     selects the obs encoder from ``_ENCODE_OBS``.
     """
 
+    _IS_STATELESS = True
+
     def __init__(self, client, *, embodiment: str):
         super().__init__(client)
         if embodiment not in _ENCODE_OBS:
@@ -258,8 +260,8 @@ class Pi05VLAClient(BaseVLAClient):
 
     # ---- inference ----
 
-    def predict(self, env_obs: dict, options: dict | None = None) -> np.ndarray:
+    def predict(self, obs: dict, options: dict | None = None) -> np.ndarray:
         """Encode obs, request ``vla.predict``, strip batch dim, return ``[chunk, action_dim]``."""
-        openpi_obs = self.encode_obs(env_obs)
+        openpi_obs = self.encode_obs(obs)
         actions = np.asarray(super().predict(openpi_obs, options))
         return actions[0]

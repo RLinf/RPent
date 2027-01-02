@@ -27,6 +27,16 @@ from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 
 
+class FakeModel:
+    is_stateless = False
+
+    def predict(self, observation):
+        return np.zeros((1, 20), dtype=np.float32)
+
+    def reset(self) -> None:
+        pass
+
+
 class FakeEnv:
     def __init__(self):
         self.meta = {}
@@ -49,12 +59,19 @@ class FakeEnv:
             "extra_view_depths": np.ones((2, 8, 8), dtype=np.float32),
             "d455_images": np.zeros((8, 8, 3), dtype=np.uint8),
             "d455_depths": np.ones((8, 8), dtype=np.float32),
+            "states": np.zeros(20, dtype=np.float32),
         }
 
     def get_robot_state(self):
         return {
-            "left_arm": {"tcp_pose": [0.5, 0, 0.5, 0, 0, 0, 1]},
-            "right_arm": {"tcp_pose": [0.5, 0, 0.5, 0, 0, 0, 1]},
+            "left_arm": {
+                "tcp_pose": [0.5, 0, 0.5, 0, 0, 0, 1],
+                "gripper_open": True,
+            },
+            "right_arm": {
+                "tcp_pose": [0.5, 0, 0.5, 0, 0, 0, 1],
+                "gripper_open": True,
+            },
         }
 
     def get_camera_meta(self):
@@ -77,7 +94,7 @@ def setup(tmp_path, monkeypatch, dual_franka_robot_config):
     env = FakeEnv()
     replies = []
     toolkit = DualFrankaToolkit(
-        runtime_kwargs={"env": env, "model": object(), "task_description": "test"},
+        runtime_kwargs={"env": env, "model": FakeModel(), "task_description": "test"},
         dashboard_events=NullDashboardEventSink(),
         memory=MemoryManager(
             tmp_path / "memory",
@@ -486,8 +503,8 @@ def test_explore_rejects_old_external_env_without_reset_contract():
 def test_pr176_added_motion_tools_share_explore_guards(setup, tool, arguments):
     t, env, replies = setup
     executed = []
-    t._primitives._run_named_vla_skill = lambda **kwargs: (
-        executed.append(kwargs) or {"ok": True}
+    env.chunk_step = lambda actions: (
+        executed.append(actions) or {"terminated": True, "truncated": False}
     )
     env.recover_joint_posture = lambda **kwargs: executed.append(kwargs) or {"ok": True}
     assert tool in t._tools

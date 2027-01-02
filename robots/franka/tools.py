@@ -20,11 +20,12 @@ from collections.abc import Callable, Sequence
 from typing import Annotated, Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from rpent.session import EnvState, StepRecord
-from rpent.tools import ToolResult, tool
+from rpent.tools import Tool, ToolResult, tool
 from rpent.tools.media import recorded_image
+from rpent.tools.robot.action_model import ActionModelProvider, ChunkOutcome
 
 
 def coerce_vec3(value: Sequence[float], *, name: str) -> np.ndarray:
@@ -35,6 +36,12 @@ def coerce_vec3(value: Sequence[float], *, name: str) -> np.ndarray:
     if not np.isfinite(array).all():
         raise ValueError(f"{name} must contain only finite values")
     return array
+
+
+def _non_empty(value: str) -> str:
+    if not value.strip():
+        raise ValueError("prompt must be non-empty")
+    return value
 
 
 def resolve_gripper_open(
@@ -75,11 +82,27 @@ class FrankaPrimitives:
         model: Any | None = None,
         task_description: str,
         check_cancelled: Callable[[], None],
+        action_model_namespace: str = "franka.vla",
+        action_model_tools: Sequence[Tool[Any]] | None = None,
+        wrap_action_tool: Callable[[Tool[Any]], Tool[Any]] | None = None,
     ) -> None:
         self.env = env
         self.model = model
         self.task_description = task_description
         self._check_cancelled = check_cancelled
+        tools = (self.vla_grasp,) if action_model_tools is None else action_model_tools
+        if wrap_action_tool is not None:
+            tools = tuple(wrap_action_tool(t) for t in tools)
+        self.action_model = (
+            ActionModelProvider(
+                action_model_namespace,
+                *tools,
+                model=model,
+                check_cancelled=check_cancelled,
+            )
+            if model is not None
+            else None
+        )
 
     def reset(self) -> dict[str, Any]:
         return self.env.reset()
@@ -138,37 +161,58 @@ class FrankaPrimitives:
 
     @tool(requires_action_model=True)
     def vla_grasp(
-        self, prompt: str, max_chunks: Annotated[int, Field(ge=1, le=20)] = 4
+        self,
+        prompt: Annotated[str, AfterValidator(_non_empty)],
+        max_chunks: Annotated[
+            int, Field(strict=True, ge=1, le=20, json_schema_extra={"default": 4})
+        ] = 4,
     ) -> ToolResult:
-        """Run bounded real-world VLA action chunks for a local grasp attempt."""
-        if self.model is None:
+        """Run bounded real-world VLA action chunks for a local grasp attempt.
+
+        Args:
+            max_chunks: Maximum number of action-model chunks to predict and execute (default 4, max 20).
+        """
+        if self.action_model is None:
             raise RuntimeError("vla_grasp requires --am-endpoint")
-        if not prompt.strip():
-            raise ValueError("prompt must be non-empty")
-        if not 1 <= int(max_chunks) <= 20:
+        _non_empty(prompt)
+        if type(max_chunks) is not int or not 1 <= max_chunks <= 20:
             raise ValueError("max_chunks must be between 1 and 20")
 
-        chunk_results: list[dict[str, Any]] = []
-        observation: dict[str, Any] | None = None
-        for _ in range(int(max_chunks)):
-            self._check_cancelled()
-            if observation is None:
-                observation = dict(self.env.get_observation())
-            observation["task_descriptions"] = prompt or self.task_description
-            actions = self.model.predict(observation, options={"mode": "eval"})
-            result = self.env.chunk_step(actions)
-            chunk_results.append(result)
-            if result.get("terminated") or result.get("truncated"):
-                break
-            # Reuse the obs chunk_step already returned instead of re-fetching it.
-            next_obs = result.get("observation")
-            observation = dict(next_obs) if isinstance(next_obs, dict) else None
+        pending_obs: dict[str, Any] | None = None
+        last_chunk: dict[str, Any] | None = None
 
+        def _prepare() -> dict[str, Any]:
+            nonlocal pending_obs
+            obs = (
+                pending_obs
+                if pending_obs is not None
+                else dict(self.env.get_observation())
+            )
+            pending_obs = None
+            obs["task_descriptions"] = prompt or self.task_description
+            return obs
+
+        def _execute(actions: Sequence[Any] | np.ndarray) -> ChunkOutcome:
+            nonlocal pending_obs, last_chunk
+            last_chunk = self.env.chunk_step(actions)
+            next_obs = last_chunk.get("observation")
+            pending_obs = dict(next_obs) if isinstance(next_obs, dict) else None
+            return ChunkOutcome(
+                len(actions),
+                bool(last_chunk.get("terminated")),
+                bool(last_chunk.get("truncated")),
+            )
+
+        res = self.action_model.run(
+            prepare_input=_prepare,
+            execute_actions=_execute,
+            max_chunks=max_chunks,
+        )
         return ToolResult(
             data={
                 "ok": True,
-                "chunks_executed": len(chunk_results),
-                "last_chunk": chunk_results[-1] if chunk_results else None,
+                "chunks_executed": res.chunks_executed,
+                "last_chunk": last_chunk,
                 "robot_state": self.env.get_robot_state(),
             }
         )

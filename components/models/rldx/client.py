@@ -16,41 +16,43 @@
 
 from __future__ import annotations
 
-from rpent.components.models.client import BaseVLAClient
+from typing import Any
+
+from rpent.components.models.client import BaseAMClient
 
 
-class RoboCasaVLAClient(BaseVLAClient):
-    """RoboCasa VLA client. ``predict`` inherited from :class:`BaseVLAClient`.
+class RoboCasaVLAClient(BaseAMClient):
+    """RoboCasa VLA client over the session-bound RLDX RPC server.
 
     The session id is the client's private one (injected by the RPC
     facade); the caller does not pass it. ``predict`` does not set
     ``options["session_ids"]`` — the server injects it.
     """
 
-    _TIMEOUT_S = BaseVLAClient._TIMEOUT_S
-
-    def __init__(self, client):
-        super().__init__(client)
-
-    def get_modality_config(self) -> dict:
+    def get_modality_config(self) -> dict[str, Any]:
         return self._client.call(
             "vla.get_modality_config",
-            timeout_s=self._TIMEOUT_S["default"],
+            timeout_s=self.DEFAULT_TIMEOUT_S,
         )
 
-    def predict(self, obs_dict: dict, options: dict) -> dict:
-        """Run inference; returns raw actions dict.
+    def predict(
+        self,
+        obs: dict[str, Any],
+        options: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Run inference from an observation dict; returns raw actions dict."""
+        return self._client.call(
+            "vla.predict",
+            args=(obs, options),
+            timeout_s=self._timeout_s,
+        )
 
-        Actions are numpy arrays.
-        """
-        return super().predict(obs_dict, options)
-
-    def reset_session(self) -> dict:
+    def reset(self) -> None:
         """Reset RLDX internal state (memory/RTC) for this client's session.
 
         The session stays live for subsequent calls.
         """
-        return self._client.call(
+        self._client.call(
             "vla.reset_session",
-            timeout_s=self._TIMEOUT_S["default"],
+            timeout_s=self.DEFAULT_TIMEOUT_S,
         )

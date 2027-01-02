@@ -32,7 +32,7 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.session.video import EpisodeVideoRecorder
-from rpent.tools import ToolResult, iter_tools
+from rpent.tools import Tool, ToolResult, iter_tools
 from rpent.tools.base import tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.exploration import (
@@ -74,11 +74,12 @@ class LiberoToolkit(Toolkit):
             raise ValueError("Generic localization requires a SAM3 client.")
         self._state_output_dir = Path(state_output_dir or get_output_dir())
         state = EnvState(self._state_output_dir)
+        self._model = runtime_kwargs.get("model")
         super().__init__(
             dashboard_events=dashboard_events,
             state=state,
             memory=memory,
-            action_model_available=policy_kind is not None,
+            action_model_available=policy_kind is not None and self._model is not None,
         )
         self._mode = mode
         self._policy_kind = policy_kind
@@ -141,29 +142,28 @@ class LiberoToolkit(Toolkit):
             self.add_tool(
                 definition.with_handler(partial(definition, state=self._state))
             )
-        excluded = (
-            {"pi0_pick", "pi0_doubled"} if self._policy_kind == "wam" else {"wam_act"}
-        )
         for definition in iter_tools(self._primitives):
             if generic_tools and definition.name == "segment":
                 continue
-            if definition.name in excluded:
+            if definition.requires_action_model:
                 continue
-            if definition.name == "segment":
-                definition = definition.with_handler(
-                    partial(definition, state=self._state)
-                )
-            else:
-                definition = definition.with_handler(
-                    partial(self._execute_primitive, definition)
-                )
-            self.add_tool(definition)
+            handler = (
+                partial(definition, state=self._state)
+                if definition.name == "segment"
+                else partial(self._execute_primitive, definition)
+            )
+            self.add_tool(definition.with_handler(handler))
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
             finish = self._tools["finish"]
             self.add_tool(
                 finish.with_handler(partial(self._guarded_finish, finish)), replace=True
             )
+
+    def _wrap_action_tool(self, definition: Tool[Any]) -> Tool[Any]:
+        return definition.with_handler(partial(self._execute_primitive, definition))
 
     def _execute_primitive(
         self, handler: Callable[..., ToolResult], **kwargs: Any
@@ -281,6 +281,9 @@ class LiberoToolkit(Toolkit):
         primitives = libero_tools.LiberoPrimitives(
             check_cancelled=self.raise_if_cancelled,
             policy_kind=self._policy_kind,
+            wrap_action_tool=self._wrap_action_tool
+            if self._require_native_success
+            else None,
             **runtime_kwargs,
         )
         primitives.reset()

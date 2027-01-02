@@ -25,9 +25,20 @@ from robots.robocasa.rldx_skill import RLDXSkill
 from rpent.spatial.orientation import quat_to_rotmat, rotmat_to_rpy, to_wxyz
 from rpent.tools import ToolResult, tool
 from rpent.tools.motion import positive_finite, servo_move_to
+from rpent.tools.robot.action_model import ActionModelProvider
 
 OSC_POS_SCALE = 0.05  # action 1.0 -> 0.05 m target delta
 OSC_ROT_SCALE = 0.5  # action 1.0 -> 0.5 rad
+_RLDX_MAX_CHUNKS = Annotated[
+    int,
+    Field(
+        strict=True,
+        ge=1,
+        le=200,
+        description="Maximum number of action-model chunks to predict and execute (default 70, max 200).",
+        json_schema_extra={"default": 70},
+    ),
+]
 
 
 class RoboCasaPrimitives:
@@ -64,18 +75,36 @@ class RoboCasaPrimitives:
         self.env.reset()
         self._fwd_offset = None  # world_forward_heading = base_yaw + offset
         self._cam_meta_cache = {}
-        self._rldx = RLDXSkill(
-            self.env, vla_client=vla_client, check_cancelled=check_cancelled
+        self.action_model: ActionModelProvider | None = (
+            ActionModelProvider(
+                "robocasa.rldx",
+                self.rldx_skill,
+                self.rldx_arm,
+                model=vla_client,
+                env=self.env,
+                check_cancelled=check_cancelled,
+            )
+            if vla_client is not None
+            else None
         )
-        # "mid-call" desync guard: True whenever a NON-VLA primitive (move/navigate/
-        # manual grasp) or a reset has stepped the env since the last rldx_skill call.
-        # The next rldx_skill then reseeds its per-sim-step frame history (else the VLA
-        # sees a pre-manual history stitched onto a post-manual current frame -> OOD).
-        # Consecutive VLA calls with NO manual step in between keep history continuity.
-        self._vla_desync = True
+        self._rldx = RLDXSkill(
+            self.env,
+            vla_client=vla_client,
+            check_cancelled=check_cancelled,
+            action_model=self.action_model,
+        )
         # Recording (off by default — zero overhead when not recording)
         self._recording = False
         self._frames = []
+
+    @property
+    def _vla_desync(self) -> bool:
+        """Whether non-VLA motion or reset invalidated the VLA frame history."""
+        return self._rldx.desync
+
+    @_vla_desync.setter
+    def _vla_desync(self, value: bool) -> None:
+        self._rldx.desync = value
 
     # ---- recording methods ----
     def start_recording(self):
@@ -580,10 +609,6 @@ class RoboCasaPrimitives:
             }
 
         prompt_overridden = prompt != task_lang
-        # Auto-reseed history if a non-VLA primitive ran since the last VLA call
-        # (read _vla_desync BEFORE clearing it)
-        fr = bool(force_reset) or self._vla_desync
-        self._vla_desync = False
         result = self._rldx.run(
             task_lang,
             max_chunks,
@@ -591,7 +616,7 @@ class RoboCasaPrimitives:
             base_clip=base_clip,
             settle_patience=settle_patience,
             settle_eps=settle_eps,
-            force_reset=fr,
+            force_reset=bool(force_reset),
             recording=self._recording,
             record_frame=self.record_frame,
         )
@@ -622,7 +647,7 @@ class RoboCasaPrimitives:
         self._vla_desync = True
         self.env.reset()
         self._fwd_offset = None
-        self._rldx.reset_session()
+        self._rldx.reset()
         return ToolResult(
             data={"ok": True, "reset": True, "eef": self.env.eef_pos.tolist()}
         )
@@ -632,7 +657,7 @@ class RoboCasaPrimitives:
     def rldx_skill(
         self,
         base_clip: float | None = None,
-        max_chunks: int = 70,
+        max_chunks: _RLDX_MAX_CHUNKS = 70,
         use_prompt=None,
         *,
         prompt: str,
@@ -646,29 +671,29 @@ class RoboCasaPrimitives:
         Args:
             prompt: Complete live task_language, copied verbatim
             base_clip: Base motion magnitude cap (default null = no clamp)
-            max_chunks: Action-chunk budget (default 70)
             force_reset: Force VLA frame history reset (default False)
             n_action_steps: Actions per VLA chunk (default 8)
             settle_patience: Settle step budget before declaring done (default 999; do NOT set small)
             settle_eps: Settle position tolerance, m (default 0.012)
         """
-        data = self.run_rldx_skill(
-            base_clip,
-            max_chunks,
-            use_prompt,
-            prompt,
-            force_reset,
-            n_action_steps,
-            settle_patience,
-            settle_eps,
+        return ToolResult(
+            data=self.run_rldx_skill(
+                base_clip,
+                max_chunks,
+                use_prompt,
+                prompt,
+                force_reset,
+                n_action_steps,
+                settle_patience,
+                settle_eps,
+            )
         )
-        return ToolResult(data=data)
 
     @tool(exclude=("use_prompt",), requires_action_model=True)
     def rldx_arm(
         self,
         base_clip: float | None = 0.1,
-        max_chunks: int = 70,
+        max_chunks: _RLDX_MAX_CHUNKS = 70,
         use_prompt=None,
         *,
         prompt: str,
@@ -682,20 +707,20 @@ class RoboCasaPrimitives:
         Args:
             prompt: Complete live task_language, copied verbatim
             base_clip: Base motion magnitude cap (default 0.1 = small)
-            max_chunks: Action-chunk budget (default 70)
             force_reset: Force VLA frame history reset (default False)
             n_action_steps: Actions per VLA chunk (default 8)
             settle_patience: Settle step budget before declaring done (default 999; do NOT set small)
             settle_eps: Settle position tolerance, m (default 0.012)
         """
-        data = self.run_rldx_skill(
-            base_clip,
-            max_chunks,
-            use_prompt,
-            prompt,
-            force_reset,
-            n_action_steps,
-            settle_patience,
-            settle_eps,
+        return ToolResult(
+            data=self.run_rldx_skill(
+                base_clip,
+                max_chunks,
+                use_prompt,
+                prompt,
+                force_reset,
+                n_action_steps,
+                settle_patience,
+                settle_eps,
+            )
         )
-        return ToolResult(data=data)

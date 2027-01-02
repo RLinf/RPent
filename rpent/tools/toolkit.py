@@ -42,6 +42,7 @@ from rpent.session import Payload
 from rpent.session.env_capture import current_tool_call
 from rpent.tools.base import (
     Tool,
+    ToolPreExecutionError,
     ToolRefusedError,
     ToolResult,
     ToolValidationError,
@@ -639,9 +640,10 @@ class Toolkit:
                 capture.start(action_source=tool.action_source)
             handler_started = True
             native = tool(**kwargs)
-        except ToolRefusedError as exc:
+        except (ToolRefusedError, ToolPreExecutionError) as exc:
             handler_started = False
-            native = ToolResult(data={"error": str(exc)})
+            err_data = {"error": str(exc), **({"code": exc.code} if exc.code else {})}
+            native = ToolResult(data=err_data)
         except TypeError as exc:
             native = ToolResult(
                 data={

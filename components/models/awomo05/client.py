@@ -21,13 +21,17 @@ from typing import Any
 import numpy as np
 
 from components.sim.robodojo.access import ARX_X5_JOINT_FIELDS, CAMERAS
-from rpent.components.models.client import BaseVLAClient
+from rpent.components.models.client import BaseAMClient
 
 REPLAN_STEPS = 8
 
 
-class Awomo05Client(BaseVLAClient):
-    """Send per-step observations and receive native joint actions."""
+class Awomo05Client(BaseAMClient):
+    """Send per-step observations and receive native joint actions.
+
+    Awomo05 uses push/pull ``vla.update_obs`` / ``vla.get_action`` RPCs rather
+    than ``vla.predict``.
+    """
 
     def update_obs(self, obs: dict[str, Any], step: int) -> None:
         """Send RGB, joint state and the task instruction."""
@@ -39,14 +43,12 @@ class Awomo05Client(BaseVLAClient):
             },
         }
         self._client.call(
-            "vla.update_obs", args=(payload, step), timeout_s=self._TIMEOUT_S["predict"]
+            "vla.update_obs", args=(payload, step), timeout_s=self._timeout_s
         )
 
     def get_action(self) -> list[dict[str, Any]]:
         """Validate the native joint action chunk."""
-        actions = self._client.call(
-            "vla.get_action", timeout_s=self._TIMEOUT_S["predict"]
-        )
+        actions = self._client.call("vla.get_action", timeout_s=self._timeout_s)
         if not isinstance(actions, (list, tuple)) or len(actions) != REPLAN_STEPS:
             raise ValueError(f"Awomo05 must return {REPLAN_STEPS} native joint actions")
         for action in actions:
@@ -64,9 +66,9 @@ class Awomo05Client(BaseVLAClient):
                     raise ValueError(f"Awomo05 {key} must contain {size} finite values")
         return actions
 
-    def reset_session(self) -> None:
+    def reset(self) -> None:
         """Acquire the model and reset its native episode history."""
-        self._client.call("vla.reset_session", timeout_s=self._TIMEOUT_S["predict"])
+        self._client.call("vla.reset_session", timeout_s=self._timeout_s)
 
     def end_episode(self) -> None:
         """Release the model while keeping the runtime connection reusable."""

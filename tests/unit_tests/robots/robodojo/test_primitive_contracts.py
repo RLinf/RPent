@@ -16,6 +16,7 @@ from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
+from rpent.tools import ToolRefusedError
 from rpent.tools.toolkit import ToolCancelled, current_tool_operation
 
 
@@ -736,7 +737,7 @@ def test_recipe_preserves_sam3_call_order_and_excludes_failed_attempts(
     )
     toolkit.execute_tool("segment", {"text_prompt": "failed attempt"})
     toolkit.execute_tool("set_gripper", {"arm": "left", "val": 0, "steps": 1})
-    policy_command = {"action": policy_tool, "chunks": 2}
+    policy_command = {"action": policy_tool, "max_chunks": 2}
     if policy_tool == "vpp2_act":
         policy_command["instruction"] = "Move the object."
     toolkit.get_env_state(
@@ -753,7 +754,7 @@ def test_recipe_preserves_sam3_call_order_and_excludes_failed_attempts(
     toolkit.execute_tool("back_project", {"row": 1, "col": 1})
     toolkit.execute_tool("set_gripper", {"arm": "left", "val": 0, "steps": 1})
     toolkit.get_env_state(
-        command={**policy_command, "chunks": 1},
+        command={**policy_command, "max_chunks": 1},
         result={"error": "policy unavailable"},
         elapsed_s=0,
     )
@@ -865,7 +866,7 @@ def test_policy_prompts_match_configured_backend(tmp_path, mode, backend, backen
         if mode == "explore":
             assert "retry: instruction" not in prompt
     else:
-        assert "vpp2_act(instruction, chunks=1)" in prompt
+        assert "vpp2_act(instruction, max_chunks=1)" in prompt
         assert "24, 48 and 72 actions" in prompt
 
     task = prompts.render("user", variables=variables)
@@ -1063,9 +1064,11 @@ def test_shared_execution_distinguishes_end_flag_from_budget(boundary, operation
         return [action()] * (8 if operation == "awomo05" else 24)
 
     model = SimpleNamespace(
+        predict=infer,
         infer=infer,
         get_action=infer,
-        reset_session=lambda: None,
+        reset=lambda: None,
+        is_stateless=operation != "awomo05",
         update_obs=lambda obs, step: observations.append(step),
         end_episode=lambda: None,
     )
@@ -1080,8 +1083,8 @@ def test_shared_execution_distinguishes_end_flag_from_budget(boundary, operation
         if operation == "primitive":
             return primitive.set_gripper(arm="right", val=0.7, steps=4).data
         if operation == "vpp2":
-            return primitive.vpp2_act(instruction="Move the object.", chunks=2).data
-        return primitive.awomo05_act(chunks=2).data
+            return primitive.vpp2_act(instruction="Move the object.", max_chunks=2).data
+        return primitive.awomo05_act(max_chunks=2).data
 
     try:
         result = run()
@@ -1124,7 +1127,7 @@ def test_policy_cancel_reinfers_after_resume(
     env, policy, primitive = policy_runtime(backend, check_cancelled=check)
     act = getattr(primitive, f"{backend}_act")
     arguments = {"instruction": "stack blocks"} if backend == "vpp2" else {}
-    first = act(chunks=2, **arguments)
+    first = act(max_chunks=2, **arguments)
     assert first.is_error and first.data["stop_reason"] == "cancelled"
     assert first.data["executed_steps"] == cancel_at
     cancelled = False
@@ -1139,21 +1142,23 @@ def test_policy_cancel_reinfers_after_resume(
 
 @pytest.mark.parametrize("backend,horizon", [("vpp2", 24), ("awomo05", 8)])
 @pytest.mark.parametrize(
-    "chunks,limit,done_at", [(1, 100, None), (2, 100, None), (2, 3, None), (2, 100, 3)]
+    "max_chunks,limit,done_at",
+    [(1, 100, None), (2, 100, None), (2, 3, None), (2, 100, 3)],
 )
 def test_policy_chunk_progress(
-    policy_runtime, backend, horizon, chunks, limit, done_at
+    policy_runtime, backend, horizon, max_chunks, limit, done_at
 ):
     env, policy, primitive = policy_runtime(backend, limit=limit, done_at=done_at)
     act = getattr(primitive, f"{backend}_act")
     result = act(
-        chunks=chunks, **({"instruction": "stack blocks"} if backend == "vpp2" else {})
+        max_chunks=max_chunks,
+        **({"instruction": "stack blocks"} if backend == "vpp2" else {}),
     ).data
-    steps = min(chunks * horizon, limit, done_at or limit)
-    assert result["requested_chunks"] == chunks
+    steps = min(max_chunks * horizon, limit, done_at or limit)
+    assert result["requested_chunks"] == max_chunks
     assert result["executed_steps"] == env.frame == steps
     assert result["executed_chunks"] == steps // horizon
-    assert result["completed"] is (steps == chunks * horizon)
+    assert result["completed"] is (steps == max_chunks * horizon)
     assert [e[1] for e in policy.events if e[0] == "infer"] == list(
         range(0, steps, horizon)
     )
@@ -1167,3 +1172,57 @@ def test_unset_policy_backend_uses_same_default_in_all_prompts(mode):
         default = builder({"mode": mode})
         assert builder({"mode": mode, "vla_backend": None}) == default
         assert builder({"mode": mode, "vla_backend": "vpp2"}) == default
+
+
+def test_policy_tool_propagates_refused_errors(policy_runtime):
+    _, policy, vpp2_primitives = policy_runtime("vpp2")
+    with pytest.raises(ToolRefusedError, match="max_chunks") as vpp2_exc:
+        vpp2_primitives.vpp2_act(instruction="x", max_chunks=25)
+    assert vpp2_exc.value.code == "invalid_max_chunks"
+
+    _, _awomo_policy, awomo_primitives = policy_runtime("awomo05")
+    with pytest.raises(ToolRefusedError, match="max_chunks") as awomo_exc:
+        awomo_primitives.awomo05_act(max_chunks=25)
+    assert awomo_exc.value.code == "invalid_max_chunks"
+
+    def _refuse(_obs):
+        raise ToolRefusedError("early refusal", code="early_refusal")
+
+    policy.predict = _refuse
+    with pytest.raises(ToolRefusedError, match="early refusal") as early_exc:
+        vpp2_primitives.vpp2_act(instruction="stack blocks", max_chunks=1)
+    assert early_exc.value.code == "early_refusal"
+
+
+def test_policy_empty_actions_receipt_is_not_success(policy_runtime):
+    _, policy, vpp2_primitives = policy_runtime("vpp2")
+    policy.predict = lambda _obs: []
+    res = vpp2_primitives.vpp2_act(instruction="stack blocks", max_chunks=1)
+    assert res.data["success"] is False
+    assert res.data["completed"] is False
+    assert res.data["stop_reason"] == "empty_actions"
+    assert res.data["executed_chunks"] == 0
+    assert res.data["executed_actions"] == 0
+    assert res.data["executed_steps"] == 0
+
+
+def test_policy_refused_after_steps_returns_runtime_failure_receipt(policy_runtime):
+    _, policy, vpp2_primitives = policy_runtime("vpp2")
+    orig_predict = policy.predict
+    calls = 0
+
+    def _refuse_second(obs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise ToolRefusedError("late refusal", code="late_refusal")
+        return orig_predict(obs)
+
+    policy.predict = _refuse_second
+    res = vpp2_primitives.vpp2_act(instruction="stack blocks", max_chunks=2)
+    assert res.data["success"] is False
+    assert res.data["completed"] is False
+    assert res.data["stop_reason"] == "runtime_failure"
+    assert res.data["error"] == "late refusal"
+    assert res.data["executed_actions"] == 24
+    assert res.data["executed_steps"] == 24

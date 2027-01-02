@@ -132,9 +132,9 @@ statistics match the current Franka training configuration:
      --planner claude_code --model claude-opus-4-8 \
      --robot-config robots/franka/config/example.yaml
 
-The VLA server must be deployed separately for now. Without
-``--am-endpoint``, analytic motion and gripper tools remain available, but
-``vla_grasp`` raises a runtime error.
+The VLA server must be deployed separately for now. ``vla_grasp`` is registered
+only when ``--am-endpoint`` is set; without ``--am-endpoint``, analytic motion
+and gripper tools remain available and ``vla_grasp`` is omitted.
 
 Tools and Artifacts
 -------------------

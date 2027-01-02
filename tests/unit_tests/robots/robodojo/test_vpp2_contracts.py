@@ -263,8 +263,11 @@ def policy_client(prediction=None):
 def test_client_sends_subtask_not_original_instruction_and_preserves_ee16(connected):
     _, env = connected
     client, calls = policy_client()
-    actions = client.infer(
-        env.policy_observation(), "Place the red block in the left basket"
+    actions = client.predict(
+        {
+            **env.policy_observation(),
+            "instruction": "Place the red block in the left basket",
+        }
     )
     assert calls[0]["instruction"] == "Place the red block in the left basket"
     assert "vision" not in calls[0] and "depth" not in str(calls[0].keys())
@@ -284,7 +287,7 @@ def test_client_sends_subtask_not_original_instruction_and_preserves_ee16(connec
 def test_client_rejects_incompatible_prediction(shape):
     client, _ = policy_client(np.zeros(shape))
     with pytest.raises(ValueError, match="shape"):
-        client.infer({}, "pick the block")
+        client.predict({"instruction": "pick the block"})
 
 
 def test_client_checks_unexecuted_tail_for_nonfinite_values():
@@ -292,7 +295,7 @@ def test_client_checks_unexecuted_tail_for_nonfinite_values():
     bad[-1, -1] = np.nan
     client, _ = policy_client(bad)
     with pytest.raises(ValueError, match="finite"):
-        client.infer({}, "pick the block")
+        client.predict({"instruction": "pick the block"})
 
 
 def test_tool_replans_after_analytic_actions_and_keeps_subtasks_in_one_episode(
@@ -304,7 +307,7 @@ def test_tool_replans_after_analytic_actions_and_keeps_subtasks_in_one_episode(
         env=env, vla_client=client, check_cancelled=lambda: None
     )
     env.step_joint_update("left", gripper=0.5)
-    result = primitive.vpp2_act(instruction="pick the red block", chunks=2).data
+    result = primitive.vpp2_act(instruction="pick the red block", max_chunks=2).data
     assert result["completed"] and result["executed_actions"] == 48
     assert result["executed_chunks"] == 2
     assert result["episode_status"]["remaining_steps"] == 951
@@ -339,7 +342,7 @@ def test_partial_or_terminal_execution_is_reported_without_extra_inference(
     if terminal == "success":
         rpc.success = True
     primitive = RoboDojoPrimitives(env=env, vla_client=client, check_cancelled=check)
-    result = primitive.vpp2_act(instruction="pick the block", chunks=2).data
+    result = primitive.vpp2_act(instruction="pick the block", max_chunks=2).data
     assert not result["completed"]
     assert result["requested_actions"] == 48
     assert result["executed_actions"] == (0 if terminal == "success" else 4)
@@ -362,18 +365,18 @@ def test_partial_or_terminal_execution_is_reported_without_extra_inference(
 def test_inference_failure_keeps_completed_chunk_counts(connected):
     _, env = connected
     client, _ = policy_client()
-    infer = client.infer
+    predict = client.predict
 
-    def fail_second(obs, instruction):
+    def fail_second(obs):
         if obs["inference_index"] == 1:
             raise TimeoutError("model timeout")
-        return infer(obs, instruction)
+        return predict(obs)
 
-    client.infer = fail_second
+    client.predict = fail_second
     primitive = RoboDojoPrimitives(
         env=env, vla_client=client, check_cancelled=lambda: None
     )
-    result = primitive.vpp2_act(instruction="pick the block", chunks=2).data
+    result = primitive.vpp2_act(instruction="pick the block", max_chunks=2).data
     assert result["executed_actions"] == 24 and result["executed_chunks"] == 1
     assert not result["completed"] and result["stop_reason"] == "inference_failed"
     assert env.policy_observation()["inference_index"] == 2

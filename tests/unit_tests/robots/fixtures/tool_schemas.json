@@ -157,7 +157,7 @@
           "type": "object",
           "properties": {
             "prompt": {"type": "string"},
-            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 20}
+            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 20, "default": 4, "description": "Maximum number of action-model chunks to predict and execute (default 4, max 20)."}
           },
           "required": ["prompt"]
         }
@@ -210,7 +210,7 @@
           "type": "object",
           "properties": {
             "prompt": {"type": "string", "description": "Pi0 prompt (e.g. 'pick up the akita black bowl')."},
-            "max_chunks": {"type": "integer", "description": "Action-chunk budget (default 24)"},
+            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 24, "default": 24, "description": "Maximum number of action-model chunks to predict and execute (default 24, max 24)."},
             "lift_thresh": {"type": "number", "description": "EEF post-descent ascent threshold for success, m (default 0.05)"},
             "gripper_closed_thresh": {"type": "number", "description": "Finger-separation closed threshold (default 0.06)"},
             "gripper_open_thresh": {"type": "number", "description": "Minimum finger separation accepted as a held object (default 0.0)"},
@@ -226,7 +226,7 @@
           "type": "object",
           "properties": {
             "prompt": {"type": "string", "description": "Contact-skill prompt, e.g. 'turn on the stove'."},
-            "max_chunks": {"type": "integer", "description": "Action-chunk budget (default 20)"}
+            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20, "description": "Maximum number of action-model chunks to predict and execute (default 20, max 20)."}
           },
           "required": ["prompt"]
         }
@@ -434,7 +434,7 @@
           "properties": {
             "prompt": {"type": "string", "description": "Complete live task_language, copied verbatim"},
             "base_clip": {"type": ["number", "null"], "description": "Base motion magnitude cap (default null = no clamp)"},
-            "max_chunks": {"type": "integer", "description": "Action-chunk budget (default 70)"},
+            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 200, "default": 70, "description": "Maximum number of action-model chunks to predict and execute (default 70, max 200)."},
             "force_reset": {"type": "boolean", "description": "Force VLA frame history reset (default False)"},
             "n_action_steps": {"type": "integer", "description": "Actions per VLA chunk (default 8)"},
             "settle_patience": {"type": "integer", "description": "Settle step budget before declaring done (default 999; do NOT set small)"},
@@ -451,7 +451,7 @@
           "properties": {
             "prompt": {"type": "string", "description": "Complete live task_language, copied verbatim"},
             "base_clip": {"type": ["number", "null"], "description": "Base motion magnitude cap (default 0.1 = small)"},
-            "max_chunks": {"type": "integer", "description": "Action-chunk budget (default 70)"},
+            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 200, "default": 70, "description": "Maximum number of action-model chunks to predict and execute (default 70, max 200)."},
             "force_reset": {"type": "boolean", "description": "Force VLA frame history reset (default False)"},
             "n_action_steps": {"type": "integer", "description": "Actions per VLA chunk (default 8)"},
             "settle_patience": {"type": "integer", "description": "Settle step budget before declaring done (default 999; do NOT set small)"},
@@ -602,9 +602,9 @@
         "input_schema": {
           "type": "object",
           "properties": {
-            "chunks": {"type": "integer", "minimum": 1, "default": 4},
-            "use_length": {"type": "integer", "const": 50, "default": 50},
-            "prompt": {"type": ["string", "null"]}
+            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 20, "default": 4, "description": "Maximum number of action-model chunks to predict and execute (default 4, max 20)."},
+            "use_length": {"type": "integer", "const": 50, "default": 50, "description": "Number of actions executed per predicted chunk (fixed at 50)."},
+            "prompt": {"type": ["string", "null"], "description": "Optional prompt recorded in the tool result but never sent to the policy."}
           }
         }
       },
@@ -856,7 +856,7 @@
         "input_schema": {
           "type": "object",
           "properties": {
-            "chunks": {"type": "integer", "minimum": 1, "default": 1},
+            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 100, "default": 1, "description": "Maximum number of action-model chunks to predict and execute (default 1, max 100)."},
             "use_length": {"type": "integer", "const": 5, "default": 5},
             "prompt": {"type": ["string", "null"]}
           }
@@ -1078,7 +1078,7 @@
           "type": "object",
           "properties": {
             "prompt": {"type": "string", "description": "Planner-facing segment intent. This is recorded in the tool result; the current live clean-desk checkpoint still receives its fixed training instruction during policy inference."},
-            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20}
+            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20, "description": "Maximum number of action-model chunks to predict and execute (default 20, max 20)."}
           },
           "required": ["prompt"]
         }
@@ -1090,7 +1090,7 @@
           "type": "object",
           "properties": {
             "prompt": {"type": "string", "description": "Planner-facing segment intent. This is recorded in the tool result; the current live clean-desk checkpoint still receives its fixed training instruction during policy inference."},
-            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20}
+            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20, "description": "Maximum number of action-model chunks to predict and execute (default 20, max 20)."}
           },
           "required": ["prompt"]
         }
@@ -1102,7 +1102,7 @@
           "type": "object",
           "properties": {
             "prompt": {"type": "string", "description": "Planner-facing segment intent. This is recorded in the tool result; the current live clean-desk checkpoint still receives its fixed training instruction during policy inference."},
-            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20}
+            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20, "description": "Maximum number of action-model chunks to predict and execute (default 20, max 20)."}
           },
           "required": ["prompt"]
         }

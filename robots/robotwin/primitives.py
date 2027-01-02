@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import nullcontext
 from functools import partial
 from typing import Annotated, Any, Literal
 
@@ -29,11 +28,15 @@ from components.models.lingbot.contracts import MODEL_SPEC
 from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
 from components.sim.robotwin.wam_client import RoboTwinWAMClient
 from robots.robotwin.env_client import RoboTwinEnvClient
-from rpent.session.env_capture import CapturingEnvClient
 from rpent.spatial.orientation import quat_multiply_wxyz
 from rpent.tools import ToolResult, tool
 from rpent.tools.dual_arm_qpos import apply_qpos_update, normalize_qpos_updates
 from rpent.tools.motion import planned_move_to
+from rpent.tools.robot.action_model import (
+    ActionModelProvider,
+    ChunkOutcome,
+    EpisodeState,
+)
 
 
 def _validate_qpos_gripper(value: float) -> None:
@@ -67,6 +70,18 @@ class RoboTwinPrimitives:
         self.native_actions = 0
         self._recording = False
         self._frames: list[np.ndarray] = []
+        self.action_model = (
+            ActionModelProvider(
+                f"robotwin.{'wam' if policy_kind == 'wam' else 'lingbot'}",
+                self.wam_act if policy_kind == "wam" else self.lingbot_act,
+                model=model,
+                env=env,
+                check_cancelled=check_cancelled,
+                episode_state=self._episode_state,
+            )
+            if model is not None
+            else None
+        )
 
     def start_recording(self) -> None:
         self._recording = True
@@ -96,9 +111,17 @@ class RoboTwinPrimitives:
         """Reset the RoboTwin episode and return the native info plus success."""
         del instruction, feasibility_precheck
         _, info = self.env.reset()
-        if self.policy_kind == "wam":
-            self.model.reset()
+        if self.action_model is not None:
+            self.action_model.reset()
         return {**info, "success": True}
+
+    def _episode_state(self) -> EpisodeState:
+        st = self.env.last_info["episode_status"]
+        lim = st.get("step_lim")
+        return (
+            st.get("eval_success") is True,
+            lim is not None and int(st.get("take_action_cnt", 0)) >= int(lim),
+        )
 
     @staticmethod
     def _completion(
@@ -204,21 +227,38 @@ class RoboTwinPrimitives:
     def lingbot_act(
         self,
         *,
-        chunks: Annotated[int, Field(ge=1, json_schema_extra={"default": 4})] = 4,
+        max_chunks: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=20,
+                description="Maximum number of action-model chunks to predict and execute (default 4, max 20).",
+                json_schema_extra={"default": 4},
+            ),
+        ] = 4,
         use_length: Annotated[
-            int, Field(json_schema_extra={"default": 50, "const": 50})
+            int,
+            Field(
+                description="Number of actions executed per predicted chunk (fixed at 50).",
+                json_schema_extra={"default": 50, "const": 50},
+            ),
         ] = 50,
-        prompt: str | None = None,
+        prompt: Annotated[
+            str | None,
+            Field(
+                description="Optional prompt recorded in the tool result but never sent to the policy."
+            ),
+        ] = None,
     ) -> ToolResult:
         """Run LingBot-VLA eef16 actions using the native task instruction. The optional prompt is recorded but never sent to the policy."""
-        if int(chunks) < 1:
-            raise ValueError("chunks must be at least 1")
+        if type(max_chunks) is not int or not 1 <= max_chunks <= 20:
+            raise ValueError("max_chunks must be an integer between 1 and 20")
         if int(use_length) != MODEL_SPEC.use_length:
             raise ValueError(
                 f"RoboTwin LingBot requires use_length={MODEL_SPEC.use_length}"
             )
         return self._policy_act(
-            chunks=int(chunks),
+            max_chunks=max_chunks,
             use_length=MODEL_SPEC.use_length,
             prompt=prompt,
             action_type="ee",
@@ -230,7 +270,9 @@ class RoboTwinPrimitives:
         self,
         prompt: Annotated[str, Field(min_length=1)] | None = None,
         *,
-        max_chunks: Annotated[int, Field(strict=True, ge=1, le=4)] = 1,
+        max_chunks: Annotated[
+            int, Field(strict=True, ge=1, le=4, json_schema_extra={"default": 1})
+        ] = 1,
     ) -> ToolResult:
         """Execute bounded action chunks from the selected WAM on current observations. Omit prompt for the native task, or supply a subtask for this call. Inspect the resulting state before continuing; predictions do not establish task success.
 
@@ -243,7 +285,7 @@ class RoboTwinPrimitives:
         if prompt is not None and (not isinstance(prompt, str) or not prompt.strip()):
             raise ValueError("prompt must be a non-empty instruction or null")
         return self._policy_act(
-            chunks=max_chunks,
+            max_chunks=max_chunks,
             use_length=None,
             prompt=prompt,
             action_type=self.model.action_type,
@@ -253,66 +295,60 @@ class RoboTwinPrimitives:
     def _policy_act(
         self,
         *,
-        chunks: int,
+        max_chunks: int,
         use_length: int | None,
         prompt: str | None,
         action_type: str,
         override_prompt: bool,
     ) -> ToolResult:
-        executed = 0
-        requested = chunks * use_length if use_length is not None else 0
-        native_prompt = None
-        for _ in range(int(chunks)):
-            self._check_cancelled()
-            status = self.env.last_info["episode_status"]
-            step_lim = status.get("step_lim")
-            budget_exhausted = step_lim is not None and int(
-                status.get("take_action_cnt", 0)
-            ) >= int(step_lim)
-            if status.get("eval_success") is True or budget_exhausted:
-                break
-            observation = self._build_lingbot_observation()
+        if self.action_model is None:
+            raise RuntimeError("RoboTwin action model is not connected")
+        requested = max_chunks * use_length if use_length is not None else 0
+        native_prompt: str | None = None
+
+        def _prepare() -> dict[str, Any]:
+            nonlocal native_prompt
+            obs = self._build_lingbot_observation()
             if self.policy_kind == "wam" and self.model.history_length:
-                observation["qpos_history"] = self.env.qpos_history
+                obs["qpos_history"] = self.env.qpos_history
             if override_prompt and prompt is not None:
-                observation["task_language"] = prompt
-            native_prompt = observation["task_language"]
-            prediction = (
-                self.env.prediction(native_prompt)
-                if isinstance(self.env, CapturingEnvClient)
-                else nullcontext()
+                obs["task_language"] = prompt
+            native_prompt = obs["task_language"]
+            return obs
+
+        def _exec(actions: Any) -> ChunkOutcome:
+            nonlocal requested
+            if use_length is None:
+                requested += len(actions)
+            payload, _, _, _, info = self.env.chunk_step(
+                actions,
+                action_type=action_type,
+                return_all_frames=self._recording
+                and self.env.execution_capabilities.get("chunk_step_all_frames")
+                is True,
             )
-            with prediction:
-                actions = (
-                    self.model.predict(observation)
-                    if self.policy_kind == "wam"
-                    else self.model.infer(observation)
-                )
-                if use_length is not None:
-                    actions = actions[:use_length]
-                else:
-                    requested += len(actions)
-                self._check_cancelled()
-                payload, _, _, _, info = self.env.chunk_step(
-                    actions,
-                    action_type=action_type,
-                    return_all_frames=self._recording
-                    and self.env.execution_capabilities.get("chunk_step_all_frames")
-                    is True,
-                )
             if self._recording and isinstance(payload, dict) and "frames" in payload:
                 for frame in payload["frames"]:
                     self.record_frame(frame["observation"]["head_camera"]["rgb"])
             count = int(info.get("executed_actions", 0))
-            executed += count
             self.policy_actions += count
             self.native_actions += count
-            self._check_cancelled()
+            return ChunkOutcome(count, *self._episode_state())
+
+        res = self.action_model.run(
+            prepare_input=_prepare,
+            decode_actions=(lambda pred: pred[:use_length])
+            if use_length is not None
+            else None,
+            execute_actions=_exec,
+            max_chunks=max_chunks,
+            capture_label=lambda obs: str(obs["task_language"]),
+        )
         status = self.env.last_info["episode_status"]
         return ToolResult(
             data={
                 **self._completion(
-                    requested=requested, executed=executed, status=status
+                    requested=requested, executed=res.steps_executed, status=status
                 ),
                 "success": True,
                 "prompt": native_prompt,

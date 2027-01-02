@@ -226,13 +226,17 @@ def test_invalid_manual_call_never_starts_runtime(
 
 
 class FakeModel:
+    is_stateless = False
+
     def __init__(self, expected_prompt="hand over the cube") -> None:
         self.expected_prompt = expected_prompt
 
-    def predict(self, observation, options=None):
+    def predict(self, observation):
         assert observation["task_descriptions"] == self.expected_prompt
-        assert options == {"mode": "eval"}
         return np.zeros((2, 20), dtype=np.float32)
+
+    def reset(self) -> None:
+        pass
 
 
 class FakeSam3Client:
@@ -974,7 +978,7 @@ def test_vla_grasp_runs_bounded_chunks():
     env = FakeEnv()
     primitives = _primitives(env, model=FakeModel())
 
-    result_native = primitives.vla_grasp("hand over the cube", max_chunks=3)
+    result_native = primitives.vla_grasp(prompt="hand over the cube", max_chunks=3)
     result = result_native.data
 
     assert result["chunks_executed"] == 3
@@ -1015,6 +1019,253 @@ def test_named_vla_uses_configured_instruction_and_semantic_boundary():
     assert result["boundary"] == "grasp"
     assert result["boundary_reached"]
     assert len(env.chunks) == 3
+
+
+def test_dual_franka_vla_validation():
+    env = BoundaryEnv()
+
+    class BadModel:
+        is_stateless = False
+
+        def __init__(self, out):
+            self.out = out
+
+        def predict(self, obs):
+            return self.out
+
+        def reset(self) -> None:
+            pass
+
+    prim_bad_shape = _primitives(
+        env, model=BadModel(np.zeros((2, 14), dtype=np.float32))
+    )
+    with pytest.raises(RuntimeError, match=r"\[chunk, 20\]"):
+        prim_bad_shape.vla_right_grasp(prompt="grasp", max_chunks=1)
+
+    bad = np.zeros((2, 20), dtype=np.float32)
+    bad[0, 3] = np.nan
+    prim_nan = _primitives(env, model=BadModel(bad))
+    with pytest.raises(RuntimeError, match="non-finite"):
+        prim_nan.vla_right_grasp(prompt="grasp", max_chunks=1)
+
+    with pytest.raises(ValueError, match="prompt must be non-empty"):
+        prim_nan.vla_right_grasp(prompt="   ", max_chunks=1)
+    with pytest.raises(ValueError, match="unknown VLA skill boundary"):
+        prim_nan._run_named_vla_skill(
+            skill_name="vla_bad", boundary="invalid", prompt="grasp"
+        )
+
+
+def test_named_vla_handoff_and_place_boundaries(monkeypatch):
+    from robots.dual_franka import tools as df_tools
+
+    clock = {"now": 100.0}
+    monkeypatch.setattr(df_tools.time, "monotonic", lambda: clock["now"])
+
+    class HandoffEnv(FakeEnv):
+        def __init__(self):
+            super().__init__()
+            self._right_open = False
+
+        def get_robot_state(self):
+            return {
+                "left_arm": {
+                    "tcp_pose": [0.5, -0.2, 0.5, 0.0, 0.0, 0.0, 1.0],
+                    "gripper_open": False,
+                },
+                "right_arm": {
+                    "tcp_pose": [0.5, 0.2, 0.5, 0.0, 0.0, 0.0, 1.0],
+                    "gripper_open": self._right_open,
+                },
+            }
+
+        def chunk_step(self, actions):
+            self.chunks.append(np.asarray(actions))
+            if not self._right_open:
+                self._right_open = True
+            else:
+                clock["now"] += 0.8
+            return {"terminated": False, "truncated": False}
+
+    class PlaceEnv(FakeEnv):
+        def __init__(self):
+            super().__init__()
+            self._left_open = False
+            self._left_z = 0.4
+
+        def get_robot_state(self):
+            return {
+                "left_arm": {
+                    "tcp_pose": [0.5, -0.2, self._left_z, 0.0, 0.0, 0.0, 1.0],
+                    "gripper_open": self._left_open,
+                },
+                "right_arm": {
+                    "tcp_pose": [0.5, 0.2, 0.5, 0.0, 0.0, 0.0, 1.0],
+                    "gripper_open": True,
+                },
+            }
+
+        def chunk_step(self, actions):
+            self.chunks.append(np.asarray(actions))
+            self._left_open = True
+            self._left_z += 0.06
+            return {"terminated": False, "truncated": False}
+
+    handoff_env = HandoffEnv()
+    handoff_prim = _primitives(
+        handoff_env, model=FakeModel(expected_prompt="test policy instruction")
+    )
+    handoff_res = handoff_prim.vla_handoff(prompt="transfer cube", max_chunks=2).data
+    assert handoff_res["ok"]
+    assert handoff_res["boundary"] == "handoff"
+    assert handoff_res["boundary_reached"]
+    assert handoff_res["stop_rule"]["condition"] == "right_gripper_opened_then_delay"
+    assert handoff_res["stop_rule"]["right_open_step"] == 1
+    assert handoff_res["stop_rule"]["elapsed_after_open_s"] >= 1.5
+    assert handoff_res["steps_executed"] == 3
+    assert handoff_res["chunks_executed"] == 2
+    assert handoff_res["prompt_overridden"] is True
+    assert handoff_res["action_summary"]["count"] == 4
+    assert handoff_res["action_summary"]["first_policy_state_shape"] == [20]
+
+    place_env = PlaceEnv()
+    place_prim = _primitives(
+        place_env, model=FakeModel(expected_prompt="test policy instruction")
+    )
+    place_res = place_prim.vla_left_place(prompt="place cube", max_chunks=2).data
+    assert place_res["ok"]
+    assert place_res["boundary"] == "place"
+    assert place_res["boundary_reached"]
+    assert place_res["stop_rule"]["condition"] == "left_gripper_opened_then_lifted"
+    assert place_res["stop_rule"]["left_open_step"] == 1
+    assert place_res["stop_rule"]["lift_m"] == pytest.approx(0.12)
+    assert place_res["steps_executed"] == 3
+
+
+def test_named_vla_without_model_raises_and_declared_tools_match_mounted(
+    tmp_path: Path, dual_franka_robot_config: Path
+):
+    set_robot_config_path(dual_franka_robot_config)
+    env = BoundaryEnv()
+    no_model_prim = _primitives(env, model=None)
+    for skill in ("vla_right_grasp", "vla_handoff", "vla_left_place"):
+        with pytest.raises(RuntimeError, match=f"{skill} requires --am-endpoint"):
+            getattr(no_model_prim, skill)(prompt="do skill")
+
+    toolkit = DualFrankaToolkit(
+        runtime_kwargs={
+            "env": env,
+            "model": FakeModel(expected_prompt="test policy instruction"),
+            "task_description": "default task",
+            "vla_instruction": "test policy instruction",
+        },
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        mode="evaluation",
+        state_output_dir=tmp_path / "state",
+    )
+    try:
+        declared = {d.name: d for d in DualFrankaToolkit.declared_tools()}
+        for skill in ("vla_right_grasp", "vla_handoff", "vla_left_place"):
+            assert declared[skill].requires_action_model is True
+            assert declared[skill].name == toolkit._tools[skill].name
+            assert declared[skill].description == toolkit._tools[skill].description
+            assert declared[skill].input_schema == toolkit._tools[skill].input_schema
+            assert toolkit._tools[skill].preserve_result is False
+        provider_names = {
+            name for p in toolkit.providers for name in toolkit.provider_tool_names(p)
+        }
+        assert {"vla_right_grasp", "vla_handoff", "vla_left_place"} <= provider_names
+
+        # Refused before scene reset.
+        refused = toolkit.execute_tool("vla_right_grasp", {"prompt": "grasp"})
+        assert refused.data.get("motion_refused") is True
+        assert not env.chunks
+
+        # Succeeds after scene reset, and direct verdict refuses subsequent calls.
+        toolkit._read_operator_line = lambda prompt: "done"
+        assert not toolkit.execute_tool(
+            "request_scene_reset", {"reason": "ok"}
+        ).is_error
+        ok = toolkit.execute_tool(
+            "vla_right_grasp", {"prompt": "grasp it", "max_chunks": 2}
+        )
+        assert not ok.is_error
+        assert "tool_result" not in ok.data
+        assert ok.data["result"]["boundary_reached"] is True
+        assert len(env.chunks) == 3
+
+        # Stale state must not leak after a failing rollout.
+        orig_predict = toolkit._primitives.model.predict
+        calls = {"n": 0}
+
+        def fail_once(obs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("boom")
+            return orig_predict(obs)
+
+        toolkit._primitives.model.predict = fail_once
+        err = toolkit.execute_tool(
+            "vla_right_grasp", {"prompt": "retry", "max_chunks": 1}
+        )
+        assert err.is_error
+        env._right_open = True
+        env._right_z = 0.5
+        env.chunks.clear()
+        rerun = toolkit.execute_tool(
+            "vla_right_grasp", {"prompt": "second try", "max_chunks": 2}
+        )
+        assert not rerun.is_error
+        assert "tool_result" not in rerun.data
+        assert rerun.data["result"]["steps_executed"] == 3
+        assert rerun.data["result"]["requested_prompt"] == "second try"
+
+        # Operator abort refuses subsequent VLA motion.
+        toolkit._operator_aborted = True
+        aborted = toolkit.execute_tool("vla_handoff", {"prompt": "transfer"})
+        assert aborted.data.get("motion_refused") is True
+    finally:
+        toolkit.close()
+
+
+def test_vla_rejects_invalid_max_chunks_before_env_access(
+    tmp_path: Path, dual_franka_robot_config: Path
+):
+    set_robot_config_path(dual_franka_robot_config)
+    env = BoundaryEnv()
+    model = FakeModel(expected_prompt="test policy instruction")
+    primitives = _primitives(env, model=model)
+    for bad in (0, 21, True, 2.5):
+        with pytest.raises(ValueError, match="max_chunks"):
+            primitives.vla_right_grasp(prompt="grasp it", max_chunks=bad)
+    assert not env.chunks
+
+    toolkit = DualFrankaToolkit(
+        runtime_kwargs={
+            "env": env,
+            "model": model,
+            "task_description": "default task",
+            "vla_instruction": "test policy instruction",
+        },
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        mode="evaluation",
+        state_output_dir=tmp_path / "state",
+    )
+    try:
+        toolkit._read_operator_line = lambda prompt: "done"
+        assert not toolkit.execute_tool(
+            "request_scene_reset", {"reason": "ok"}
+        ).is_error
+        for bad in (0, 21, True, 2.5):
+            res = toolkit.execute_tool(
+                "vla_right_grasp", {"prompt": "grasp it", "max_chunks": bad}
+            )
+            assert res.is_error
+        assert not env.chunks
+    finally:
+        toolkit.close()
 
 
 def test_code_policy_preserves_dual_franka_operator_gates(

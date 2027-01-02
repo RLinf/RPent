@@ -8,7 +8,10 @@
           "minLength": 1,
           "type": "string"
         },
-        "chunks": {
+        "max_chunks": {
+          "default": 1,
+          "description": "Maximum number of action-model chunks to predict and execute (default 1, max 20).",
+          "maximum": 20,
           "minimum": 1,
           "type": "integer"
         }
@@ -24,7 +27,10 @@
     "description": "Execute the official task instruction with Awomo05. Each chunk executes 8 native dual-arm joint targets with per-step feedback, then replans. Completion means commands executed, not task success. Inspect fresh images afterward.",
     "input_schema": {
       "properties": {
-        "chunks": {
+        "max_chunks": {
+          "default": 1,
+          "description": "Maximum number of action-model chunks to predict and execute (default 1, max 20).",
+          "maximum": 20,
           "minimum": 1,
           "type": "integer"
         }

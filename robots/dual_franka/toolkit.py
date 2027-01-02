@@ -554,6 +554,9 @@ class DualFrankaToolkit(FrankaToolkit):
             ),
         ]
 
+    def _wrap_action_tool(self, definition: Tool[Any]) -> Tool[Any]:
+        return definition.with_handler(partial(self._guard_motion, definition))
+
     def _register_tools(self) -> None:
         state_handlers = {
             definition.name: partial(definition, state=self._state)
@@ -578,6 +581,8 @@ class DualFrankaToolkit(FrankaToolkit):
         )
         for definition in self.declared_tools():
             name = definition.name
+            if definition.requires_action_model:
+                continue
             handler = state_handlers.get(name) or getattr(self._primitives, name)
             if name in _MOTION_TOOLS:
                 handler = partial(self._guard_motion, handler)
@@ -586,6 +591,7 @@ class DualFrankaToolkit(FrankaToolkit):
             elif name == "describe_dual_franka_setup":
                 handler = partial(self._describe_setup, handler)
             self.add_tool(definition.with_handler(handler))
+        self._mount_action_model()
         finish = self._tools["finish"]
         guard = (
             self._guarded_finish

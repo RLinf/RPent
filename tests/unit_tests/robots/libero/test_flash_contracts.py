@@ -58,14 +58,24 @@ class FlashEnv(PoseMotionEnv):
 
 
 class FailedGraspModel:
-    def predict(self, observation, *, options):
+    is_stateless = False
+
+    def predict(self, observation):
         # A failed grasp moves the wrist away from the approach pose.
         return np.array([[0.4, 0, 0, 0, 0.2, 0, 1]], dtype=np.float32)
+
+    def reset(self):
+        pass
 
 
 class RecordingToolkit(Toolkit):
     def __init__(self, path, sink, memory=None):
-        super().__init__(dashboard_events=sink, state=EnvState(path), memory=memory)
+        super().__init__(
+            dashboard_events=sink,
+            state=EnvState(path),
+            memory=memory,
+            action_model_available=True,
+        )
         self.env = FlashEnv()
         self.primitives = LiberoPrimitives(
             self.env,
@@ -77,7 +87,9 @@ class RecordingToolkit(Toolkit):
         self.primitives.set_obs(self.env.last_obs)
         self.primitives.start_recording()
         for definition in iter_tools(self.primitives):
-            self.add_tool(definition)
+            if not definition.requires_action_model:
+                self.add_tool(definition)
+        self.mount(self.primitives.action_model)
         with self.state.record_step(state=self.env.raw_obs()):
             pass
 

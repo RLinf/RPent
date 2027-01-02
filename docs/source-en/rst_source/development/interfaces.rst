@@ -199,8 +199,9 @@ Pass ``memory`` explicitly to ``super().__init__()`` (a ``MemoryManager`` or
 ``ObservationToolProvider``) are optional, and ``include_common_tools=False``
 skips registering ``finish`` and memory file tools. Composed robots mount
 their providers explicitly (for example ``ObservationToolProvider``,
-``MotionToolProvider``, ``PerceptionToolProvider``, and any robot-specific
-action-model provider, as in ``robots/metaworld/adapter.py``) and call
+``MotionToolProvider``, ``PerceptionToolProvider``, and
+``ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...)``
+for action-model tools, as in ``robots/metaworld/adapter.py``) and call
 ``capture_initial_state()`` to record step 0. Providers borrow injected RPC
 clients; runtime entrypoints close ``init_runtime`` clients via
 ``close_runtime_clients`` before stopping owned daemons.
@@ -260,8 +261,21 @@ trusted endpoints.
 Environment and VLA clients should normally subclass ``BaseEnvClient`` and
 ``BaseVLAClient``; their servers should subclass ``BaseEnvFacade`` and
 ``BaseVLAFacade`` and register extension routes through ``_register_rpc``. The
-bases provide common routing and locking on top of ``RpcFacade``. Subclass
-``RpcFacade`` directly only for a service type without a specialized base. Do
+bases provide common routing and locking on top of ``RpcFacade``.
+``BaseAMClient`` provides ``DEFAULT_TIMEOUT_S = 30.0``,
+``PREDICTION_TIMEOUT_S = 120.0``, ``_IS_STATELESS = False`` (exposed via
+``is_stateless``), no-op ``reset()``, and ``close()``.
+Request-response clients with ``model_meta`` inherit the internal
+``_RpcAMClient`` helper via ``BaseVLAClient`` (2-arg
+``predict(obs, options=None)``, used by ``Pi05VLAClient`` and
+``XPolicyLabVLAClient``) or ``BaseWAMClient`` (``BaseWAMClient.validate_contract``
+checks both ``control`` and ``uses_sessions``).
+``LingBotVLAClient`` and ``VPP2Client`` (single ``observation`` argument),
+``RoboCasaVLAClient`` (2-arg ``predict(obs, options=None)``), and
+``Awomo05Client`` (push/pull RPCs used with
+``ActionModelProvider.run(..., predict=...)``) subclass ``BaseAMClient``
+directly.
+Subclass ``RpcFacade`` directly only for a service type without a specialized base. Do
 not implement ``healthz`` or ``shutdown`` in application subclasses.
 
 Environments that expose native actions return a structured JSON spec

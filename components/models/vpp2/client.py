@@ -16,23 +16,34 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
-from rpent.components.models.client import BaseVLAClient
+from rpent.components.models.client import BaseAMClient
 
 ACTION_HORIZON = 32
 REPLAN_STEPS = 24
 
 
-class VPP2Client(BaseVLAClient):
+class VPP2Client(BaseAMClient):
     """Send sampled RGB history, proprioception and the agent's subtask."""
 
-    _TIMEOUT_S = {**BaseVLAClient._TIMEOUT_S, "predict": 600.0}
+    _IS_STATELESS = True
+    PREDICTION_TIMEOUT_S = 600.0
 
-    def infer(self, observation: dict, instruction: str) -> list[dict]:
+    def predict(self, observation: dict[str, Any]) -> list[dict[str, np.ndarray]]:
         """Validate the full prediction, then return its executable prefix."""
+        instruction = observation.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip():
+            raise ValueError(
+                "VPP2 observation must include a non-empty string 'instruction'"
+            )
         actions = np.asarray(
-            self.predict({**observation, "instruction": instruction}), dtype=np.float32
+            self._client.call(
+                "vla.predict", args=(observation, None), timeout_s=self._timeout_s
+            ),
+            dtype=np.float32,
         )
         if actions.shape != (ACTION_HORIZON, 16) or not np.isfinite(actions).all():
             raise ValueError("VPP2 must return finite actions with shape (32, 16)")

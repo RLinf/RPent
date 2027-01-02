@@ -164,6 +164,18 @@ def tool_error(code: str, message: str, **details: Any) -> ToolResult:
 class ToolRefusedError(PermissionError):
     """Raised when a tool refuses execution before any side effects occur."""
 
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        self.code = code
+        super().__init__(message)
+
+
+class ToolPreExecutionError(RuntimeError):
+    """Raised when pre-execution setup or stateless prediction fails before side effects."""
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        self.code = code
+        super().__init__(message)
+
 
 class ToolValidationError(ValueError):
     """Structured argument validation failure raised by :class:`ToolSpec`."""

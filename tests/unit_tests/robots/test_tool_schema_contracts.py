@@ -33,6 +33,7 @@ from robots.robotwin import tools as robotwin_tools
 from robots.robotwin.primitives import RoboTwinPrimitives
 from robots.robotwin.toolkit import RoboTwinToolkit
 from robots.yam import tools as yam_tools
+from robots.yam.primitives import YamPrimitives
 from robots.yam.toolkit import YamToolkit
 from rpent.tools import iter_tools
 from rpent.tools.common import CommonTools
@@ -43,7 +44,7 @@ TOOL_DECLARATIONS = {
         iter_tools(franka_tools.FrankaPrimitives, franka_tools, franka_perception)
     ),
     "dual_franka": DualFrankaToolkit.declared_tools(),
-    "yam": list(iter_tools(YamToolkit, yam_tools)),
+    "yam": list(iter_tools(YamPrimitives, YamToolkit, yam_tools)),
     "libero": list(
         iter_tools(libero_tools, libero_tools.LiberoPrimitives, LiberoToolkit)
     ),

@@ -134,15 +134,17 @@ class YamToolkit(Toolkit):
                 else partial(definition, self._state)
             )
             self.add_tool(definition.with_handler(handler))
-        for definition in (
-            self.render,
-            self.move_to,
-            self.rotate_wrist,
-            self.set_gripper,
-            self.release,
-            self.pi05_act,
-        ):
-            self.add_tool(definition)
+        self.add_tools(
+            (
+                self.render,
+                self.move_to,
+                self.rotate_wrist,
+                self.set_gripper,
+                self.release,
+            )
+        )
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
         self.add_tool(self._finish, replace=True)
@@ -479,19 +481,6 @@ class YamToolkit(Toolkit):
     ) -> ToolResult:
         """Open one YAM gripper to 1.0."""
         return self._step("release", arm=arm, val=val, steps=steps)
-
-    @tool(requires_action_model=True)
-    def pi05_act(
-        self,
-        *,
-        chunks: Annotated[int, Field(ge=1, json_schema_extra={"default": 1})] = 1,
-        use_length: Annotated[Literal[5], Field(json_schema_extra={"default": 5})] = 5,
-        prompt: str | None = None,
-    ) -> ToolResult:
-        """Run the YAM Pi0.5 qpos14 policy for one or more short chunks."""
-        return self._step(
-            "pi05_act", chunks=chunks, use_length=use_length, prompt=prompt
-        )
 
     def _step(self, name: str, **kwargs) -> ToolResult:
         self.raise_if_cancelled()

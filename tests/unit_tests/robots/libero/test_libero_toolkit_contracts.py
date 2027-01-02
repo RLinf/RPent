@@ -51,8 +51,6 @@ COMMON_TOOLS = {"read_text_file", "write_text_file", "list_dir", "finish"}
 EVALUATION_TOOLS = COMMON_TOOLS | {
     "view_env_state",
     "move_to",
-    "pi0_pick",
-    "pi0_doubled",
     "release",
     "set_gripper",
     "rotate_wrist",
@@ -252,6 +250,7 @@ def test_generic_localization_is_registered_with_libero_observations(
     tmp_path, monkeypatch, fake_single_arm_primitives, enabled
 ):
     fake = fake_single_arm_primitives.for_robot(toolkit.libero_tools.LiberoPrimitives)
+    fake.action_model = None
     monkeypatch.setattr(toolkit.libero_tools, "LiberoPrimitives", fake)
     monkeypatch.setattr(toolkit.libero_tools, "dump_state", lambda *a, **kw: _record())
     monkeypatch.setattr(
@@ -376,6 +375,7 @@ def test_generic_tools_and_geometry_are_opt_in(
     primitives = fake_single_arm_primitives.for_robot(
         toolkit.libero_tools.LiberoPrimitives
     )
+    primitives.action_model = None
     monkeypatch.setattr(toolkit.libero_tools, "LiberoPrimitives", primitives)
     monkeypatch.setattr(toolkit.libero_tools, "dump_state", lambda *a, **kw: _record())
     monkeypatch.setattr(robot_spec, "get_memory_dir", lambda _: tmp_path / "memory")
@@ -490,6 +490,7 @@ def test_toolkit_modes_construct_with_fake_primitives(
     fake_single_arm_primitives = fake_single_arm_primitives.for_robot(
         toolkit.libero_tools.LiberoPrimitives
     )
+    fake_single_arm_primitives.action_model = None
     dumped: list[Any] = []
     monkeypatch.setattr(
         templates, "default_variables", lambda: {"output_dir": "/offline/output"}
@@ -601,7 +602,7 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
 
     primitives = toolkit.libero_tools.LiberoPrimitives(
         env=object(),
-        model=object(),
+        model=None,
         sam3_client=SimpleNamespace(segment=segment),
         check_cancelled=lambda: None,
     )

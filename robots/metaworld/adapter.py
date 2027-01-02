@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""MetaWorld capability adapter, WAM provider, and explicit toolkit assembly."""
+"""MetaWorld capability adapter and explicit toolkit assembly."""
 
 from __future__ import annotations
 
@@ -27,13 +27,7 @@ from pydantic import Field
 from robots.metaworld.geometry import geometry_observation
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
-from rpent.tools import (
-    BaseToolProvider,
-    ImageDeliveryPolicy,
-    Toolkit,
-    ToolResult,
-    tool,
-)
+from rpent.tools import ImageDeliveryPolicy, Toolkit, ToolResult, tool
 from rpent.tools.perception import PerceptionToolProvider, Segmenter
 from rpent.tools.robot import (
     ArmSpec,
@@ -44,6 +38,12 @@ from rpent.tools.robot import (
     ObservationToolProvider,
     RobotSnapshot,
     SnapshotStore,
+)
+from rpent.tools.robot.action_model import (
+    ActionModelProvider,
+    ChunkOutcome,
+    EpisodeState,
+    step_actions_with_cancel,
 )
 
 if TYPE_CHECKING:
@@ -72,7 +72,7 @@ def _calibrated_frame(
 
 
 class MetaWorldAdapter:
-    """Thin MetaWorld driver implementing ``ObservationSource``, ``ArmDriver``, and ``GripperDriver``."""
+    """MetaWorld driver for observation, arm, gripper, and action-model protocols."""
 
     spec = ArmSpec(
         arms=("default",),
@@ -93,6 +93,7 @@ class MetaWorldAdapter:
         self.env = env
         self.obs = env.last_obs
         self.check_cancelled = check_cancelled
+        self.action_model: ActionModelProvider | None = None
         self._world_frame_id = f"metaworld_world/{uuid4().hex[:12]}"
         # MetaWorld Sawyer action[3] is an effort command in [-1=open, +1=close];
         # retain the last effort so gripper=None preserves clamping force instead
@@ -104,33 +105,38 @@ class MetaWorldAdapter:
         """Bind the toolkit's cancellation check after toolkit construction."""
         self.check_cancelled = check_cancelled
 
-    def _step(self, action: list[float]) -> None:
-        self.check_cancelled()
+    def _apply_action(self, action: Sequence[float]) -> None:
         if self.obs["terminated"] or self.obs["truncated"]:
             raise RuntimeError("episode ended; call finish")
-        self.obs = self.env.step(action)[0]
-
-    def step_action(self, action: Sequence[float]) -> None:
-        """Apply one native 4-DoF MetaWorld action and keep ``_last_gripper_cmd`` synced."""
         raw = [float(v) for v in action]
-        self._step(raw)
+        self.obs = self.env.step(raw)[0]
         if len(raw) >= 4:
             self._last_gripper_cmd = float(np.clip(raw[3], -1.0, 1.0))
 
-    def execute_action_chunk(self, actions: Sequence[Sequence[float]]) -> int:
-        """Execute a bounded chunk of native MetaWorld actions while keeping gripper state synced."""
-        steps = 0
-        for action in actions:
-            self.step_action(action)
-            steps += 1
-            if self.is_done():
-                break
-        return steps
+    def step_action(self, action: Sequence[float]) -> None:
+        """Apply one native 4-DoF MetaWorld action and keep ``_last_gripper_cmd`` synced."""
+        self.check_cancelled()
+        self._apply_action(action)
+
+    def episode_state(self) -> EpisodeState:
+        """Return termination and truncation flags from the cached observation."""
+        return (bool(self.obs["terminated"]), bool(self.obs["truncated"]))
 
     def get_policy_observation(self) -> dict[str, Any]:
         """Read a fresh MetaWorld observation dict for external WAM workers."""
         self.obs = self.env.get_obs()
         return self.obs
+
+    def execute_action_chunk(
+        self, actions: Sequence[Sequence[float]] | np.ndarray
+    ) -> ChunkOutcome:
+        """Execute one action chunk, stopping on cancellation or episode end."""
+        return step_actions_with_cancel(
+            actions,
+            self._apply_action,
+            check_cancelled=self.check_cancelled,
+            episode_state=self.episode_state,
+        )
 
     def capture(self) -> RobotSnapshot:
         """Read the latest RGB-D frame and proprioception from the MetaWorld env."""
@@ -187,57 +193,65 @@ class MetaWorldAdapter:
         }
 
     def is_done(self) -> bool:
-        return bool(self.obs["terminated"] or self.obs["truncated"])
+        return any(self.episode_state())
 
     def solved(self) -> bool:
         """Read the native MetaWorld success accumulator for finalization."""
         return bool(self.env.is_success())
 
-
-class MetaWorldWamProvider(BaseToolProvider):
-    """Expose bounded ``wam_act`` chunks over a borrowed MetaWorld WAM client."""
-
-    def __init__(
+    def bind_wam(
         self,
-        adapter: MetaWorldAdapter,
         wam_client: Any,
         *,
-        check_cancelled: Callable[[], None] = lambda: None,
-    ) -> None:
-        super().__init__("metaworld.wam")
-        self._adapter = adapter
-        self._wam = wam_client
-        self._check_cancelled = check_cancelled
+        check_cancelled: Callable[[], None] | None = None,
+    ) -> ActionModelProvider:
+        """Bind a WAM client and return its :class:`ActionModelProvider`."""
+        self.action_model = ActionModelProvider(
+            "metaworld.wam",
+            self.wam_act,
+            model=wam_client,
+            check_cancelled=self.check_cancelled
+            if check_cancelled is None
+            else check_cancelled,
+            episode_state=self.episode_state,
+        )
+        return self.action_model
 
-    @tool(
-        readonly=False,
-        lock_group="robot",
-        observation_mode="auto",
-        preserve_result=True,
-    )
-    def wam_act(self, max_chunks: Annotated[int, Field(ge=1, le=20)] = 1) -> ToolResult:
+    @tool(requires_action_model=True, preserve_result=True)
+    def wam_act(
+        self,
+        max_chunks: Annotated[
+            int,
+            Field(
+                strict=True,
+                ge=1,
+                le=20,
+                description="Maximum action chunks to execute (1..20).",
+                json_schema_extra={"default": 1},
+            ),
+        ] = 1,
+    ) -> ToolResult:
         """Execute bounded WAM action chunks for the task, then inspect the observed state.
 
-        Returns ``tool_result`` with ``steps`` (total native control steps executed).
-
-        Args:
-            max_chunks: Maximum number of WAM action chunks to predict and run (default 1, max 20).
+        Returns ``tool_result`` with ``chunks_executed``, ``steps_executed``,
+        ``terminated``, ``truncated``, and ``stop_reason``.
         """
-        if self._wam is None:
-            raise ValueError("wam_act requires --am-endpoint")
-        steps = 0
-        for _ in range(max_chunks):
-            self._check_cancelled()
-            obs = self._adapter.get_policy_observation()
-            if self._adapter.is_done():
-                break
-            prediction = self._wam.predict(obs)
-            steps += self._adapter.execute_action_chunk(
-                [action.tolist() for action in prediction["actions"]]
-            )
-            if self._adapter.is_done():
-                break
-        return ToolResult(data={"steps": steps})
+        if self.action_model is None:
+            raise RuntimeError("wam_act requires a WAM client")
+        res = self.action_model.run(
+            prepare_input=self.get_policy_observation,
+            execute_actions=self.execute_action_chunk,
+            max_chunks=max_chunks,
+        )
+        return ToolResult(
+            data={
+                "chunks_executed": res.chunks_executed,
+                "steps_executed": res.steps_executed,
+                "terminated": res.terminated,
+                "truncated": res.truncated,
+                "stop_reason": res.stop_reason,
+            }
+        )
 
 
 def build_metaworld_toolkit(
@@ -271,6 +285,7 @@ def build_metaworld_toolkit(
         dashboard_events=dashboard_events,
         state=env_state,
         memory=memory,
+        action_model_available=wam_client is not None,
         image_delivery=image_delivery,
         hooks=observation,
     )
@@ -287,11 +302,7 @@ def build_metaworld_toolkit(
         toolkit.mount(PerceptionToolProvider(store, segmenter=sam3, state=env_state))
         if wam_client is not None:
             toolkit.mount(
-                MetaWorldWamProvider(
-                    adapter,
-                    wam_client,
-                    check_cancelled=toolkit.raise_if_cancelled,
-                )
+                adapter.bind_wam(wam_client, check_cancelled=toolkit.raise_if_cancelled)
             )
         toolkit.capture_initial_state()
         return toolkit

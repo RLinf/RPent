@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import nullcontext
 from functools import partial
 from threading import Lock
 from typing import Annotated, Any, Literal
@@ -28,10 +27,15 @@ from pydantic import Field
 from components.sim.robodojo.access import public_episode_budget
 from components.sim.robodojo.tasks import validate_instruction
 from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
-from rpent.session.env_capture import CapturingEnvClient
 from rpent.spatial.orientation import quat_multiply_wxyz
-from rpent.tools import ToolResult, tool
+from rpent.tools import ToolPreExecutionError, ToolRefusedError, ToolResult, tool
 from rpent.tools.motion import planned_move_to
+from rpent.tools.robot.action_model import (
+    ActionModelProvider,
+    ChunkOutcome,
+    EpisodeState,
+    step_actions_with_cancel,
+)
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.logging import get_logger
 
@@ -55,6 +59,7 @@ class RoboDojoPrimitives:
         self._check_cancelled = check_cancelled
         self.sam3_client = sam3_client
         self.vla_client = vla_client
+        self.vla_backend = vla_backend
         self.exploration = exploration
         self._last_obs = None
         self._segment_index = 0
@@ -62,6 +67,20 @@ class RoboDojoPrimitives:
         self._uses_awomo05 = vla_backend == "awomo05" and vla_client is not None
         self._awomo05_session_active = False
         self._closed = False
+        self.action_model = (
+            ActionModelProvider(
+                f"robodojo.{vla_backend}",
+                self.awomo05_act if self._uses_awomo05 else self.vpp2_act,
+                model=vla_client,
+                env=env,
+                check_cancelled=check_cancelled,
+                episode_state=lambda: self._ep_state(
+                    self.env.get_status(), self.env.episode_ended
+                ),
+            )
+            if vla_client is not None and vla_backend in ("vpp2", "awomo05")
+            else None
+        )
         if self._uses_awomo05:
             try:
                 env.register_policy_observer(self._awomo05_execution_event)
@@ -101,65 +120,54 @@ class RoboDojoPrimitives:
             result["success"] = status["success"]
         return result
 
+    def _ep_state(self, st: dict, ended: bool) -> EpisodeState:
+        return (
+            bool(ended or st.get("success") is True),
+            bool(st["step"] >= st["step_limit"]),
+        )
+
     def _execute(self, updates: list[dict], *, policy_actions: bool = False) -> dict:
         if self._closed:
             raise RuntimeError("Execution was released")
-        executed = 0
-        status = self.env.get_status()
-        reason = None
-        error = None
-        uncertain = False
-        episode_ended = self.env.episode_ended
-        for update in updates:
-            if (
-                episode_ended
-                or status.get("success") is True
-                or status["step"] >= status["step_limit"]
-            ):
-                break
-            try:
-                self._check_cancelled()
-                if policy_actions:
-                    _, _, _, info = self.env.step(update)
-                    result = {**info, "episode_status": info["status"]}
-                else:
-                    result = self.env.step_joint_update(**update)
-            except ToolCancelled as exc:
-                reason, error = "cancelled", str(exc)
-                self.env.pause_execution()
-                break
-            except ActionRejected as exc:
-                reason, error = "rejected", str(exc)
-                break
-            except ExecutionSyncError as exc:
-                if exc.feedback is not None:
-                    executed += int(exc.feedback["executed_actions"])
-                    status = exc.feedback["episode_status"]
-                    episode_ended = (
-                        exc.feedback["terminated"] or exc.feedback["truncated"]
-                    )
-                uncertain = exc.execution_uncertain
-                reason, error = (
-                    ("execution_unknown" if uncertain else "synchronization_lost"),
-                    str(exc),
-                )
-                break
-            except Exception as exc:
-                # A timed-out mutation may have executed remotely. Do not retry
-                # it or claim that only the acknowledged actions took place.
-                reason = "execution_unknown"
-                error = str(exc)
-                uncertain = True
-                break
-            count = int(result["executed_actions"])
-            executed += count
-            status = result["episode_status"]
-            episode_ended = result["terminated"] or result["truncated"]
-            if episode_ended:
-                break
-            if count != 1:
+        status, ended = self.env.get_status(), self.env.episode_ended
+        executed, reason, error, uncertain = 0, None, None, False
+
+        def _one(update: dict) -> int:
+            nonlocal executed, status, ended
+            if policy_actions:
+                info = self.env.step(update)[3]
+                res = {**info, "episode_status": info["status"]}
+            else:
+                res = self.env.step_joint_update(**update)
+            count = int(res["executed_actions"])
+            executed, status = executed + count, res["episode_status"]
+            ended = res["terminated"] or res["truncated"]
+            return count
+
+        try:
+            oc = step_actions_with_cancel(
+                updates,
+                _one,
+                check_cancelled=self._check_cancelled,
+                episode_state=lambda: self._ep_state(status, ended),
+                stop_when=lambda _i, n: "runtime_failure" if n != 1 else None,
+            )
+            if oc.stopped:
                 reason, error = "runtime_failure", "Native action was not executed"
-                break
+        except ToolCancelled as exc:
+            reason, error = "cancelled", str(exc)
+            self.env.pause_execution()
+        except ActionRejected as exc:
+            reason, error = "rejected", str(exc)
+        except ExecutionSyncError as exc:
+            if fb := exc.feedback:
+                executed += int(fb["executed_actions"])
+                status = fb["episode_status"]
+                ended = fb["terminated"] or fb["truncated"]
+            uncertain, error = exc.execution_uncertain, str(exc)
+            reason = "execution_unknown" if uncertain else "synchronization_lost"
+        except Exception as exc:
+            reason, error, uncertain = "execution_unknown", str(exc), True
         completed = (
             executed == len(updates) and error is None and reason != "runtime_failure"
         )
@@ -170,7 +178,7 @@ class RoboDojoPrimitives:
                 else "budget_exhausted"
                 if status["step"] >= status["step_limit"]
                 else "episode_end"
-                if episode_ended
+                if ended
                 else "completed"
             )
         return {
@@ -183,7 +191,7 @@ class RoboDojoPrimitives:
             "stop_reason": reason,
             "episode_status": self._public_status(status),
             "episode_ended": bool(
-                episode_ended
+                ended
                 or status.get("success") is True
                 or status["step"] >= status["step_limit"]
             ),
@@ -195,39 +203,107 @@ class RoboDojoPrimitives:
             ),
         }
 
-    def _execute_policy(
+    def _run_policy(
         self,
         *,
-        chunks: int,
+        max_chunks: int,
         replan_steps: int,
         instruction: str,
-        infer: Callable[[], list[dict]],
-    ) -> dict:
-        if type(chunks) is not int or chunks < 1:
-            raise ValueError("chunks must be a positive integer")
-        result = self._execute([])
-        executed = completed_chunks = 0
-        for _ in range(chunks):
-            if result["stop_reason"] != "completed":
-                break
-            try:
-                self._check_cancelled()
-                self.env.require_policy_ready()
-                prediction = (
-                    self.env.prediction(instruction)
-                    if isinstance(self.env, CapturingEnvClient)
-                    else nullcontext()
+        prepare: Callable[[], Any] | None = None,
+        predict: Callable[[], Any] | None = None,
+        invalidate_on_predict_error: bool = False,
+        extra: dict[str, Any] | None = None,
+    ) -> ToolResult:
+        if type(max_chunks) is not int or not 1 <= max_chunks <= 20:
+            raise ToolRefusedError(
+                "max_chunks must be 1..20", code="invalid_max_chunks"
+            )
+        if self.action_model is None:
+            raise RuntimeError("Policy client is not connected")
+        result, executed, completed_chunks = self._execute([]), 0, 0
+        predict_failed, last_obs = False, None
+
+        def _finalize(*, empty_actions: bool = False) -> ToolResult:
+            if empty_actions:
+                result.update(
+                    success=False, completed=False, stop_reason="empty_actions"
                 )
-                with prediction:
-                    actions = infer()
-                    try:
-                        result = self._execute(actions, policy_actions=True)
-                    except Exception as exc:
-                        result.update(
-                            success=False, stop_reason="runtime_failure", error=str(exc)
-                        )
-                        break
-            except ToolCancelled as exc:
+            result.update(
+                requested_chunks=max_chunks,
+                executed_chunks=completed_chunks,
+                requested_steps=max_chunks * replan_steps,
+                requested_actions=max_chunks * replan_steps,
+                executed_steps=executed,
+                executed_actions=executed,
+                completed=not empty_actions
+                and completed_chunks == max_chunks
+                and "error" not in result,
+            )
+            if extra:
+                result.update(extra)
+            return ToolResult(
+                data=result,
+                execution_uncertain=result.get("execution_uncertain") is True,
+            )
+
+        def _prepare() -> Any:
+            nonlocal last_obs
+            self.env.require_policy_ready()
+            last_obs = prepare() if prepare is not None else None
+            return last_obs
+
+        def _predict() -> Any:
+            nonlocal predict_failed
+            try:
+                return (
+                    predict()
+                    if predict is not None
+                    else self.vla_client.predict(last_obs)
+                )
+            except BaseException:
+                predict_failed = True
+                raise
+
+        def _exec(actions: Any) -> ChunkOutcome:
+            nonlocal result, executed, completed_chunks
+            result = self._execute(list(actions), policy_actions=True)
+            n = int(result["executed_actions"])
+            executed += n
+            completed_chunks += int(result["completed"])
+            st = result["episode_status"]
+            term = bool(result["episode_ended"] and st["step"] < st["step_limit"])
+            trunc = bool(st["step"] >= st["step_limit"])
+            stopped = not result["completed"] and not (term or trunc)
+            return ChunkOutcome(
+                n, term, trunc, stopped, result["stop_reason"] if stopped else None
+            )
+
+        try:
+            run = self.action_model.run(
+                prepare_input=_prepare,
+                predict=_predict,
+                execute_actions=_exec,
+                max_chunks=max_chunks,
+                capture_label=instruction,
+            )
+            return _finalize(
+                empty_actions=run.stop_reason == "empty_actions" and executed == 0
+            )
+        except BaseException as exc:
+            predicting = predict_failed
+            is_refused = isinstance(exc, ToolRefusedError) or isinstance(
+                exc.__cause__, ToolRefusedError
+            )
+            if predicting and invalidate_on_predict_error and not is_refused:
+                self.env.invalidate_execution()
+                if not isinstance(exc, Exception):
+                    raise
+                exc = ExecutionSyncError(f"policy inference uncertain: {exc}")
+            if not isinstance(exc, Exception):
+                raise
+            if isinstance(exc, ToolRefusedError):
+                raise
+            if isinstance(exc, ToolCancelled):
                 self.env.pause_execution()
                 result.update(
                     success=False,
@@ -236,41 +312,38 @@ class RoboDojoPrimitives:
                     code="tool_cancelled",
                     interrupted=True,
                 )
-                break
-            except ExecutionSyncError as exc:
+            elif isinstance(exc, ExecutionSyncError):
                 result.update(
                     success=False,
                     stop_reason="synchronization_lost",
                     error=str(exc),
                     execution_uncertain=exc.execution_uncertain,
                 )
-                break
-            except Exception as exc:
-                result.update(
-                    success=False, stop_reason="inference_failed", error=str(exc)
+            else:
+                is_pre = isinstance(exc, ToolPreExecutionError) and exc.__cause__
+                detail = str(exc.__cause__ if (is_pre or is_refused) else exc)
+                reason = (
+                    "inference_failed"
+                    if predicting and not is_refused
+                    else "runtime_failure"
                 )
-                break
-            executed += result["executed_actions"]
-            completed_chunks += int(result["completed"])
-            if not result["completed"]:
-                break
-        result.update(
-            requested_chunks=chunks,
-            executed_chunks=completed_chunks,
-            requested_steps=chunks * replan_steps,
-            requested_actions=chunks * replan_steps,
-            executed_steps=executed,
-            executed_actions=executed,
-            completed=completed_chunks == chunks and "error" not in result,
-        )
-        return result
+                result.update(success=False, stop_reason=reason, error=detail)
+            return _finalize()
 
     @tool(requires_action_model=True)
     def vpp2_act(
         self,
         *,
         instruction: Annotated[str, Field(min_length=1)],
-        chunks: Annotated[int, Field(ge=1)] = 1,
+        max_chunks: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=20,
+                description="Maximum number of action-model chunks to predict and execute (default 1, max 20).",
+                json_schema_extra={"default": 1},
+            ),
+        ] = 1,
     ) -> ToolResult:
         """Execute a natural-language subtask with VPP2. Each chunk predicts 32 native dual-arm EE targets and executes the first 24, then replans from real feedback. Completion means commands executed, not subtask success. Inspect fresh images afterward."""
         from components.models.vpp2.client import REPLAN_STEPS
@@ -279,46 +352,42 @@ class RoboDojoPrimitives:
             raise ValueError("instruction must be a nonempty subtask string")
         if self.vla_client is None:
             raise RuntimeError("VPP2 is not connected")
-        result = self._execute_policy(
-            chunks=chunks,
+        return self._run_policy(
+            max_chunks=max_chunks,
             replan_steps=REPLAN_STEPS,
             instruction=instruction,
-            infer=lambda: self.vla_client.infer(
-                self.env.policy_observation(), instruction
-            ),
-        )
-        result["instruction"] = instruction
-        return ToolResult(
-            data=result, execution_uncertain=result.get("execution_uncertain") is True
+            prepare=lambda: {
+                **self.env.policy_observation(),
+                "instruction": instruction,
+            },
+            extra={"instruction": instruction},
         )
 
     @tool(requires_action_model=True)
     def awomo05_act(
         self,
         *,
-        chunks: Annotated[int, Field(ge=1)] = 1,
+        max_chunks: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=20,
+                description="Maximum number of action-model chunks to predict and execute (default 1, max 20).",
+                json_schema_extra={"default": 1},
+            ),
+        ] = 1,
     ) -> ToolResult:
         """Execute the official task instruction with Awomo05. Each chunk executes 8 native dual-arm joint targets with per-step feedback, then replans. Completion means commands executed, not task success. Inspect fresh images afterward."""
         from components.models.awomo05.client import REPLAN_STEPS
 
         if not self._uses_awomo05:
             raise RuntimeError("Awomo05 is not connected")
-
-        def infer():
-            try:
-                return self.vla_client.get_action()
-            except Exception as exc:
-                self.env.invalidate_execution()
-                raise ExecutionSyncError(f"policy inference uncertain: {exc}") from exc
-
-        result = self._execute_policy(
-            chunks=chunks,
+        return self._run_policy(
+            max_chunks=max_chunks,
             replan_steps=REPLAN_STEPS,
             instruction=self._awomo05_instruction,
-            infer=infer,
-        )
-        return ToolResult(
-            data=result, execution_uncertain=result.get("execution_uncertain") is True
+            predict=self.vla_client.get_action,
+            invalidate_on_predict_error=True,
         )
 
     def _awomo05_execution_event(self, event: dict) -> None:
@@ -331,7 +400,7 @@ class RoboDojoPrimitives:
             )
             # Even a failed reset response may have acquired the remote session.
             self._awomo05_session_active = True
-            self.vla_client.reset_session()
+            self.action_model.reset()
             self._observe_awomo05(event["observation"], 0)
         elif kind == "action_feedback" and event["executed_actions"]:
             # Official Awomo deploy.py excludes the terminal observation.

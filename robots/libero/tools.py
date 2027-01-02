@@ -19,8 +19,7 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Callable
-from contextlib import nullcontext
+from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -32,7 +31,6 @@ from components.models.molmo.client import MolmoClient
 from components.models.sam3.client import Sam3Client
 from robots.libero.env_client import LiberoEnvClient
 from rpent.session import EnvState, StepRecord
-from rpent.session.env_capture import CapturingEnvClient
 from rpent.spatial.orientation import (
     to_wxyz,
     wrap_angle_rad,
@@ -42,6 +40,11 @@ from rpent.spatial.projection import world_from_depth
 from rpent.tools import Tool, ToolResult, tool
 from rpent.tools.media import recorded_image
 from rpent.tools.motion import positive_finite, servo_move_to
+from rpent.tools.robot.action_model import (
+    ActionModelProvider,
+    ChunkOutcome,
+    RunResult,
+)
 from rpent.tools.world_coordinates import validate_world_map
 from rpent.utils.logging import get_logger
 
@@ -94,6 +97,25 @@ def _native_pitch_yaw(matrix: np.ndarray) -> tuple[float, float]:
     )
 
 
+def _max_chunks_type(cap: int) -> Any:
+    desc = f"Maximum number of action-model chunks to predict and execute (default {cap}, max {cap})."
+    extra = {"default": cap}
+    return Annotated[
+        int, Field(strict=True, ge=1, le=cap, description=desc, json_schema_extra=extra)
+    ]
+
+
+def _run_fields(res: RunResult) -> dict[str, Any]:
+    data = res._asdict()
+    if data["stop_detail"] is None:
+        data.pop("stop_detail")
+    return data
+
+
+_PI0_PICK_MAX_CHUNKS = _max_chunks_type(24)
+_PI0_DOUBLED_MAX_CHUNKS = _max_chunks_type(20)
+
+
 class LiberoPrimitives:
     """Wraps a single-env LIBERO-shaped env + action model with primitive-
     level methods.
@@ -105,12 +127,13 @@ class LiberoPrimitives:
 
     def __init__(
         self,
-        env: LiberoEnvClient | CapturingEnvClient,
+        env: LiberoEnvClient | Any,
         model: BaseVLAClient | LiberoWAMClient | None,
         sam3_client: Sam3Client,
         check_cancelled: Callable[[], None],
         molmo_client: MolmoClient | None = None,
         policy_kind: str | None = "vla",
+        wrap_action_tool: Callable[[Tool[Any]], Tool[Any]] | None = None,
     ):
         self.env = env
         self.model = model
@@ -129,6 +152,28 @@ class LiberoPrimitives:
         # Toggled via start_recording() / stop_recording().
         self._recording = False
         self._frames = []
+        if model is not None and policy_kind is not None:
+            tools: tuple[Tool[Any], ...] = (
+                (self.wam_act,)
+                if policy_kind == "wam"
+                else (self.pi0_doubled, self.pi0_pick)
+            )
+            if wrap_action_tool is not None:
+                tools = tuple(wrap_action_tool(t) for t in tools)
+            namespace = "libero.wam" if policy_kind == "wam" else "libero.vla"
+            self.action_model: ActionModelProvider | None = ActionModelProvider(
+                namespace,
+                *tools,
+                model=model,
+                env=self.env,
+                check_cancelled=check_cancelled,
+                episode_state=lambda: (
+                    bool(self.env.terminated),
+                    bool(self.env.truncated),
+                ),
+            )
+        else:
+            self.action_model = None
 
     def start_recording(self):
         self._recording = True
@@ -163,8 +208,8 @@ class LiberoPrimitives:
 
     def reset(self):
         obs, info = self.env.reset()
-        if self.policy_kind == "wam":
-            self.model.reset()
+        if self.action_model is not None:
+            self.action_model.reset()
         self.set_obs(obs)
         return self._last_obs, info
 
@@ -191,27 +236,52 @@ class LiberoPrimitives:
             "libero_terminated": self.env.terminated or self.env.truncated,
         }
 
+    def _run_policy_chunks(
+        self,
+        instruction: str,
+        *,
+        max_chunks: int = 1,
+        raw_obs: dict | None = None,
+        use_env_raw_obs: bool = False,
+        on_chunk: Callable[[], tuple[bool, str | None]] | None = None,
+    ) -> RunResult:
+        if self.action_model is None:
+            raise RuntimeError("No action model is configured for LIBERO")
+
+        def _prepare() -> dict[str, Any]:
+            src = self.env.raw_obs() if use_env_raw_obs else (raw_obs or self._last_obs)
+            return {
+                **src,
+                "task_descriptions": instruction,
+                "extra_view_images": src.get("extra_view_images"),
+            }
+
+        def _execute(actions: Sequence[Any] | np.ndarray) -> ChunkOutcome:
+            all_frames = self._recording
+            obs, *_ = self.env.chunk_step(actions, return_all_frames=all_frames or None)
+            self.set_obs(obs[-1] if all_frames or self.env.return_all_frames else obs)
+            if all_frames:
+                for frame in obs:
+                    self.record_frame(frame)
+            stopped, detail = on_chunk() if on_chunk else (False, None)
+            return ChunkOutcome(
+                len(actions),
+                bool(self.env.terminated),
+                bool(self.env.truncated),
+                stopped,
+                detail,
+            )
+
+        return self.action_model.run(
+            prepare_input=_prepare,
+            execute_actions=_execute,
+            max_chunks=max_chunks,
+            capture_label=instruction,
+        )
+
     def _vlm_chunk(self, instruction: str, *, raw_obs: dict | None = None):
         """Predict and execute one action chunk with a request-local instruction."""
-        self._check_cancelled()
-        capturing = isinstance(self.env, CapturingEnvClient)
-        policy_obs = (self._last_obs if raw_obs is None else raw_obs).copy()
-        policy_obs["task_descriptions"] = instruction
-        policy_obs.setdefault("extra_view_images", None)
-        prediction = self.env.prediction(instruction) if capturing else nullcontext()
-        with prediction:
-            actions = self.model.predict(policy_obs, options={"mode": "eval"})
-            self._check_cancelled()
-            all_frames = self._recording
-            chunk_obs, *_ = self.env.chunk_step(
-                actions, return_all_frames=True if all_frames else None
-            )
-        if not all_frames:
-            self.set_obs(chunk_obs[-1] if self.env.return_all_frames else chunk_obs)
-        else:
-            self.set_obs(chunk_obs[-1])
-            for obs in chunk_obs:
-                self.record_frame(obs)
+        self._run_policy_chunks(instruction, max_chunks=1, raw_obs=raw_obs)
         return self._last_obs
 
     @tool(requires_action_model=True)
@@ -231,21 +301,16 @@ class LiberoPrimitives:
             raise ValueError("prompt must be a non-empty instruction or null")
         if type(max_chunks) is not int or not 1 <= max_chunks <= 4:
             raise ValueError("max_chunks must be an integer between 1 and 4")
-        chunks = 0
-        while chunks < max_chunks and not (self.env.terminated or self.env.truncated):
-            self._check_cancelled()
-            self._vlm_chunk(
-                prompt if prompt is not None else self._last_obs["task_descriptions"],
-                raw_obs=self.env.raw_obs(),
-            )
-            chunks += 1
+        instruction = self._last_obs["task_descriptions"] if prompt is None else prompt
+        res = self._run_policy_chunks(
+            instruction, max_chunks=max_chunks, use_env_raw_obs=True
+        )
         return ToolResult(
             data={
                 "model": self.model.wam.model_meta["backend"],
-                "chunks": chunks,
-                "success": self.env.terminated,
-                "terminated": self.env.terminated,
-                "truncated": self.env.truncated,
+                "chunks": res.chunks_executed,
+                "success": res.terminated,
+                **_run_fields(res),
             }
         )
 
@@ -254,7 +319,7 @@ class LiberoPrimitives:
         self,
         prompt: str,
         *,
-        max_chunks: int = 24,
+        max_chunks: _PI0_PICK_MAX_CHUNKS = 24,
         lift_thresh: float = 0.05,
         gripper_closed_thresh: float = 0.06,
         gripper_open_thresh: float = 0.0,
@@ -264,62 +329,45 @@ class LiberoPrimitives:
 
         Args:
             prompt: Pi0 prompt (e.g. 'pick up the akita black bowl').
-            max_chunks: Action-chunk budget (default 24)
             lift_thresh: EEF post-descent ascent threshold for success, m (default 0.05)
             gripper_closed_thresh: Finger-separation closed threshold (default 0.06)
             gripper_open_thresh: Minimum finger separation accepted as a held object (default 0.0)
             descent_thresh: Required descent before lift detection, m (default 0.10)
         """
-        instr = prompt
-        start_z = self._last_obs_eef_z
-        peak_z = start_z
-        min_z = start_z
-        # Track ascent AFTER min_z has been observed — descent then re-ascent
-        # is the actual "lift" signal, distinct from raw |peak - min| which
-        # also fires at the BOTTOM of the descent.
-        post_min_peak_z = start_z
-        min_grip = self._last_obs_gripper
-        last_grip = min_grip
-        descent_done = False
-        success = False
-        chunks_used = 0
+        start_z = peak_z = min_z = post_min_peak_z = self._last_obs_eef_z
+        min_grip = last_grip = self._last_obs_gripper
+        descent_done = grasp_detected = False
 
-        for c in range(max_chunks):
-            self._vlm_chunk(instr)
-            chunks_used = c + 1
-            z = self._last_obs_eef_z
-            grip = self._last_obs_gripper
+        def _on_chunk() -> tuple[bool, str | None]:
+            nonlocal peak_z, min_z, post_min_peak_z, min_grip, last_grip
+            nonlocal descent_done, grasp_detected
+            z, grip = self._last_obs_eef_z, self._last_obs_gripper
             peak_z = max(peak_z, z)
             if z < min_z:
-                min_z = z
-                post_min_peak_z = z  # reset after a new deeper min
+                min_z = post_min_peak_z = z
             else:
                 post_min_peak_z = max(post_min_peak_z, z)
-            if (start_z - min_z) >= descent_thresh:
-                descent_done = True
-            min_grip = min(min_grip, grip)
-            last_grip = grip
+            descent_done |= (start_z - min_z) >= descent_thresh
+            min_grip, last_grip = min(min_grip, grip), grip
             ascended = (post_min_peak_z - min_z) >= lift_thresh
             closed = gripper_open_thresh <= grip < gripper_closed_thresh
             if descent_done and ascended and closed:
-                success = True
-                break
-            if self.env.terminated or self.env.truncated:
-                success = self.env.terminated
-                break
+                grasp_detected = True
+                return True, "grasp_detected"
+            return False, None
 
+        res = self._run_policy_chunks(prompt, max_chunks=max_chunks, on_chunk=_on_chunk)
         return ToolResult(
             data={
                 "name": "pick",
-                "instruction": instr,
-                "success": success,
-                "chunks_used": chunks_used,
+                "instruction": prompt,
+                "success": grasp_detected or res.terminated,
+                "chunks_used": res.chunks_executed,
                 "max_chunks": max_chunks,
                 "peak_lift_m": post_min_peak_z - min_z,
                 "min_gripper_opening": min_grip,
                 "final_gripper_opening": last_grip,
-                "terminated": self.env.terminated,
-                "truncated": self.env.truncated,
+                **_run_fields(res),
                 "diagnostics": {
                     "start_eef_z": round(start_z, 4),
                     "peak_eef_z": round(peak_z, 4),
@@ -337,35 +385,25 @@ class LiberoPrimitives:
         )
 
     @tool(requires_action_model=True)
-    def pi0_doubled(self, prompt: str, *, max_chunks: int = 20) -> ToolResult:
+    def pi0_doubled(
+        self, prompt: str, *, max_chunks: _PI0_DOUBLED_MAX_CHUNKS = 20
+    ) -> ToolResult:
         """Pi0.5 closed-loop contact skill for non-pick interactions (e.g. stove/knob/button/short push). Returned success/task_success only mirrors official termination; for intermediate contact skills, success=false does not necessarily mean the contact interaction failed. Inspect image/state evidence. Do not use it as a general pick/place shortcut.
 
         Args:
             prompt: Contact-skill prompt, e.g. 'turn on the stove'.
-            max_chunks: Action-chunk budget (default 20)
         """
-        instr = prompt
-        task_success = False
-        chunks_used = 0
-
-        for c in range(max_chunks):
-            self._vlm_chunk(instr)
-            chunks_used = c + 1
-            if self.env.terminated or self.env.truncated:
-                task_success = self.env.terminated
-                break
-
+        res = self._run_policy_chunks(prompt, max_chunks=max_chunks)
         return ToolResult(
             data={
                 "name": "pi0_doubled",
-                "instruction": instr,
-                "success": task_success,
-                "task_success": task_success,
-                "contact_skill_executed": chunks_used > 0,
-                "chunks_used": chunks_used,
+                "instruction": prompt,
+                "success": res.terminated,
+                "task_success": res.terminated,
+                "contact_skill_executed": res.chunks_executed > 0,
+                "chunks_used": res.chunks_executed,
                 "max_chunks": max_chunks,
-                "terminated": self.env.terminated,
-                "truncated": self.env.truncated,
+                **_run_fields(res),
                 "diagnostics": {
                     "mode": "contact_skill_success_by_termination",
                     "success_meaning": "`success` mirrors official LIBERO task termination only; for intermediate contact skills, inspect image/state evidence.",

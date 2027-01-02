@@ -61,11 +61,12 @@ WAM_WORKFLOW = (
 
 LINGBOT_WORKFLOW = """
 `lingbot_act` uses the original instruction and current images in chunks of
-50 native actions. Use one chunk near contact, two for stable progress, and
-three only for a continuous phase already progressing. Use it for grasp,
-handover and contact-rich motion. Script free-space transport, staging,
-release and retreat after verifying the previous phase. When progress stalls,
-observe and change the staging variable that blocks the next phase.
+50 native actions (`max_chunks` defaults to 4). Use one chunk near contact, two
+for stable progress, and three only for a continuous phase already progressing.
+Use it for grasp, handover and contact-rich motion. Script free-space
+transport, staging, release and retreat after verifying the previous phase. When
+progress stalls, observe and change the staging variable that blocks the next
+phase.
 """
 
 

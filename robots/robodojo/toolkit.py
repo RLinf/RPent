@@ -159,7 +159,6 @@ class RoboDojoToolkit(Toolkit):
     def _register_robodojo_tools(self, vla_backend: str | None) -> None:
         from robots.robodojo import tools as robodojo_tools
 
-        policy_tool = POLICY_TOOLS.get(vla_backend)
         for definition in iter_tools(robodojo_tools):
             if definition.name not in OBSERVATION_TOOLS:
                 continue
@@ -172,17 +171,16 @@ class RoboDojoToolkit(Toolkit):
             if not self.eval_fair and definition.name in {"segment", "back_project"}:
                 bound = bound.with_handler(partial(self._call_robodojo_tool, bound))
             self.add_tool(bound)
-        for definition in iter_tools(self._primitives):
-            if (
-                definition.name in POLICY_TOOLS.values()
-                and definition.name != policy_tool
-            ):
-                continue
-            if definition.name == "finish":
-                definition = definition.with_handler(
-                    partial(self._call_robodojo_tool, definition)
-                )
-            self.add_tool(definition, replace=definition.name == "finish")
+        prims = list(iter_tools(self._primitives))
+        self.add_tools(
+            d for d in prims if d.name not in {"finish", *POLICY_TOOLS.values()}
+        )
+        fin = self._primitives.finish
+        self.add_tool(
+            fin.with_handler(partial(self._call_robodojo_tool, fin)), replace=True
+        )
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
         self.add_tool(self.render)
         if self.eval_fair:
             allowed = (

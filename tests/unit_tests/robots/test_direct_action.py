@@ -28,6 +28,7 @@ from rpent.components.env.action_spec import box_action_spec
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.tools import ToolResult
 from rpent.tools.direct_action import direct_action_tool
+from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.utils import templates
 
 
@@ -36,7 +37,7 @@ def robot(request):
     return request.param
 
 
-def make_primitive(robot, action_size=None):
+def make_primitive(robot, action_size=None, model=None):
     """Keep the real primitive and env client, replacing only RPC and rendering."""
     client_module = importlib.import_module(f"robots.{robot}.env_client")
     class_name = {"libero": "Libero", "robocasa": "RoboCasa", "robotwin": "RoboTwin"}[
@@ -85,20 +86,38 @@ def make_primitive(robot, action_size=None):
     if robot == "libero":
         from robots.libero.tools import LiberoPrimitives
 
-        primitive = LiberoPrimitives(env, None, None, lambda: None)
+        primitive = LiberoPrimitives(
+            env,
+            model,
+            None,
+            lambda: None,
+            policy_kind="vla" if model is not None else None,
+        )
     elif robot == "robocasa":
         from robots.robocasa.primitives import RoboCasaPrimitives
 
         primitive = RoboCasaPrimitives.__new__(RoboCasaPrimitives)
         primitive.env = env
         primitive._check_cancelled = lambda: None
+        primitive._rldx = SimpleNamespace(desync=False)
         primitive._vla_desync = False
+        primitive.action_model = (
+            ActionModelProvider(
+                "robocasa.rldx",
+                primitive.rldx_skill,
+                primitive.rldx_arm,
+                model=model,
+                env=env,
+            )
+            if model is not None
+            else None
+        )
         env.render_camera = lambda **kwargs: obs["main_images"]
     else:
         from robots.robotwin.primitives import RoboTwinPrimitives
 
         primitive = RoboTwinPrimitives(
-            env=env, model=None, seed=0, check_cancelled=lambda: None
+            env=env, model=model, seed=0, check_cancelled=lambda: None
         )
     primitive.start_recording()
     return primitive
@@ -114,7 +133,14 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
         robot
     ]
     toolkit_cls = getattr(module, class_name + "Toolkit")
-    primitive = make_primitive(robot)
+    client = (
+        None
+        if no_am
+        else SimpleNamespace(
+            predict=lambda obs: [], reset=lambda: None, is_stateless=False
+        )
+    )
+    primitive = make_primitive(robot, model=client)
     (tmp_path / "memory").mkdir()
     (tmp_path / "memory" / "MEMORY.md").write_text("Offline corpus")
     if robot == "robocasa":
@@ -125,13 +151,21 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
     monkeypatch.setattr(templates, "get_output_dir", lambda: tmp_path)
     monkeypatch.setattr(module, "get_output_dir", lambda: tmp_path)
     if robot == "robotwin":
-        monkeypatch.setattr(module, "RoboTwinPrimitives", lambda **kwargs: primitive)
+
+        def _fake_robotwin_primitives(**kwargs):
+            primitive.model = kwargs.get("model")
+            primitive.policy_kind = kwargs.get("policy_kind", "vla")
+            return primitive
+
+        monkeypatch.setattr(module, "RoboTwinPrimitives", _fake_robotwin_primitives)
     else:
-        monkeypatch.setattr(
-            toolkit_cls,
-            "init_primitives",
-            lambda self, **kwargs: setattr(self, "_primitives", primitive),
-        )
+
+        def _fake_init_primitives(self, **kwargs):
+            if robot == "libero":
+                primitive.model = kwargs.get("runtime_kwargs", {}).get("model")
+            self._primitives = primitive
+
+        monkeypatch.setattr(toolkit_cls, "init_primitives", _fake_init_primitives)
 
     def capture(self, *, command, result, elapsed_s):
         with self.state.record_step(
@@ -169,8 +203,8 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
     args = parser.parse_args(args)
     robot_spec = spec.get_robot_spec()
     config = configure_policy(robot_spec.parse_config(args), args)
-    client = None if no_am else object()
     runtime = {
+        "libero": {"env": primitive.env, "model": client},
         "robotwin": {"env": primitive.env, "model": client},
         "robocasa": {"vla_client": client},
     }.get(robot, {})
@@ -268,24 +302,81 @@ def test_robotwin_rejects_wrong_layout_and_terminal_episode():
 
 
 def test_robocasa_reseeds_vla_after_direct_action():
+    from robots.robocasa.rldx_skill import RLDXSkill
+
     primitive = make_primitive("robocasa")
-    primitive._rldx = SimpleNamespace(run=Mock(return_value={}))
+    primitive.env.last_obs.update(
+        {
+            "language": "open drawer",
+            "robot0_eef_pos": np.zeros(3),
+            "robot0_base_pos": np.zeros(3),
+            "robot0_base_quat": np.array([0.0, 0.0, 0.0, 1.0]),
+            "robot0_gripper_qpos": np.zeros(2),
+            "robot0_base_to_eef_pos": np.zeros(3),
+            "robot0_base_to_eef_quat": np.array([0.0, 0.0, 0.0, 1.0]),
+        }
+    )
+    primitive.env.grasp_contact = lambda: (False, None)
+    primitive.env.check_success = lambda: False
+    primitive.env.reassemble_env_action = lambda action: np.zeros(12)
+    primitive.env.render_camera = lambda *args, **kwargs: np.zeros(
+        (4, 4, 3), dtype=np.uint8
+    )
+
+    class _Vla:
+        is_stateless = False
+
+        def __init__(self) -> None:
+            self.reset_flags: list[list[bool]] = []
+
+        def reset(self) -> None:
+            pass
+
+        def get_modality_config(self) -> dict[str, object]:
+            return {"video_delta_indices": [0], "hist_maxlen": 2}
+
+        def predict(self, obs, options=None) -> dict[str, np.ndarray]:
+            self.reset_flags.append(list((options or {}).get("reset_memory", [])))
+            return {
+                "action.end_effector_position": np.zeros((1, 1, 3)),
+                "action.end_effector_rotation": np.zeros((1, 1, 3)),
+                "action.gripper_close": np.zeros((1, 1, 1)),
+                "action.base_motion": np.zeros((1, 1, 4)),
+                "action.control_mode": np.zeros((1, 1, 1)),
+            }
+
+    vla = _Vla()
+    primitive.action_model = ActionModelProvider(
+        "robocasa.rldx",
+        primitive.rldx_skill,
+        primitive.rldx_arm,
+        model=vla,
+        env=primitive.env,
+    )
+    primitive._rldx = RLDXSkill(
+        primitive.env, vla_client=vla, action_model=primitive.action_model
+    )
+    primitive._rldx.VLA_OBS_RES = 4
+    primitive._rldx._unmap = lambda _fields: np.zeros(12)
+    primitive._vla_desync = False
+
     primitive.execute_action([0.0] * 12)
-    primitive.env.last_obs["language"] = "open drawer"
+    assert primitive._vla_desync is True
     kwargs = {
         "base_clip": None,
         "max_chunks": 1,
         "use_prompt": False,
-        "prompt": None,
+        "prompt": "open drawer",
         "force_reset": False,
         "n_action_steps": 1,
         "settle_patience": 1,
         "settle_eps": 0.0,
     }
     primitive.run_rldx_skill(**kwargs)
-    assert primitive._rldx.run.call_args.kwargs["force_reset"] is True
+    assert vla.reset_flags == [[True]]
+    assert primitive._vla_desync is False
     primitive.run_rldx_skill(**kwargs)
-    assert primitive._rldx.run.call_args.kwargs["force_reset"] is False
+    assert vla.reset_flags == [[True], [False]]
 
 
 def test_cancelled_direct_action_does_not_step(robot):

@@ -33,6 +33,7 @@ from components.tools.flywheel.reader import iter_trajectories, read_array
 from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.primitives import RoboCasaPrimitives
 from robots.robocasa.prompt_bundle import system_prompt
+from robots.robocasa.rldx_skill import RLDXSkill
 from robots.robocasa.toolkit import _capture_robocasa_call
 from rpent.components.env.action_spec import box_action_spec
 from rpent.components.env.facade import BaseEnvFacade
@@ -43,12 +44,14 @@ from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.tools import Toolkit, ToolResult, iter_tools
 from rpent.tools.direct_action import direct_action_tool
+from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.utils.rpc import RpcError
 
 
 class _RecordingRldx:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.desync: bool = True
 
     def run(
         self,
@@ -57,12 +60,15 @@ class _RecordingRldx:
         n_action_steps: int,
         **kwargs: Any,
     ) -> dict[str, Any]:
+        effective_reset = bool(kwargs.get("force_reset")) or self.desync
+        self.desync = False
         self.calls.append(
             {
                 "prompt": prompt,
                 "max_chunks": max_chunks,
                 "n_action_steps": n_action_steps,
                 **kwargs,
+                "force_reset": effective_reset,
             }
         )
         return {"ok": True, "prompt": prompt, "status": "cap"}
@@ -103,16 +109,20 @@ def test_prompt_requires_live_task_language_and_fresh_geometry(tmp_path: Path) -
 
 def test_vla_tool_schema_hides_historical_prompt_override() -> None:
     vla_specs = {
-        spec.name: spec
-        for spec in iter_tools(RoboCasaPrimitives)
-        if spec.name.startswith("rldx_")
+        tool.name: tool
+        for tool in iter_tools(RoboCasaPrimitives)
+        if tool.requires_action_model
     }
 
     assert set(vla_specs) == {"rldx_skill", "rldx_arm"}
     for spec in vla_specs.values():
+        assert spec.requires_action_model is True
         schema = spec.input_schema
         assert schema["required"] == ["prompt"]
         assert "use_prompt" not in schema["properties"]
+        assert schema["properties"]["max_chunks"]["minimum"] == 1
+        assert schema["properties"]["max_chunks"]["maximum"] == 200
+        assert schema["properties"]["max_chunks"]["default"] == 70
         assert "complete live task_language" in spec.description
 
 
@@ -120,16 +130,26 @@ def test_vla_always_uses_live_task_language_and_preserves_continuity() -> None:
     task_language = "Pick the squash up and place it in the microwave."
     primitives, rldx = _fake_primitives(task_language)
 
-    first = primitives.rldx_skill(
-        prompt="Pick the squash up.",
-        use_prompt=True,
+    first = primitives.run_rldx_skill(
+        base_clip=None,
         max_chunks=3,
-    ).data
-    second = primitives.rldx_arm(
-        prompt="Place it in the microwave.",
         use_prompt=True,
+        prompt="Pick the squash up.",
+        force_reset=False,
+        n_action_steps=8,
+        settle_patience=999,
+        settle_eps=0.012,
+    )
+    second = primitives.run_rldx_skill(
+        base_clip=0.1,
         max_chunks=4,
-    ).data
+        use_prompt=True,
+        prompt="Place it in the microwave.",
+        force_reset=False,
+        n_action_steps=8,
+        settle_patience=999,
+        settle_eps=0.012,
+    )
 
     assert [call["prompt"] for call in rldx.calls] == [task_language, task_language]
     assert rldx.calls[0]["force_reset"] is True
@@ -149,7 +169,16 @@ def test_environment_max_chunks_locks_the_formal_protocol(monkeypatch) -> None:
     primitives, rldx = _fake_primitives(task_language)
     monkeypatch.setenv("RLDX_MAX_CHUNKS", "40")
 
-    result = primitives.rldx_skill(prompt=task_language, max_chunks=70).data
+    result = primitives.run_rldx_skill(
+        base_clip=None,
+        max_chunks=70,
+        use_prompt=None,
+        prompt=task_language,
+        force_reset=False,
+        n_action_steps=8,
+        settle_patience=999,
+        settle_eps=0.012,
+    )
 
     assert rldx.calls[0]["max_chunks"] == 40
     assert result["effective_max_chunks"] == 40
@@ -160,7 +189,16 @@ def test_ordinary_robocasa_keeps_default_max_chunks_at_70(monkeypatch) -> None:
     primitives, rldx = _fake_primitives(task_language)
     monkeypatch.delenv("RLDX_MAX_CHUNKS", raising=False)
 
-    result = primitives.rldx_skill(prompt=task_language).data
+    result = primitives.run_rldx_skill(
+        base_clip=None,
+        max_chunks=70,
+        use_prompt=None,
+        prompt=task_language,
+        force_reset=False,
+        n_action_steps=8,
+        settle_patience=999,
+        settle_eps=0.012,
+    )
 
     assert rldx.calls[0]["max_chunks"] == 70
     assert result["effective_max_chunks"] == 70
@@ -173,12 +211,16 @@ def test_environment_locks_all_formal_rldx_runtime_values(monkeypatch) -> None:
     monkeypatch.setenv("RLDX_ACTION_STEPS_PER_CHUNK", "8")
     monkeypatch.setenv("RLDX_SETTLE_PATIENCE", "999")
 
-    result = primitives.rldx_skill(
-        prompt=task_language,
+    result = primitives.run_rldx_skill(
+        base_clip=None,
         max_chunks=2,
+        use_prompt=None,
+        prompt=task_language,
+        force_reset=False,
         n_action_steps=1,
         settle_patience=2,
-    ).data
+        settle_eps=0.012,
+    )
 
     assert rldx.calls[0]["max_chunks"] == 40
     assert rldx.calls[0]["n_action_steps"] == 8
@@ -202,10 +244,19 @@ def test_invalid_vla_budgets_return_errors_without_executing_rldx(
     ):
         primitives, rldx = _fake_primitives("Open the left drawer.")
 
-        result = primitives.rldx_skill(
+        result = primitives.run_rldx_skill(
+            base_clip=None,
+            use_prompt=None,
             prompt="Open the left drawer.",
-            **arguments,
-        ).data
+            force_reset=False,
+            settle_eps=0.012,
+            **{
+                "max_chunks": 70,
+                "n_action_steps": 8,
+                "settle_patience": 999,
+                **arguments,
+            },
+        )
 
         assert result == {
             "error": f"{parameter} must be positive; VLA was not executed"
@@ -217,7 +268,16 @@ def test_matching_vla_prompt_is_reported_without_override() -> None:
     task_language = "Open the left drawer."
     primitives, rldx = _fake_primitives(task_language)
 
-    result = primitives.rldx_skill(prompt=task_language, use_prompt=False).data
+    result = primitives.run_rldx_skill(
+        base_clip=None,
+        max_chunks=70,
+        use_prompt=False,
+        prompt=task_language,
+        force_reset=False,
+        n_action_steps=8,
+        settle_patience=999,
+        settle_eps=0.012,
+    )
 
     assert rldx.calls[0]["prompt"] == task_language
     assert result["effective_prompt"] == task_language
@@ -228,7 +288,16 @@ def test_matching_vla_prompt_is_reported_without_override() -> None:
 def test_vla_does_not_run_without_environment_task_language() -> None:
     primitives, rldx = _fake_primitives("")
 
-    result = primitives.rldx_skill(prompt="atomic fallback", use_prompt=True).data
+    result = primitives.run_rldx_skill(
+        base_clip=None,
+        max_chunks=70,
+        use_prompt=True,
+        prompt="atomic fallback",
+        force_reset=False,
+        n_action_steps=8,
+        settle_patience=999,
+        settle_eps=0.012,
+    )
 
     assert "task language is unavailable" in result["error"]
     assert rldx.calls == []
@@ -332,13 +401,18 @@ class _Backend:
 
 
 class _VLA:
+    is_stateless: bool = False
+
     def __init__(self):
         self.inputs = []
+
+    def reset(self) -> None:
+        pass
 
     def get_modality_config(self):
         return {"video_delta_indices": [-2, 0], "hist_maxlen": 3}
 
-    def predict(self, obs, options):
+    def predict(self, obs, options=None):
         self.inputs.append((deepcopy(obs), deepcopy(options)))
         return {
             "action.end_effector_position": np.full((1, 4, 3), 0.25),
@@ -413,6 +487,7 @@ def test_robocasa_tools_capture_executed_actions_and_rldx_history(
         state=state,
         dashboard_events=NullDashboardEventSink(),
         memory=MemoryManager(tmp_path / "memory"),
+        action_model_available=True,
     )
     monkeypatch.setattr(
         toolkit, "get_env_state", lambda **kw: ToolResult(data=kw["result"])
@@ -441,7 +516,10 @@ def test_robocasa_tools_capture_executed_actions_and_rldx_history(
         )
         primitives = _primitives(env, tmp_path)
         assert primitives._rldx.env is env
-        toolkit.add_tools(iter_tools(primitives))
+        for definition in iter_tools(primitives):
+            if not definition.requires_action_model:
+                toolkit.add_tool(definition)
+        toolkit.mount(primitives.action_model)
         toolkit.add_tool(
             direct_action_tool(env.action_specs, primitives.execute_action)
         )
@@ -581,3 +659,272 @@ def test_robocasa_failed_step_keeps_prior_steps_and_ends_prediction_scope(
         (2, 3),
     ]
     assert [item["action_id"] for item in selected["rejected"]] == [recovered.action_id]
+
+
+def _make_driver_env(*, success_on_call: int | None = None, static: bool = False):
+    counts = {"steps": 0, "checks": 0}
+    raw_obs = {
+        "language": "Open the left drawer.",
+        "robot0_gripper_qpos": np.array([0.02, -0.02], dtype=np.float32),
+        "robot0_base_pos": np.zeros(3, dtype=np.float32),
+        "robot0_base_quat": np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32),
+        "robot0_base_to_eef_pos": np.zeros(3, dtype=np.float32),
+        "robot0_base_to_eef_quat": np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32),
+    }
+
+    def step(action):
+        del action
+        counts["steps"] += 1
+        if not static:
+            raw_obs["robot0_base_to_eef_pos"] = np.full(
+                3, float(counts["steps"]), dtype=np.float32
+            )
+
+    def check_success():
+        counts["checks"] += 1
+        return success_on_call is not None and counts["checks"] >= success_on_call
+
+    return SimpleNamespace(
+        current_raw_obs=raw_obs,
+        eef_pos=np.zeros(3, dtype=np.float64),
+        gripper_qpos=np.array([0.02, -0.02], dtype=np.float64),
+        step=step,
+        check_success=check_success,
+        get_task_language=lambda: "Open the left drawer.",
+        render_camera=lambda name, height, width: np.zeros(
+            (height, width, 3), dtype=np.uint8
+        ),
+        grasp_contact=lambda: (False, None),
+        reassemble_env_action=lambda action: action,
+    )
+
+
+def _wire_fake_unmap(skill: RLDXSkill) -> None:
+    skill.VLA_OBS_RES = 4
+    skill._unmap = lambda fields: np.concatenate(
+        [
+            np.where(value >= 0.5, 1.0, -1.0)
+            if key in ("action.gripper_close", "action.control_mode")
+            else value
+            for key, value in fields.items()
+        ]
+    )
+
+
+def _make_wired_primitives(env: Any, vla: Any) -> RoboCasaPrimitives:
+    primitives = RoboCasaPrimitives.__new__(RoboCasaPrimitives)
+    primitives.env = env
+    primitives.action_model = ActionModelProvider(
+        "robocasa.rldx",
+        primitives.rldx_skill,
+        primitives.rldx_arm,
+        model=vla,
+        env=env,
+    )
+    primitives._rldx = RLDXSkill(
+        env, vla_client=vla, action_model=primitives.action_model
+    )
+    _wire_fake_unmap(primitives._rldx)
+    primitives._vla_desync = True
+    primitives._recording = False
+    primitives.record_frame = lambda: None
+    return primitives
+
+
+def test_rldx_status_outcomes(monkeypatch) -> None:
+    for name in (
+        "RLDX_MAX_CHUNKS",
+        "RLDX_ACTION_STEPS_PER_CHUNK",
+        "RLDX_SETTLE_PATIENCE",
+        "RLDX_VIDEO_DIR",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    # 1. Settled outcome via rldx_skill (base_clip=None)
+    env_settled = _make_driver_env(static=True)
+    vla_settled = _VLA()
+    primitives_settled = _make_wired_primitives(env_settled, vla_settled)
+    assert primitives_settled.rldx_skill.requires_action_model is True
+    assert primitives_settled.rldx_skill.preserve_result is False
+    assert primitives_settled.rldx_arm.requires_action_model is True
+    assert primitives_settled.rldx_arm.preserve_result is False
+
+    out_settled = primitives_settled.rldx_skill(
+        prompt="short", max_chunks=5, n_action_steps=2, settle_patience=2
+    ).data
+    assert out_settled["ok"] is True
+    assert out_settled["status"] == "settled"
+    assert out_settled["chunks"] == 2
+    assert out_settled["steps_applied"] == 4
+    assert out_settled["base_clip"] is None
+    assert out_settled["effective_prompt"] == "Open the left drawer."
+    assert out_settled["prompt_overridden"] is True
+    assert out_settled["requested_prompt"] == "short"
+    for key in (
+        "grasped",
+        "grasp_detected",
+        "grasp_contact",
+        "held_apart",
+        "grasp_obj",
+        "gripper_qpos",
+        "peak_lift",
+        "base_drift",
+    ):
+        assert key in out_settled
+    assert [opts["reset_memory"] for _, opts in vla_settled.inputs] == [[True], [False]]
+
+    # 2. Success outcome via rldx_arm (base_clip=0.1 default)
+    env_success = _make_driver_env(success_on_call=2)
+    vla_success = _VLA()
+    primitives_success = _make_wired_primitives(env_success, vla_success)
+    out_success = primitives_success.rldx_arm(
+        prompt="Open the left drawer.",
+        max_chunks=5,
+        n_action_steps=2,
+        settle_patience=99,
+    ).data
+    assert out_success["status"] == "success"
+    assert out_success["chunks"] == 2
+    assert out_success["steps_applied"] == 4
+    assert out_success["base_clip"] == 0.1
+    assert out_success["prompt_overridden"] is False
+
+
+def test_rldx_clears_frames_on_error(monkeypatch) -> None:
+    monkeypatch.delenv("RLDX_VIDEO_DIR", raising=False)
+    env = _make_driver_env()
+
+    def boom(action):
+        del action
+        raise RuntimeError("step exploded")
+
+    env.step = boom
+    vla = _VLA()
+    primitives = _make_wired_primitives(env, vla)
+    with pytest.raises(RuntimeError, match="step exploded"):
+        primitives.rldx_skill(
+            prompt="Open the left drawer.", max_chunks=2, n_action_steps=2
+        )
+    assert primitives._rldx._frames is None
+
+
+def test_rldx_applies_env_overrides(monkeypatch) -> None:
+    monkeypatch.setenv("RLDX_MAX_CHUNKS", "1")
+    monkeypatch.setenv("RLDX_ACTION_STEPS_PER_CHUNK", "3")
+    monkeypatch.setenv("RLDX_SETTLE_PATIENCE", "99")
+    monkeypatch.delenv("RLDX_VIDEO_DIR", raising=False)
+
+    env = _make_driver_env(static=True)
+    vla = _VLA()
+    primitives = _make_wired_primitives(env, vla)
+    out = primitives.rldx_skill(
+        prompt="Open the left drawer.",
+        max_chunks=5,
+        n_action_steps=1,
+        settle_patience=1,
+    ).data
+    assert out["status"] == "cap"
+    assert out["chunks"] == 1
+    assert out["steps_applied"] == 3
+    assert out["effective_max_chunks"] == 1
+    assert out["effective_n_action_steps"] == 3
+    assert out["effective_settle_patience"] == 99
+
+
+def test_rldx_preserves_desync_and_last_prompt_on_pre_reset_failure(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from rpent.tools import ToolPreExecutionError
+    from rpent.tools.toolkit import ToolCancelled
+
+    monkeypatch.delenv("RLDX_MAX_CHUNKS", raising=False)
+    monkeypatch.delenv("RLDX_ACTION_STEPS_PER_CHUNK", raising=False)
+    monkeypatch.delenv("RLDX_SETTLE_PATIENCE", raising=False)
+    monkeypatch.delenv("RLDX_VIDEO_DIR", raising=False)
+
+    env = _make_driver_env(static=True)
+    vla = _VLA()
+    primitives = _make_wired_primitives(env, vla)
+    primitives._rldx._last_prompt = "previous task"
+
+    # 1. Invalid max_chunks > 200 rejected by tool schema before execution.
+    tk = Toolkit(
+        state=EnvState(tmp_path),
+        dashboard_events=NullDashboardEventSink(),
+        memory=MemoryManager(tmp_path / "mem"),
+        action_model_available=True,
+    )
+    tk.mount(primitives.action_model)
+    rejected = tk.execute_tool(
+        "rldx_skill", {"prompt": "Open the left drawer.", "max_chunks": 201}
+    )
+    assert rejected.is_error
+    assert primitives._vla_desync is True
+    assert primitives._rldx._last_prompt == "previous task"
+
+    # 2. Pre-step ToolPreExecutionError / ToolCancelled inside predict preserves both.
+    orig_predict = vla.predict
+    for exc in (
+        ToolCancelled("cancelled"),
+        ToolPreExecutionError("predict failed", code="action_model_predict_failed"),
+    ):
+        vla.predict = lambda obs, options=None, _exc=exc: (_ for _ in ()).throw(_exc)
+        with pytest.raises(type(exc)):
+            primitives.rldx_skill(
+                prompt="Open the left drawer.", max_chunks=2, n_action_steps=2
+            )
+        assert primitives._vla_desync is True
+        assert primitives._rldx._last_prompt == "previous task"
+
+    # 3. Stateless predict error wraps as ToolPreExecutionError; stateful propagates.
+    vla.is_stateless = True
+    vla.predict = lambda obs, options=None: (_ for _ in ()).throw(RuntimeError("boom"))
+    with pytest.raises(ToolPreExecutionError, match="boom"):
+        primitives.rldx_skill(prompt="Open the left drawer.", max_chunks=1)
+    assert primitives._vla_desync is True
+    vla.is_stateless = False
+    with pytest.raises(RuntimeError, match="boom"):
+        primitives.rldx_skill(prompt="Open the left drawer.", max_chunks=1)
+
+    # 4. Subsequent healthy call triggers reset and clears _vla_desync.
+    vla.predict = orig_predict
+    out = primitives.rldx_skill(
+        prompt="Open the left drawer.", max_chunks=1, n_action_steps=2
+    ).data
+    assert out["ok"] is True
+    assert primitives._vla_desync is False
+    assert primitives._rldx._last_prompt == "Open the left drawer."
+    assert vla.inputs[0][1]["reset_memory"] == [True]
+
+
+def test_rldx_empty_actions_reports_not_ok(monkeypatch) -> None:
+    monkeypatch.delenv("RLDX_VIDEO_DIR", raising=False)
+    env = _make_driver_env(static=True)
+    vla = _VLA()
+    primitives = _make_wired_primitives(env, vla)
+    primitives._rldx._unmap = lambda _fields: np.zeros(12)
+    orig_predict = vla.predict
+
+    def empty_predict(obs, options=None):
+        pred = orig_predict(obs, options)
+        return {k: v[:, :0] for k, v in pred.items()}
+
+    vla.predict = empty_predict
+    out = primitives._rldx.run("Open the left drawer.", max_chunks=2, n_action_steps=2)
+    assert out["ok"] is False
+    assert out["status"] == "empty_actions"
+    assert out["chunks"] == 0
+    assert out["steps_applied"] == 0
+
+
+def test_rldx_reset_falls_back_to_vla_client_without_action_model() -> None:
+    reset_calls = 0
+
+    class _ResetVLA:
+        def reset(self) -> None:
+            nonlocal reset_calls
+            reset_calls += 1
+
+    skill = RLDXSkill(_make_driver_env(), vla_client=_ResetVLA(), action_model=None)
+    skill.reset()
+    assert reset_calls == 1

@@ -136,8 +136,8 @@ class RoboTwinToolkit(Toolkit):
             reset_result = self._primitives.reset()
         else:
             # The environment service has already initialized this episode.
-            if self._policy_kind == "wam":
-                self._primitives.model.reset()
+            if self._policy_kind == "wam" and self._primitives.action_model is not None:
+                self._primitives.action_model.reset()
             reset_result = {
                 **self._primitives.env.last_reset_info,
                 "success": True,
@@ -173,18 +173,14 @@ class RoboTwinToolkit(Toolkit):
             else:
                 handler = partial(definition, self._state)
             self.add_tool(definition.with_handler(handler))
-        for definition in iter_tools(self._primitives):
-            excluded = "lingbot_act" if self._policy_kind == "wam" else "wam_act"
-            if definition.name == excluded:
-                continue
-            handler = (
-                definition
-                if definition.name == "finish"
-                else partial(self._step, definition.name)
-            )
-            self.add_tool(
-                definition.with_handler(handler), replace=definition.name == "finish"
-            )
+        self.add_tools(
+            d.with_handler(partial(self._step, d.name))
+            for d in iter_tools(self._primitives)
+            if d.name not in {"finish", "wam_act", "lingbot_act"}
+        )
+        self.add_tool(self._primitives.finish, replace=True)
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
         self.add_tool(self.render)
         if self._mode == "exploration":
             self.add_tool(

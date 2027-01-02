@@ -42,6 +42,7 @@ from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.tools import Tool, Toolkit, ToolResult
 from rpent.tools.direct_action import direct_action_tool
+from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils import templates
 from rpent.utils.rpc import RpcError
@@ -81,9 +82,19 @@ class FakeRoboTwinPrimitives:
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
         self.model = kwargs["model"]
+        self.policy_kind = kwargs.get("policy_kind", "vla")
         self.status_calls = 0
         self.recording_started = False
         self.env = SimpleNamespace(last_reset_info={"actual_seed": 7})
+        self.action_model = (
+            ActionModelProvider(
+                f"robotwin.{self.policy_kind}",
+                self.wam_act if self.policy_kind == "wam" else self.lingbot_act,
+                model=self.model,
+            )
+            if self.model is not None
+            else None
+        )
         type(self).instances.append(self)
 
     def start_recording(self) -> None:
@@ -115,11 +126,17 @@ class FakeRoboTwinPrimitives:
     def _operation(name: str, **kwargs: Any) -> dict[str, Any]:
         return ToolResult(data={"operation": name, "arguments": kwargs})
 
-    def lingbot_act(self, **kwargs: Any) -> dict[str, Any]:
-        return self._operation("lingbot_act", **kwargs)
+    def lingbot_act(
+        self, *, max_chunks: int = 4, use_length: int = 50, prompt: str | None = None
+    ) -> dict[str, Any]:
+        return self._operation(
+            "lingbot_act", max_chunks=max_chunks, use_length=use_length, prompt=prompt
+        )
 
-    def wam_act(self, **kwargs: Any) -> ToolResult:
-        return self._operation("wam_act", **kwargs)
+    def wam_act(
+        self, prompt: str | None = None, *, max_chunks: int = 1
+    ) -> dict[str, Any]:
+        return self._operation("wam_act", prompt=prompt, max_chunks=max_chunks)
 
     def move_to(self, **kwargs: Any) -> dict[str, Any]:
         return self._operation("move_to", **kwargs)
@@ -209,7 +226,7 @@ def test_toolkit_constructs_and_captures_an_initial_observation(
         ),
     )
 
-    model = Mock()
+    model = Mock(is_stateless=False, predict=Mock(), reset=Mock())
     runtime_kwargs = {
         "env": object(),
         "model": model,
@@ -560,8 +577,9 @@ def test_policy_capture_exports_only_executed_actions_with_their_inputs(
         primitives = RoboTwinPrimitives(
             env=env,
             model=SimpleNamespace(
-                infer=predict,
                 predict=predict,
+                reset=lambda: None,
+                is_stateless=False,
                 action_type=action_type,
                 history_length=history_length,
             ),
@@ -577,7 +595,7 @@ def test_policy_capture_exports_only_executed_actions_with_their_inputs(
         )
         toolkit.get_env_state = lambda **kw: ToolResult(data={})
         name = "lingbot_act" if policy == "vla" else "wam_act"
-        toolkit.add_tool(getattr(primitives, name))
+        toolkit.mount(primitives.action_model)
         toolkit.add_tool(
             direct_action_tool(env.action_specs, primitives.execute_action)
         )
@@ -682,14 +700,16 @@ def test_wam_executes_selected_control_and_refreshes_observation(action_type, di
     model = Mock(
         action_type=action_type,
         history_length=0,
+        is_stateless=True,
         predict=Mock(return_value=np.zeros((3, dim))),
+        reset=Mock(),
     )
     primitive = RoboTwinPrimitives(
         env=env, model=model, seed=0, check_cancelled=lambda: None, policy_kind="wam"
     )
     primitive.reset()
     model.reset.assert_called_once()
-    assert primitive.wam_act("subtask").data["executed_steps"] == 3
+    assert primitive.wam_act(prompt="subtask").data["executed_steps"] == 3
     assert primitive.wam_act().data["executed_steps"] == 3
     calls = model.predict.call_args_list
     assert all("qpos_history" not in call.args[0] for call in calls)
@@ -903,3 +923,156 @@ def test_world_projection_preserves_unmasked_depth_and_gl_axes():
     world = toolkit._world_from_depth(np.array([[0, -1, 2]]), meta)
     assert world.dtype == np.float32
     np.testing.assert_array_equal(world, [[[0, 0, 0], [-1, 0, 1], [4, 0, -2]]])
+
+
+def test_lingbot_act_provider_schema_slicing_and_prompt_isolation(tmp_path):
+    status = {"eval_success": False, "step_lim": 200, "take_action_cnt": 0}
+    env = Mock(
+        terminated=False,
+        truncated=False,
+        last_info={"episode_status": status, "robot_state": {}},
+    )
+    env.get_task_language.return_value = "native task"
+    env.render_camera.return_value = np.zeros((4, 4, 3), np.uint8)
+    executed_shapes: list[tuple[int, ...]] = []
+
+    def chunk_step(actions, **kwargs):
+        assert kwargs["action_type"] == "ee"
+        executed_shapes.append(np.asarray(actions).shape)
+        count = len(actions)
+        status["take_action_cnt"] += count
+        return {}, 0, False, False, {**env.last_info, "executed_actions": count}
+
+    env.chunk_step.side_effect = chunk_step
+    seen_prompts: list[str] = []
+
+    def predict(obs):
+        seen_prompts.append(obs["task_language"])
+        return np.zeros((64, 16), dtype=np.float64)
+
+    primitives = RoboTwinPrimitives(
+        env=env,
+        model=SimpleNamespace(predict=predict, reset=lambda: None, is_stateless=True),
+        seed=0,
+        check_cancelled=lambda: None,
+        policy_kind="vla",
+    )
+    tk = Toolkit(
+        state=EnvState(tmp_path),
+        dashboard_events=NullDashboardEventSink(),
+        memory=MemoryManager(tmp_path / "memory"),
+    )
+    tk.get_env_state = lambda **kw: ToolResult(data={"result": kw["result"]})
+    tk.mount(primitives.action_model)
+
+    decl = tk.get_tool("lingbot_act")
+    assert decl is not None
+    props = decl.input_schema["properties"]
+    assert "chunks" not in props
+    assert props["max_chunks"]["default"] == 4
+    assert props["max_chunks"]["maximum"] == 20
+    assert props["use_length"]["default"] == 50
+    assert props["use_length"].get("const", 50) == 50
+    if "enum" in props["use_length"]:
+        assert props["use_length"]["enum"] == [50]
+
+    assert tk.execute_tool("lingbot_act", {"chunks": 1}).is_error
+    assert tk.execute_tool("lingbot_act", {"max_chunks": 21}).is_error
+    assert tk.execute_tool("lingbot_act", {"use_length": 49}).is_error
+
+    result = tk.execute_tool("lingbot_act", {"max_chunks": 2, "prompt": "ignored hint"})
+    assert not result.is_error, result.data
+    assert executed_shapes == [(50, 16), (50, 16)]
+    assert seen_prompts == ["native task", "native task"]
+    assert "tool_result" not in result.data
+    payload = result.data["result"]
+    assert payload["requested_steps"] == 100
+    assert payload["executed_steps"] == 100
+    assert payload["completed"] is True
+    assert payload["prompt"] == "native task"
+    assert payload["agent_prompt_ignored"] is True
+    assert payload["ignored_agent_prompt"] == "ignored hint"
+
+
+def test_wam_act_provider_schema_limits(tmp_path):
+    primitives = RoboTwinPrimitives(
+        env=Mock(
+            terminated=False,
+            truncated=False,
+            last_info={
+                "episode_status": {
+                    "eval_success": False,
+                    "step_lim": 20,
+                    "take_action_cnt": 0,
+                },
+                "robot_state": {},
+            },
+        ),
+        model=SimpleNamespace(
+            predict=lambda obs: np.zeros((2, 14)),
+            reset=lambda: None,
+            action_type="qpos",
+            history_length=0,
+            is_stateless=True,
+        ),
+        seed=0,
+        check_cancelled=lambda: None,
+        policy_kind="wam",
+    )
+    tk = Toolkit(
+        state=EnvState(tmp_path),
+        dashboard_events=NullDashboardEventSink(),
+        memory=MemoryManager(tmp_path / "memory"),
+    )
+    tk.mount(primitives.action_model)
+
+    decl = tk.get_tool("wam_act")
+    assert decl is not None
+    max_chunks = decl.input_schema["properties"]["max_chunks"]
+    assert max_chunks["default"] == 1
+    assert max_chunks["maximum"] == 4
+    assert tk.execute_tool("wam_act", {"max_chunks": 5}).is_error
+    assert tk.execute_tool("wam_act", {"prompt": "   "}).is_error
+
+
+def test_lingbot_act_inference_failure_records_empty_prediction(
+    facade, make_server_and_client, tmp_path
+):
+    state = EnvState(tmp_path)
+    state.start_task(
+        instruction="native instruction",
+        config=Payload("test", {"arguments": {"robot_name": "robotwin"}}),
+    )
+
+    def fail_predict(obs):
+        raise RuntimeError("inference boom")
+
+    with make_server_and_client(facade, "socket") as rpc:
+        client = RoboTwinEnvClient(rpc, expected_meta=facade.get_env_meta())
+        env = CapturingEnvClient(
+            client, state, capture_call=partial(_capture_robotwin_call, client)
+        )
+        primitives = RoboTwinPrimitives(
+            env=env,
+            model=SimpleNamespace(
+                predict=fail_predict, reset=lambda: None, is_stateless=True
+            ),
+            seed=7,
+            check_cancelled=lambda: None,
+            policy_kind="vla",
+        )
+        tk = Toolkit(
+            state=state,
+            dashboard_events=NullDashboardEventSink(),
+            memory=MemoryManager(tmp_path / "memory"),
+        )
+        tk.get_env_state = lambda **kw: ToolResult(data={"result": kw["result"]})
+        tk.mount(primitives.action_model)
+        tool_id = state.register_tool_call(
+            planner_id=None, name="lingbot_act", arguments=Payload("json", {})
+        )
+        with ToolCallCapture(state, tool_id).bind():
+            result = tk.execute_tool("lingbot_act", {})
+    assert result.is_error
+    assert len(state.prediction_records()) == 1
+    assert state.prediction_records()[0].action_ids == []

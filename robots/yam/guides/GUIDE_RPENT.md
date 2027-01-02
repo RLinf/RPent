@@ -13,7 +13,7 @@ left-base frame.
 
 Without a VLA endpoint, both evaluation and Explore use primitives only;
 `pi05_act` is absent from the available tools. Once a trained endpoint is supplied,
-`pi05_act(chunks=1, use_length=5, prompt=None)` runs that policy. The server
+`pi05_act(max_chunks=1, use_length=5, prompt=None)` runs that policy. The server
 returns 30 absolute joint targets; each prediction executes exactly five. Omitting
 `prompt` uses the full task language. Arbitrary subtask prompts are unvalidated.
 `move_to` delegates reachability,

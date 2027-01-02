@@ -141,7 +141,7 @@ def test_policy_backends_share_partial_progress_and_error_feedback(
     monkeypatch.setattr(kit._primitives, "_check_cancelled", cancelled)
     name = f"{backend}_act"
     arguments = {
-        "chunks": 2,
+        "max_chunks": 2,
         **({"instruction": "stack blocks"} if backend == "vpp2" else {}),
     }
     result = kit.execute_tool(name, arguments)
@@ -184,7 +184,7 @@ def test_status_failure_before_chunk_preserves_confirmed_progress(
     policy_toolkit, monkeypatch, backend, horizon, completed_chunks
 ):
     env, policy, kit = policy_toolkit(limit=100, backend=backend)
-    method = "infer" if backend == "vpp2" else "get_action"
+    method = "predict" if backend == "vpp2" else "get_action"
     infer = getattr(policy, method)
     get_status = env.get_status
 
@@ -202,7 +202,7 @@ def test_status_failure_before_chunk_preserves_confirmed_progress(
     result = kit.execute_tool(
         f"{backend}_act",
         {
-            "chunks": 3,
+            "max_chunks": 3,
             **({"instruction": "stack blocks"} if backend == "vpp2" else {}),
         },
     )
@@ -350,9 +350,9 @@ def test_policy_result_is_saved_once_and_read_without_mutation(
 def test_invalid_policy_budget_does_not_execute(policy_toolkit, backend):
     env, policy, kit = policy_toolkit(backend)
     before = list(policy.events)
-    for chunks in (0, -1, 1.5):
+    for max_chunks in (0, -1, 1.5):
         arguments = {
-            "chunks": chunks,
+            "max_chunks": max_chunks,
             **({"instruction": "stack blocks"} if backend == "vpp2" else {}),
         }
         assert kit.execute_tool(f"{backend}_act", arguments).is_error
@@ -466,14 +466,14 @@ def test_exploration_policy_reset_recipe_and_finish(
     assert not refused.data.get("_finish")
     assert not kit.execute_tool("reset", {}).is_error
     assert env.frame == 0
-    assert not kit.execute_tool(tool, {"chunks": 1, **arguments}).is_error
+    assert not kit.execute_tool(tool, {"max_chunks": 1, **arguments}).is_error
     result = kit.execute_tool("finish", {"status": "success", "summary": "done"})
     assert result.data["_finish"]
     recipe = [
         json.loads(line)
         for line in Path(kit.write_recipe("policy")).read_text().splitlines()
     ]
-    assert recipe == [{"action": tool, "chunks": 1, **arguments}]
+    assert recipe == [{"action": tool, "max_chunks": 1, **arguments}]
     if backend == "awomo05":
         assert policy.events[-1] == ("end",)
     assert not env.closed

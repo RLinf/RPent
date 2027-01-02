@@ -45,6 +45,7 @@ from robots.franka.tools import (
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import EnvState
+from rpent.tools.base import ToolPreExecutionError
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils import logging as logging_module
 from rpent.utils.config import get_repo_root
@@ -100,10 +101,14 @@ class FakeEnv:
 
 
 class FakeModel:
-    def predict(self, observation, options=None):
+    is_stateless = False
+
+    def predict(self, observation):
         assert observation["task_descriptions"] == "pick up the cube"
-        assert options == {"mode": "eval"}
         return np.zeros((2, 7), dtype=np.float32)
+
+    def reset(self) -> None:
+        pass
 
 
 def _primitives(env: FakeEnv, *, model=None, check_cancelled=lambda: None):
@@ -174,13 +179,116 @@ def test_vla_grasp_runs_bounded_chunks():
     env = FakeEnv()
     primitives = _primitives(env, model=FakeModel())
 
-    result_native = primitives.vla_grasp("pick up the cube", max_chunks=3)
+    result_native = primitives.vla_grasp(prompt="pick up the cube", max_chunks=3)
     result = result_native.data
 
+    assert result["ok"] is True
     assert result["chunks_executed"] == 3
+    assert result["last_chunk"] is not None
+    assert "robot_state" in result
     assert len(env.chunks) == 3
     # Obs is fetched once, then threaded from each chunk_step result.
     assert env.observation_calls == 1
+
+
+def test_vla_grasp_stops_on_episode_end_and_refreshes_between_calls(monkeypatch):
+    env = FakeEnv()
+    primitives = _primitives(env, model=FakeModel())
+
+    calls = 0
+
+    def _chunk_step(actions):
+        nonlocal calls
+        calls += 1
+        env.chunks.append(np.asarray(actions))
+        return {
+            "terminated": calls == 2,
+            "truncated": False,
+            "observation": None if calls == 1 else env._obs(),
+        }
+
+    monkeypatch.setattr(env, "chunk_step", _chunk_step)
+    first = primitives.vla_grasp(prompt="pick up the cube", max_chunks=5).data
+    assert first["chunks_executed"] == 2
+    assert first["last_chunk"]["terminated"] is True
+    assert env.observation_calls == 2
+
+    second = primitives.vla_grasp(prompt="pick up the cube", max_chunks=1).data
+    assert second["chunks_executed"] == 1
+    assert env.observation_calls == 3
+
+
+def test_vla_grasp_validates_args_and_wraps_stateless_predict_error():
+    env = FakeEnv()
+    primitives = _primitives(env, model=FakeModel())
+
+    with pytest.raises(ValueError, match="prompt must be non-empty"):
+        primitives.vla_grasp(prompt="   ", max_chunks=2)
+    for bad in (0, 21, True, 2.5):
+        with pytest.raises(ValueError, match="max_chunks"):
+            primitives.vla_grasp(prompt="pick up the cube", max_chunks=bad)
+    assert env.observation_calls == 0
+
+    class StatelessBoomModel:
+        is_stateless = True
+
+        def predict(self, obs):
+            raise RuntimeError("predict boom")
+
+        def reset(self) -> None:
+            pass
+
+    stateless = _primitives(env, model=StatelessBoomModel())
+    with pytest.raises(ToolPreExecutionError, match="predict boom") as exc_info:
+        stateless.vla_grasp(prompt="pick up the cube", max_chunks=1)
+    assert exc_info.value.code == "action_model_predict_failed"
+
+
+def test_franka_toolkit_mounts_vla_grasp_only_with_model(
+    franka_recording, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    env = FakeEnv()
+
+    with closing(
+        FrankaToolkit(
+            runtime_kwargs={"env": env, "model": None, "task_description": "grasp"},
+            dashboard_events=NullDashboardEventSink(),
+            memory=None,
+            state_output_dir=tmp_path / "no_model",
+        )
+    ) as toolkit_without_model:
+        assert "vla_grasp" not in {t.name for t in toolkit_without_model.list_tools()}
+
+    with closing(
+        FrankaToolkit(
+            runtime_kwargs={
+                "env": env,
+                "model": FakeModel(),
+                "task_description": "grasp",
+            },
+            dashboard_events=NullDashboardEventSink(),
+            memory=None,
+            state_output_dir=tmp_path / "with_model",
+        )
+    ) as toolkit_with_model:
+        assert "vla_grasp" in {t.name for t in toolkit_with_model.list_tools()}
+        env.observation_calls = 0
+        bad = toolkit_with_model.execute_tool(
+            "vla_grasp", {"prompt": "   ", "max_chunks": 2}
+        )
+        assert bad.is_error
+        assert env.observation_calls == 0
+
+        res = toolkit_with_model.execute_tool(
+            "vla_grasp", {"prompt": "pick up the cube", "max_chunks": 2}
+        )
+        assert not res.is_error
+        assert "tool_result" not in res.data
+        assert res.data["result"]["chunks_executed"] == 2
+        assert res.data["result"]["ok"] is True
+        # 1 observation for chunk 1 (chunk 2 reuses chunk_step obs) + 1 for dump_state.
+        assert env.observation_calls == 2
 
 
 def test_back_project_reads_rpent_state_artifacts(tmp_path: Path, monkeypatch):

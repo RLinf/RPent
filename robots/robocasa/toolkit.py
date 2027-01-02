@@ -101,7 +101,12 @@ class RoboCasaToolkit(Toolkit):
             )
 
     def _register_robocasa_tools(self) -> None:
-        self.add_tools(iter_tools(self._primitives))
+        for definition in iter_tools(self._primitives):
+            if definition.requires_action_model:
+                continue
+            self.add_tool(definition)
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
         for definition in iter_tools(robocasa_tools):
             handler = (
                 definition
