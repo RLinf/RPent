@@ -25,7 +25,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from rpent.code_policy.runtime import MAX_SOURCE_BYTES
 from rpent.planner.capabilities import InputTokenBudgetExceeded
@@ -668,6 +668,24 @@ def is_transient_turn_error(result: BackendTurnResult) -> bool:
     if result.retryable:
         return True
     return is_transient_error(result.error)
+
+
+@runtime_checkable
+class VisualDiffSummarizerBackend(Protocol):
+    """Optional stateless backend capability for hybrid visual-diff compaction."""
+
+    def summarize_visual_diff(
+        self,
+        *,
+        system_prompt: str,
+        user_text: str,
+        before_png_bytes: bytes | None = None,
+        after_png_bytes: bytes | None = None,
+        image_camera: str = "overview",
+        timeout_s: float | None = None,
+    ) -> tuple[str | None, str | None]:
+        """Summarize physical changes between epoch start and current images."""
+        ...
 
 
 class StatelessBackend(Protocol):

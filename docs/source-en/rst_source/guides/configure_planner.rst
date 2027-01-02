@@ -119,6 +119,20 @@ See :ref:`Run the stateless planner on a Franka arm <franka-native-lento>` for a
      --stateless-backend api --model "openai-chat:<model-id>" \
      --base-url "http://localhost:8000/v1"
 
+Working-memory compaction is ``off`` by default. For long-horizon episodes spanning dozens of Python cells, enable ``--working-memory-mode deterministic`` (adds compact per-epoch outcomes, targets tried, and measured counters under ``compacted_history.working_memory`` while retaining recent cells and preserving the live Python namespace; works on ``api`` and ``codex``) or ``--working-memory-mode hybrid`` (also adds a factual before/after visual-diff summary; requires ``--stateless-backend api``):
+
+.. code-block:: bash
+
+   rpent --robot "<robot>" --planner stateless --policy-mode code \
+     --stateless-backend api --model "openai-chat:<model-id>" \
+     --base-url "http://localhost:8000/v1" \
+     --working-memory-mode hybrid
+
+.. dropdown:: Working-memory compaction thresholds and audit artifacts
+
+   - Cell-window threshold precedence: CLI flags (``--working-memory-soft-cells``, ``--working-memory-hard-cells``) > robot profile defaults > built-in defaults (``18`` / ``24`` cells, retaining the latest ``2`` cells in ``session_history``).
+   - Detailed per-epoch counters and compact action traces are saved to ``<output-dir>/stateless/compactions/epoch_NN.json``.
+
 .. _planner-claude-code:
 
 The Claude Code Planner

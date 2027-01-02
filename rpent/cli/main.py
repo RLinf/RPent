@@ -46,6 +46,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rpent.cli.inference import (
     add_inference_cli_args,
@@ -90,6 +91,9 @@ from rpent.utils.mcp_servers import (
     load_mcp_config,
     merge_mcp_servers,
 )
+
+if TYPE_CHECKING:
+    from rpent.stateless.working_memory_config import WorkingMemoryProfile
 
 # The ``rpent`` console script ships with the core wheel, but a run needs the
 # planner layer.
@@ -438,6 +442,7 @@ def _start_continuation_session(
     prompt_vars,
     session_number: int,
     session_max: int,
+    working_memory_profile: WorkingMemoryProfile | Mapping[str, object] | None = None,
 ):
     """Build a fresh planner and task message for an exploration handoff."""
     logger.info("=== handing off to agent %d/%d ===", session_number, session_max)
@@ -470,6 +475,10 @@ def _start_continuation_session(
         wall_timeout_s=args.planner_wall_timeout_s,
         codex_stream_max_retries=args.codex_stream_max_retries,
         model_overrides=build_model_overrides(args),
+        working_memory_mode=args.working_memory_mode,
+        working_memory_soft_cells=args.working_memory_soft_cells,
+        working_memory_hard_cells=args.working_memory_hard_cells,
+        working_memory_profile=working_memory_profile,
     )
     session_message = _handoff_message(
         output_dir,
@@ -766,6 +775,10 @@ def main() -> int:
         observer_mid_act_confirm_count=args.observer_mid_act_confirm_count,
         observer_planning_poll_interval_s=args.observer_planning_poll_interval_s,
         inference_context=inference_context,
+        working_memory_mode=args.working_memory_mode,
+        working_memory_soft_cells=args.working_memory_soft_cells,
+        working_memory_hard_cells=args.working_memory_hard_cells,
+        working_memory_profile=robot_spec.working_memory,
     )
     if inference_context is not None and hasattr(planner, "inference_context"):
         if getattr(planner, "inference_context", None) is None:
@@ -923,6 +936,7 @@ def main() -> int:
                     prompt_vars=prompt_vars,
                     session_number=session_number,
                     session_max=sessions,
+                    working_memory_profile=robot_spec.working_memory,
                 )
             session_prompt_vars = prompt_vars
             if session_number > 1:

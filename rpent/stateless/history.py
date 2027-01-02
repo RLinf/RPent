@@ -378,15 +378,16 @@ def build_fitted_turn_context(
     full_feedback_layout: str | None = None,
     ensure_ascii: bool = True,
     min_omitted_cells: int = 0,
+    working_memory_summary: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str, int]:
     """Build turn context and compact older history/measurements if over budget.
 
     Preserves full append-only history whenever estimated prompt tokens are
     within ``target_input_tokens`` (maximizing KV prefix caching). When over
-    budget, compacts older cells in chunks while preserving recent cells,
-    latest state, and active ``observer_alerts``. Pass a monotonic
-    ``min_omitted_cells`` watermark across turns so the compacted prefix stays
-    stable until the active suffix exceeds ``target_input_tokens`` again.
+    budget or when ``min_omitted_cells`` advances (e.g. from opt-in
+    working-memory compaction), emits one unified ``compacted_history`` block
+    preserving recent omitted actions, exceptions, and ``observer_alerts``,
+    plus an optional ``working_memory`` summary sub-block.
     """
     total_cells = len(cell_records)
     start_idx = max(0, min(int(min_omitted_cells), total_cells))
@@ -405,6 +406,8 @@ def build_fitted_turn_context(
                 cell_records[:omitted_count],
                 include_recent_entries=include_recent_entries,
             )
+            if working_memory_summary:
+                compacted["working_memory"] = deepcopy(dict(working_memory_summary))
         if omitted_measurements > 0:
             compacted = dict(compacted or {})
             compacted["omitted_measurements"] = omitted_measurements

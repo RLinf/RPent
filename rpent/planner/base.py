@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     # These are contracts for the planner's own interfaces, not imports it
     # executes; keeping them here lets the CLI read this module's constants
     # without the planner packages installed.
+    from rpent.stateless.working_memory_config import WorkingMemoryProfile
     from rpent.tools.base import ToolResult
     from rpent.tools.toolkit import Toolkit
 
@@ -356,6 +357,10 @@ def build_planner(
     observer_mid_act_confirm_count: int | None = None,
     observer_planning_poll_interval_s: float | None = None,
     inference_context: Any | None = None,
+    working_memory_mode: str | None = None,
+    working_memory_soft_cells: int | None = None,
+    working_memory_hard_cells: int | None = None,
+    working_memory_profile: WorkingMemoryProfile | Mapping[str, Any] | None = None,
 ) -> Planner:
     """Build a planner and optional subagent sharing its model and credentials."""
     from rpent.planner.subagents import validate_subagent
@@ -493,6 +498,11 @@ def build_planner(
             async_observer=observer_instance,
             auto_bind_observer=async_observer,
             inference_context=inference_context,
+            robot_name=robot_name,
+            working_memory_mode=working_memory_mode,
+            working_memory_soft_cells=working_memory_soft_cells,
+            working_memory_hard_cells=working_memory_hard_cells,
+            working_memory_profile=working_memory_profile,
         )
     if planner_type == "claude_code":
         from rpent.planner.claude_code import ClaudeCodePlanner

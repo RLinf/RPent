@@ -1543,6 +1543,7 @@ def test_cli_loads_mcp_config_and_merges_with_robot_servers(
             supports_exploration=False,
             supports_human_interactive_exploration=False,
             is_real_robot=False,
+            working_memory=None,
         ),
     )
     monkeypatch.setattr(
@@ -1600,6 +1601,7 @@ def test_cli_rejects_mcp_config_with_flash_planner(
             supports_exploration=False,
             supports_human_interactive_exploration=False,
             is_real_robot=False,
+            working_memory=None,
         ),
     )
     monkeypatch.setattr(

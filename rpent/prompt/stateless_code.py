@@ -118,6 +118,26 @@ Each decision starts from a fresh context with only the current camera images an
 current state; no old images or unreported model reasoning are retained.
 """
 
+WORKING_MEMORY_COMPACTION_GUIDANCE = (
+    "Working-memory compaction: When older cells are compacted into "
+    "`compacted_history`, only their verbose source/receipt text is omitted from "
+    "`session_history`—the live Python namespace is NOT reset, so previously "
+    "defined variables, imports, and helper functions remain available until a "
+    "timeout or task reset. `compacted_history.recent_omitted` preserves recent "
+    "omitted cell actions, stop reasons, exceptions, and observer alerts. "
+    "`compacted_history.working_memory` summarizes compacted epochs (`epochs` "
+    "with `cells`, `targets_tried`, `outcome`, and measured `stats`), recovery "
+    "`guidance`, and in hybrid mode a factual `visual_diff_summary`."
+)
+
+
+def append_working_memory_guidance(prompt_text: str) -> str:
+    """Append working-memory compaction contract to a stateless system prompt once."""
+    if "compacted_history.working_memory" in prompt_text:
+        return prompt_text
+    return f"{prompt_text.rstrip()}\n\n{WORKING_MEMORY_COMPACTION_GUIDANCE}"
+
+
 CODE_EXPLANATION_GUIDANCE = """
 Include a concise ENGLISH `explanation` keyword argument in every `robo` method
 call stating what you intend to do and the expected observable effect. Report the

@@ -39,7 +39,10 @@ from rpent.dashboard.interaction import DashboardInteractionPort
 from rpent.planner.base import Planner, PlannerResult
 from rpent.planner.capabilities import InputTokenBudgetExceeded
 from rpent.planner.stop import normalize_stop_info
-from rpent.prompt.stateless_code import adapt_stateless_system_prompt
+from rpent.prompt.stateless_code import (
+    adapt_stateless_system_prompt,
+    append_working_memory_guidance,
+)
 from rpent.stateless.async_observer import (
     AsyncEnvironmentObserver,
     ObserverVerdict,
@@ -57,6 +60,7 @@ from rpent.stateless.contracts import (
     StatelessBackend,
     StatelessLimits,
     TurnImage,
+    VisualDiffSummarizerBackend,
     check_input_budget,
     is_transient_turn_error,
 )
@@ -64,6 +68,11 @@ from rpent.stateless.feedback_layout import (
     SUPPORTED_FULL_FEEDBACK_LAYOUTS,
 )
 from rpent.stateless.history import build_fitted_turn_context
+from rpent.stateless.working_memory import (
+    WorkingMemoryManager,
+    WorkingMemoryProfile,
+    resolve_working_memory_config,
+)
 from rpent.tools.base import ToolResult
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
@@ -392,6 +401,11 @@ class StatelessCodeLoop(Planner):
         inference_context: InferenceContext | None = None,
         evict_on_turn_end: bool = True,
         auto_bind_observer: bool = True,
+        robot_name: str | None = None,
+        working_memory_mode: str | None = None,
+        working_memory_soft_cells: int | None = None,
+        working_memory_hard_cells: int | None = None,
+        working_memory_profile: WorkingMemoryProfile | Mapping[str, Any] | None = None,
     ) -> None:
         if (
             full_feedback_layout is not None
@@ -456,6 +470,22 @@ class StatelessCodeLoop(Planner):
         self.inference_context = inference_context
         self.evict_on_turn_end = bool(evict_on_turn_end)
         self._standalone_evict_supported: bool | None = None
+        self.robot_name = str(robot_name or "").lower()
+        self.working_memory_config = resolve_working_memory_config(
+            mode=working_memory_mode,
+            default_mode="off",
+            soft_cells=working_memory_soft_cells,
+            hard_cells=working_memory_hard_cells,
+            profile=working_memory_profile,
+        )
+        self.working_memory_mode = self.working_memory_config.mode
+        if self.working_memory_mode == "hybrid" and not isinstance(
+            self.backend, VisualDiffSummarizerBackend
+        ):
+            raise ValueError(
+                "working_memory_mode='hybrid' requires a stateless backend that "
+                "supports summarize_visual_diff (e.g. ApiStatelessBackend)"
+            )
         if (
             async_observer is None
             and auto_bind_observer
@@ -588,6 +618,10 @@ class StatelessCodeLoop(Planner):
             transport=self.backend.transport_name,
             model=self.backend.model_name,
         )
+        if self.working_memory_config.enabled:
+            effective_system_prompt = append_working_memory_guidance(
+                effective_system_prompt
+            )
         (self.output_dir / "system_prompt.txt").write_text(
             effective_system_prompt, encoding="utf-8"
         )
@@ -751,6 +785,12 @@ class StatelessCodeLoop(Planner):
         active_observer_alerts: list[dict[str, Any]] = []
         discovered_max_context: int | None = None
         compaction_start_idx = 0
+        working_memory = WorkingMemoryManager(
+            config=self.working_memory_config,
+            benchmark=self.robot_name,
+            task=user_message,
+            output_dir=self.output_dir,
+        )
         stale_measurements_cutoff = 0
         last_executed_cell: int | None = None
         cell_records: list[dict[str, Any]] = []
@@ -916,6 +956,33 @@ class StatelessCodeLoop(Planner):
                         ):
                             stale_measurements_cutoff = len(measurements)
 
+                    if working_memory.enabled:
+                        fresh_remaining = self._remaining_wall_s(started)
+                        wm_timeout_s: float | None = 60.0
+                        if fresh_remaining is not None:
+                            if fresh_remaining <= self._min_attempt_budget_s:
+                                wm_timeout_s = 0.0
+                            else:
+                                wm_timeout_s = min(60.0, float(fresh_remaining))
+                        summarizer = (
+                            self.backend.summarize_visual_diff
+                            if isinstance(self.backend, VisualDiffSummarizerBackend)
+                            else None
+                        )
+                        working_memory.maybe_compact(
+                            cell_records=cell_records,
+                            obs_state=obs_state,
+                            turn_images=turn_images,
+                            summarizer=summarizer,
+                            timeout_s=wm_timeout_s,
+                            stop_event=stop_event,
+                        )
+                        if stop_event.is_set():
+                            stop_reason = "cancelled"
+                            stop_detail = "cancelled during working-memory compaction"
+                            abort_episode_early = True
+                            break
+
                     def _assemble_user_text() -> tuple[str, int]:
                         nonlocal compaction_start_idx
                         target_budget = self._compaction_target_tokens(
@@ -935,13 +1002,16 @@ class StatelessCodeLoop(Planner):
                             target_input_tokens=target_budget,
                             full_feedback_layout=self.full_feedback_layout,
                             ensure_ascii=(self.backend.transport_name == "api"),
-                            min_omitted_cells=compaction_start_idx,
+                            min_omitted_cells=max(
+                                compaction_start_idx, working_memory.anchor
+                            ),
+                            working_memory_summary=working_memory.summary_payload(),
                         )
-                        compacted_meta = ctx.get("compacted_history")
-                        if isinstance(compacted_meta, Mapping):
-                            omitted = int(compacted_meta.get("omitted_cells") or 0)
-                            if omitted > compaction_start_idx:
-                                compaction_start_idx = omitted
+                        total_omitted = len(cell_records) - len(
+                            ctx.get("session_history") or ()
+                        )
+                        if total_omitted > compaction_start_idx:
+                            compaction_start_idx = total_omitted
                         return rendered, est_conservative
 
                     user_text, conservative_est_tokens = _assemble_user_text()

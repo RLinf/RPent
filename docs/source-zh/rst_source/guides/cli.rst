@@ -31,6 +31,15 @@
    * - ``--stateless-backend``
      - ``codex``
      - 为 ``--planner stateless`` 选择 ``api`` 或 ``codex``。
+   * - ``--working-memory-mode``
+     - ``off``
+     - ``--planner stateless`` 的工作记忆压缩模式：``off``、``deterministic``\ （在 ``compacted_history.working_memory`` 中写入精简阶段摘要与实测计数，支持 ``api`` 和 ``codex`` 后端）或 ``hybrid``\ （额外补充前后画面差异摘要，仅支持 ``--stateless-backend api``）。
+   * - ``--working-memory-soft-cells``
+     - ``18``
+     - ``--planner stateless`` 触发工作记忆压缩的 Python 代码段软阈值（确认持物时推迟压缩）。
+   * - ``--working-memory-hard-cells``
+     - ``24``
+     - ``--planner stateless`` 持物时也会强制触发工作记忆压缩的 Python 代码段硬上限；小于软阈值时自动抬升至软阈值。
    * - ``--model``
      - ``—``
      - ``--planner api`` 和 ``--planner stateless --stateless-backend api`` 都要求模型名带服务提供方前缀。``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 未显式指定时使用各自默认值。
@@ -239,6 +248,8 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - 规划器对话、工具调用及结束信息。
    * - ``code_policy/``
      - PyRUA 保存的代码、执行结果和日志。详见 :ref:`pyrua-run-records`。
+   * - ``stateless/compactions/epoch_NN.json``
+     - 开启 ``--working-memory-mode deterministic`` 或 ``hybrid`` 后写入的工作记忆压缩审计记录。
    * - ``trajectories/<task_id>/``
      - ``--record-trajectory`` 保存的任务记录及附件。探索模式的记录位于各 ``sessions/session_*/`` 目录下。详见 :doc:`flywheel`。
    * - ``episode.mp4``
